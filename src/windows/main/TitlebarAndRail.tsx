@@ -37,6 +37,8 @@ import {
   requestDesktopWindowClose,
 } from '../../components/shell/DesktopExitPrompt';
 import { useNavigationLabels } from './navigationLabels';
+import { LayoutMore } from './LayoutMore';
+import type { ChatLayout } from './useChatLayout';
 import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore';
 import { QuietUpdateCorner } from '../../components/updater/QuietUpdateCorner';
 import { resolveWorkspaceModePreset } from '../../config/workspaceModes';
@@ -55,7 +57,7 @@ export function AgentIdentity({ name }: { name: string }) {
   );
 }
 
-export function CustomTitlebar({ showUpdates = false }: { showUpdates?: boolean }) {
+export function CustomTitlebar({ showUpdates = false, chat }: { showUpdates?: boolean; chat?: ChatLayout }) {
   const { t } = useTranslation();
   const {
     railView,
@@ -82,10 +84,17 @@ export function CustomTitlebar({ showUpdates = false }: { showUpdates?: boolean 
   }, [nativeTauri]);
 
   if (!nativeTauri) {
-    return null;
+    return chat ? (
+      <div className="flex min-h-8 shrink-0 items-center justify-between gap-2 px-2 text-xs text-[var(--dcc-secondary)]">
+        <span className="min-w-0 truncate">{BUDDY_NAME}</span>
+        <LayoutMore chat={chat} />
+      </div>
+    ) : null;
   }
 
   const modePreset = resolveWorkspaceModePreset(workspaceMode);
+  const quiet = chat && (chat.minimal || !chat.headerOpen);
+  const rightClosed = chat ? !chat.rightOpen : rightPaneCollapsed;
 
   return (
     <header
@@ -100,7 +109,7 @@ export function CustomTitlebar({ showUpdates = false }: { showUpdates?: boolean 
         className="flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-[var(--dcc-secondary)]"
         data-tauri-drag-region
       >
-        {workspaceMode === 'studio' && (
+        {!quiet && workspaceMode === 'studio' && (
           <div className="mr-1 flex shrink-0 items-center gap-0.5">
             <button
               type="button"
@@ -125,18 +134,19 @@ export function CustomTitlebar({ showUpdates = false }: { showUpdates?: boolean 
           </div>
         )}
         <AgentIdentity name={runtimeConfig?.agentName || BUDDY_NAME} />
-        <button
+        {!quiet && <button
           type="button"
           onClick={() => setRailView('settings')}
           title={`当前工作台模式：${modePreset.name}（点击前往设置切换）`}
           className="ml-1 min-w-0 shrink-0 whitespace-nowrap rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[11px] text-[var(--dcc-muted)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
         >
           {modePreset.shortName}
-        </button>
+        </button>}
       </div>
 
       <div className="flex shrink-0 items-center gap-0.5">
         {showUpdates && <QuietUpdateCorner />}
+        {!quiet && <div className={chat ? 'hidden items-center gap-0.5 sm:flex' : 'contents'}>
         <button
           type="button"
           onClick={() => window.dispatchEvent(new CustomEvent('dcc:toggle-teaching-flow'))}
@@ -158,17 +168,19 @@ export function CustomTitlebar({ showUpdates = false }: { showUpdates?: boolean 
         {railView === 'home' && (
           <button
             type="button"
-            onClick={toggleRightPane}
+            onClick={chat?.toggleRightPane ?? toggleRightPane}
             className={`grid h-[24px] w-[26px] place-items-center rounded transition-colors ${
-              !rightPaneCollapsed
+              !rightClosed
                 ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
                 : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
             }`}
-            title="切换右侧内置容器 (Ctrl+\)"
+            title={t('chat.toggleRightPaneTitle')}
           >
             <PanelRight size={12.5} />
           </button>
         )}
+        </div>}
+        {chat && <LayoutMore chat={chat} />}
 
         <button
           type="button"
@@ -202,13 +214,17 @@ export function CustomTitlebar({ showUpdates = false }: { showUpdates?: boolean 
   );
 }
 
-export function ActivityRail({ showUpdates = false }: { showUpdates?: boolean }) {
+export function ActivityRail({ showUpdates = false, collapsed, onToggle }: {
+  showUpdates?: boolean;
+  collapsed?: boolean;
+  onToggle?: () => void;
+}) {
   const {
     railView,
     workspaceMode,
-    sidebarCollapsed,
+    sidebarCollapsed: savedCollapsed,
     setRailView,
-    toggleSidebar,
+    toggleSidebar: toggleSavedSidebar,
     openDccLiveViewportTab,
     theme,
     setTheme,
@@ -217,6 +233,8 @@ export function ActivityRail({ showUpdates = false }: { showUpdates?: boolean })
     needsYouCount,
   } = useWorkbenchStore();
   const nav = useNavigationLabels();
+  const sidebarCollapsed = collapsed ?? savedCollapsed;
+  const toggleSidebar = onToggle ?? toggleSavedSidebar;
   const selectView = (view: RailViewId) => {
     if (view === 'work') useExternalSessionsStore.getState().closeExternalSession();
     setRailView(view);
@@ -237,6 +255,7 @@ export function ActivityRail({ showUpdates = false }: { showUpdates?: boolean })
         <button
           type="button"
           data-testid="rail-toggle-sidebar"
+          data-sidebar-toggle
           onClick={toggleSidebar}
           title={sidebarCollapsed ? '展开侧边栏 (Ctrl+B)' : '收起为窄边栏以放大预览区 (Ctrl+B)'}
           aria-label={sidebarCollapsed ? '展开侧边栏' : '收起为窄边栏'}

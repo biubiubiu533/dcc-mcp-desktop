@@ -511,7 +511,7 @@ function CodeBlockCard({
       node && typeof MutationObserver !== 'undefined'
         ? new MutationObserver(() => check())
         : null;
-    observer?.observe(node, { childList: true, subtree: true, attributes: true });
+    if (node) observer?.observe(node, { childList: true, subtree: true, characterData: true, attributes: true });
     return () => {
       window.clearTimeout(timer);
       observer?.disconnect();

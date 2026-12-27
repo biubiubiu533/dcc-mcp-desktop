@@ -106,7 +106,7 @@ async function loadResources(connection: Connection, id: string): Promise<Resour
   };
 }
 
-function bindingSupported(agent: Agent, runtime: AgentRuntime | undefined, plugin: AgentPlugin | undefined) {
+export function bindingSupported(agent: Agent, runtime: AgentRuntime | undefined, plugin: AgentPlugin | undefined) {
   return Boolean(plugin
     && plugin.transport === 'streamable-http'
     && !plugin.drift

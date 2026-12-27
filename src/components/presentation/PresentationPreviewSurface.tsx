@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Edit3, Play, Save, X } from 'lucide-react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { Edit3, Maximize, MoveHorizontal, Play, Save, X } from 'lucide-react';
+import { useResourceLabels } from '../resources/resourceLabels';
 import type { LoadedWorkspaceFile } from '../../types/workbench';
 import {
   buildPptxBlob,
@@ -47,7 +48,7 @@ function shapeStyle(shape: PptxShape, deck: PptxDeck): React.CSSProperties {
   };
 }
 
-function SlideCanvas({
+const SlideCanvas = memo(function SlideCanvas({
   deck,
   slide,
   editing,
@@ -58,7 +59,7 @@ function SlideCanvas({
   deck: PptxDeck;
   slide: PptxSlide;
   editing: boolean;
-  onChange: (shapeId: string, text: string) => void;
+  onChange?: (shapeId: string, text: string) => void;
   onDoubleClick?: () => void;
   thumbnail?: boolean;
 }) {
@@ -82,8 +83,8 @@ function SlideCanvas({
   return (
     <div
       ref={canvasRef}
-      className={`relative aspect-video w-full overflow-hidden rounded-[10px] border border-[var(--dcc-card-border)] shadow-xl ${thumbnail ? '' : 'min-h-0'}`}
-      style={{ background: slide.backgroundColor }}
+      className={`relative w-full overflow-hidden rounded-lg border border-[var(--dcc-card-border)] shadow-xl ${thumbnail ? '' : 'min-h-0'}`}
+      style={{ backgroundColor: slide.backgroundColor, aspectRatio: `${deck.width} / ${deck.height}` }}
       onDoubleClick={onDoubleClick}
     >
       {slide.shapes.map((shape) => {
@@ -94,15 +95,16 @@ function SlideCanvas({
               <img src={shape.imageUrl} alt={shape.name} className="h-full w-full object-contain" draggable={false} />
             ) : editing ? (
               <textarea
+                aria-label={shape.name}
                 value={shape.text}
-                onChange={(event) => onChange(shape.id, event.target.value)}
+                onChange={(event) => onChange?.(shape.id, event.target.value)}
                 className="h-full w-full resize-none border border-dashed border-[var(--dcc-focus-border)]/70 bg-[var(--dcc-text)]/10 p-1 text-[inherit] outline-none"
-                style={{ fontSize, color: shape.color || 'var(--dcc-text)' }}
+                style={{ fontSize, color: shape.color || (slide.backgroundColor === '#ffffff' ? 'black' : 'var(--dcc-text)') }}
               />
             ) : (
               <div
                 className="h-full w-full whitespace-pre-wrap break-words p-1 leading-[1.15]"
-                style={{ fontSize, color: shape.color || 'var(--dcc-text)' }}
+                style={{ fontSize, color: shape.color || (slide.backgroundColor === '#ffffff' ? 'black' : 'var(--dcc-text)') }}
               >
                 {shape.text}
               </div>
@@ -112,142 +114,210 @@ function SlideCanvas({
       })}
     </div>
   );
+});
+
+/** Only text deltas survive a file switch. The original ZIP and image URLs belong to the mounted player. */
+export interface PresentationDraft {
+  selected: number;
+  editing: boolean;
+  fitWidth: boolean;
+  edits: ReadonlyMap<string, ReadonlyMap<string, string>>;
+  dirty: boolean;
 }
 
-export function PresentationPreviewSurface({
-  file,
-  sourceUrl,
-  title,
-}: {
+interface PresentationProps {
   file?: LoadedWorkspaceFile | null;
   sourceUrl?: string;
   title: string;
-}) {
+  initialDraft?: PresentationDraft;
+  onDraftChange?: (draft: PresentationDraft) => void;
+}
+
+const tool = 'inline-flex h-8 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs hover:bg-[var(--dcc-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dcc-focus,var(--dcc-link))] [@media(pointer:coarse)]:size-11';
+const modalButton = 'grid size-11 shrink-0 place-items-center whitespace-nowrap rounded-full bg-black/60 text-xl text-white hover:bg-black disabled:opacity-40';
+
+export function PresentationPreviewSurface(props: PresentationProps) {
+  const url = props.sourceUrl || props.file?.mediaUrl || '';
+  return <PresentationPlayer key={url} {...props} url={url} />;
+}
+
+function PresentationPlayer({ url, file, title, initialDraft, onDraftChange }: PresentationProps & { url: string }) {
+  const labels = useResourceLabels();
   const [deck, setDeck] = useState<PptxDeck | null>(null);
-  const [slides, setSlides] = useState<PptxSlide[]>([]);
-  const [selected, setSelected] = useState(0);
-  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState<PresentationDraft>(() => initialDraft ?? {
+    selected: 0, editing: false, fitWidth: false, edits: new Map(), dirty: false,
+  });
   const [presenting, setPresenting] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [exportFailed, setExportFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const player = useRef<HTMLElement>(null);
+  const selectedThumb = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const fileName = file?.name || title || 'presentation.pptx';
+  const titleText = fileName.replace(/\.(pptx?|potx|odp)$/i, '');
 
   useOverlayOcclusion(presenting);
 
-  const url = sourceUrl || file?.mediaUrl || '';
-  const fileName = file?.name || title || 'presentation.pptx';
-
   useEffect(() => {
-    let cancelled = false;
-    setSelected(0);
-    setEditing(false);
-    setPresenting(false);
-    setLoading(true);
-    setError(null);
-    setDeck(null);
-    setSlides([]);
-    if (!url) {
-      setLoading(false);
-      setError('没有可读取的 PPTX 地址');
-      return undefined;
-    }
-    void fetch(url)
-      .then((response) => {
-        if (!response.ok) throw new Error(`PPTX 读取失败（HTTP ${response.status}）`);
-        return response.arrayBuffer();
-      })
-      .then((buffer) => parsePptx(buffer))
-      .then((parsed) => {
-        if (cancelled) {
-          disposePptxDeck(parsed);
-          return;
-        }
-        setDeck(parsed);
-        setSlides(parsed.slides);
-        setLoading(false);
-      })
-      .catch((cause) => {
-        if (!cancelled) {
-          setError(cause instanceof Error ? cause.message : String(cause));
-          setLoading(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [url]);
-
-  useEffect(() => () => {
-    if (deck) disposePptxDeck(deck);
-  }, [deck]);
-
-  useEffect(() => {
-    if (!presenting) return undefined;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setPresenting(false);
-      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        setSelected((index) => Math.max(0, index - 1));
-      } else if (event.key === 'ArrowRight' || event.key === 'ArrowDown' || event.key === ' ') {
-        event.preventDefault();
-        setSelected((index) => Math.min(Math.max(0, slides.length - 1), index + 1));
+    const controller = new AbortController();
+    let parsed: PptxDeck | undefined;
+    setFailed(false);
+    async function load() {
+      if (!url) throw new Error('Missing slide source');
+      const response = await fetch(url, { signal: controller.signal });
+      if (!response.ok) throw new Error('Slide request failed');
+      parsed = await parsePptx(await response.arrayBuffer());
+      if (controller.signal.aborted) {
+        disposePptxDeck(parsed);
+        return;
       }
+      if (!parsed.slides.length || !(parsed.width > 0 && parsed.height > 0)) setFailed(true);
+      else setDeck(parsed);
+    }
+    void load().catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => {
+      controller.abort();
+      if (parsed) disposePptxDeck(parsed);
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [presenting, slides.length]);
+  }, [url, retry]);
 
-  const safeIndex = slides.length > 0 ? Math.min(selected, slides.length - 1) : 0;
-  const current = slides[safeIndex];
-  const updateShape = (shapeId: string, text: string) => {
-    setSlides((currentSlides) => currentSlides.map((slide, index) => index === safeIndex
-      ? { ...slide, shapes: slide.shapes.map((shape) => shape.id === shapeId ? { ...shape, text } : shape) }
-      : slide));
-  };
-  const save = () => {
+  const slides = useMemo(() => (deck?.slides ?? []).map((slide) => {
+    const changes = draft.edits.get(slide.xmlPath);
+    if (!changes) return slide;
+    return { ...slide, shapes: slide.shapes.map((shape) => {
+      const text = changes.get(shape.id);
+      return text === undefined ? shape : { ...shape, text };
+    }) };
+  }), [deck, draft.edits]);
+  const index = Math.min(draft.selected, Math.max(0, slides.length - 1));
+  const current = slides[index];
+
+  useEffect(() => {
+    if (!presenting) selectedThumb.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [deck, index, presenting]);
+  useLayoutEffect(() => {
+    const modal = dialog.current;
+    if (!presenting || !modal) return;
+    modal.showModal();
+    modal.focus();
+    return () => modal.close();
+  }, [presenting]);
+  useEffect(() => {
+    if (!deck || !onDraftChange || !player.current) return;
+    // Keep paging scoped to the player. Do not take focus from a user who moved on during parsing.
+    const focused = document.activeElement;
+    if (focused === document.body || focused === player.current.closest('[data-resource-preview]')) {
+      player.current.focus({ preventScroll: true });
+    }
+  }, [deck, onDraftChange]);
+
+  function update(patch: Partial<PresentationDraft>) {
+    const next = { ...draft, ...patch };
+    setDraft(next);
+    onDraftChange?.(next);
+  }
+  function select(next: number) {
+    update({ selected: Math.min(slides.length - 1, Math.max(0, next)) });
+  }
+  function page(event: KeyboardEvent<HTMLElement>) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
+        event.shiftKey || (event.target as HTMLElement).closest('input, textarea, select, [contenteditable="true"]')) return;
+    if (presenting && event.key === 'Escape') setPresenting(false);
+    else if (['ArrowLeft', 'ArrowUp', 'PageUp'].includes(event.key)) select(index - 1);
+    else if (['ArrowRight', 'ArrowDown', 'PageDown'].includes(event.key) ||
+             (event.key === ' ' && !(event.target as HTMLElement).closest('button'))) select(index + 1);
+    else if (event.key === 'Home') select(0);
+    else if (event.key === 'End') select(slides.length - 1);
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  function updateShape(id: string, text: string) {
+    const edits = new Map(draft.edits);
+    edits.set(current.xmlPath, new Map(edits.get(current.xmlPath)).set(id, text));
+    update({ edits, dirty: true });
+  }
+  function save() {
     if (!deck) return;
-    downloadBlob(buildPptxBlob(deck, slides), fileName.replace(/\.(pptx?|potx|odp)$/i, '') + '-edited.pptx');
-  };
-  const titleText = useMemo(() => fileName.replace(/\.(pptx?|potx|odp)$/i, ''), [fileName]);
+    try {
+      downloadBlob(buildPptxBlob(deck, slides), titleText + '-edited.pptx');
+      update({ dirty: false });
+      setExportFailed(false);
+    } catch {
+      setExportFailed(true);
+    }
+  }
 
-  if (loading) return <div className="grid flex-1 place-items-center bg-[var(--dcc-canvas)] text-[12px] text-[var(--dcc-muted)]">正在解析 PPTX 幻灯片…</div>;
-  if (error || !deck || !current) return <div className="grid flex-1 place-items-center bg-[var(--dcc-canvas)] p-6 text-center text-[12px] text-[var(--dcc-muted)]"><div><div className="mb-2 text-[var(--dcc-text)]">无法打开演示文稿</div><div>{error || '没有可显示的幻灯片'}</div></div></div>;
+  if (failed) return (
+    <div className="grid flex-1 place-items-center p-4 text-center text-sm text-[var(--dcc-secondary)]">
+      <div role="alert">{labels.readFailed}
+        <button type="button" className={tool} onClick={() => setRetry(retry + 1)}>{labels.retry}</button>
+      </div>
+    </div>
+  );
+  if (!deck || !current) return <div role="status" className="grid flex-1 place-items-center text-xs text-[var(--dcc-muted)]">{labels.loading}</div>;
 
+  // Size both the preview and the modal against the available space, including portrait decks.
+  const fit = { width: `min(100cqw, ${100 * deck.width / deck.height}cqh)` };
+  const fitLabel = draft.fitWidth ? labels.fit : labels.width;
+  const editLabel = draft.editing ? labels.done : labels.edit;
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)] text-[var(--dcc-text)]">
-      <header className="flex h-[46px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3">
-        <div className="min-w-0"><div className="truncate text-[12.5px] font-semibold">{titleText}</div><div className="text-[10.5px] text-[var(--dcc-muted)]">{slides.length} 张幻灯片 · 资料空间</div></div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <button type="button" onClick={() => setEditing((value) => !value)} className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] px-2.5 text-[11px] ${editing ? 'bg-[var(--dcc-focus-border)] text-white' : 'border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)]'}`} title="编辑幻灯片"><Edit3 size={12} /><span>{editing ? '完成编辑' : '编辑'}</span></button>
-          <button type="button" onClick={() => setPresenting(true)} className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] bg-[var(--dcc-ink-btn)] px-2.5 text-[11px] text-[var(--dcc-ink-btn-fg)]" title="开始演示"><Play size={12} /><span>演示</span></button>
-          <button type="button" onClick={save} className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] text-[var(--dcc-secondary)]" title="下载编辑后的 PPTX"><Save size={12} /><span>保存</span></button>
+    <section ref={player} aria-label={fileName} tabIndex={0} onKeyDown={page}
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--dcc-canvas)] text-[var(--dcc-text)] [container-type:inline-size] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--dcc-focus,var(--dcc-link))]">
+      <header className="flex min-h-12 shrink-0 items-center gap-1 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2">
+        <div className="min-w-0 flex-1 text-xs">
+          <div className="truncate font-semibold" title={fileName}>{titleText}</div>
+          <div aria-live="polite" className="truncate tabular-nums text-[var(--dcc-secondary)]">{index + 1} / {slides.length}{draft.dirty && ' · ' + labels.draft}</div>
         </div>
+        <button type="button" className={tool} aria-label={fitLabel} title={fitLabel} onClick={() => update({ fitWidth: !draft.fitWidth })}>
+          {draft.fitWidth ? <Maximize size={15} /> : <MoveHorizontal size={15} />}
+        </button>
+        <button type="button" className={tool} aria-label={editLabel} aria-pressed={draft.editing} title={editLabel} onClick={() => update({ editing: !draft.editing })}>
+          <Edit3 size={15} /><span className="[@container(max-width:520px)]:hidden [@media(pointer:coarse)]:hidden">{editLabel}</span>
+        </button>
+        <button type="button" className={tool} aria-label={labels.export} title={labels.export} onClick={save}>
+          <Save size={15} /><span className="[@container(max-width:520px)]:hidden [@media(pointer:coarse)]:hidden">{labels.export}</span>
+        </button>
+        <button type="button" className={tool + ' bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)] hover:!bg-[var(--dcc-ink-btn)] hover:opacity-90'}
+          aria-label={labels.present} title={labels.present} onClick={() => setPresenting(true)}>
+          <Play size={15} /><span className="[@container(max-width:520px)]:hidden [@media(pointer:coarse)]:hidden">{labels.present}</span>
+        </button>
       </header>
-      <div className="flex min-h-0 flex-1">
-        <aside className="dcc-scroll-thin w-[156px] shrink-0 space-y-2 overflow-y-auto border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] p-2">
-          {slides.map((slide, index) => <button key={slide.id} type="button" onClick={() => setSelected(index)} className={`w-full rounded-[8px] p-1 text-left ${index === safeIndex ? 'bg-[var(--dcc-focus-border)]/20 ring-2 ring-[var(--dcc-focus-border)]' : 'hover:bg-[var(--dcc-hover)]'}`}><div className="mb-1 text-[10px] text-[var(--dcc-muted)]">{index + 1}</div><SlideCanvas deck={deck} slide={slide} editing={false} onChange={() => undefined} thumbnail /></button>)}
-        </aside>
-        <main className="flex min-w-0 flex-1 items-center justify-center overflow-auto bg-[var(--dcc-viewport-bg)] p-5">
-          <div className="w-full max-w-[1100px]"><SlideCanvas deck={deck} slide={current} editing={editing} onChange={updateShape} onDoubleClick={() => setPresenting(true)} /></div>
-        </main>
+      {exportFailed && <p role="alert" className="p-2 text-xs text-[var(--dcc-failed)]">{labels.exportFailed}</p>}
+      <div className="flex min-h-0 flex-1 [@container(max-width:560px)]:flex-col-reverse">
+        <nav aria-label={labels.slides}
+          className="dcc-scroll-thin flex w-36 shrink-0 flex-col gap-2 overflow-x-hidden overflow-y-auto border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] p-2 [@container(max-width:560px)]:w-full [@container(max-width:560px)]:flex-row [@container(max-width:560px)]:!overflow-x-auto [@container(max-width:560px)]:overflow-y-hidden">
+          {slides.map((slide, n) => (
+            <button key={slide.id} ref={n === index ? selectedThumb : null} type="button" aria-current={n === index ? 'page' : undefined}
+              aria-label={labels.slides + ' ' + (n + 1)} onClick={() => select(n)}
+              className={`w-full shrink-0 rounded-lg p-1 text-left [@container(max-width:560px)]:w-24 ${n === index ? 'ring-2 ring-[var(--dcc-focus-border)]' : 'hover:bg-[var(--dcc-hover)]'}`}>
+              <div className="mb-1 text-xs tabular-nums text-[var(--dcc-muted)]">{n + 1}</div>
+              <SlideCanvas deck={deck} slide={slide} editing={false} thumbnail />
+            </button>
+          ))}
+        </nav>
+        <div className="min-h-0 min-w-0 flex-1 overflow-auto bg-[var(--dcc-viewport-bg)] p-3">
+          <div className="grid h-full min-h-full w-full justify-items-center [container-type:size]">
+            <div className="my-auto" style={draft.fitWidth ? { width: '100%' } : fit}>
+              <SlideCanvas deck={deck} slide={current} editing={draft.editing} onChange={updateShape}
+                onDoubleClick={draft.editing ? undefined : () => setPresenting(true)} />
+            </div>
+          </div>
+        </div>
       </div>
       {presenting && (
-        <div
-          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/95 p-8"
-          role="dialog"
-          aria-label="演示模式"
-          onDoubleClick={() => setPresenting(false)}
-        >
-          <button type="button" onClick={() => setPresenting(false)} className="absolute right-5 top-5 grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white" title="退出演示" aria-label="退出演示"><X size={17} /></button>
-          <button type="button" onClick={() => setSelected((index) => Math.max(0, index - 1))} onDoubleClick={(event) => event.stopPropagation()} className="absolute left-5 top-1/2 h-12 w-12 -translate-y-1/2 rounded-full bg-white/10 text-2xl text-white" aria-label="上一页">‹</button>
-          <div className="w-[min(90vw,1400px)]" onDoubleClick={(event) => { event.stopPropagation(); setPresenting(false); }}>
-            <SlideCanvas deck={deck} slide={current} editing={false} onChange={() => undefined} onDoubleClick={() => setPresenting(false)} />
+        <dialog ref={dialog} aria-label={labels.present} onCancel={() => setPresenting(false)}
+          className="fixed inset-0 m-auto h-full max-h-[calc(100vh-32px)] w-full max-w-[calc(100vw-24px)] overflow-hidden border-0 bg-black p-0 text-white backdrop:bg-black">
+          <div className="grid h-full w-full place-items-center [container-type:size]" onDoubleClick={() => setPresenting(false)}>
+            <div style={fit}><SlideCanvas deck={deck} slide={current} editing={false} /></div>
           </div>
-          <button type="button" onClick={() => setSelected((index) => Math.min(slides.length - 1, index + 1))} onDoubleClick={(event) => event.stopPropagation()} className="absolute right-5 top-1/2 h-12 w-12 -translate-y-1/2 rounded-full bg-white/10 text-2xl text-white" aria-label="下一页">›</button>
-          <div className="absolute bottom-4 font-mono-tabular text-[11px] text-white/70">{safeIndex + 1} / {slides.length} · 双击画面或按 Esc 退出演示</div>
-        </div>
+          <button type="button" className={modalButton + ' absolute right-2 top-2'} aria-label={labels.exit} title={labels.exit + ' (Esc)'} onClick={() => setPresenting(false)}><X size={18} /></button>
+          <button type="button" className={modalButton + ' absolute left-2 top-1/2 -translate-y-1/2'} aria-label={labels.previous} disabled={!index} onClick={() => select(index - 1)}>‹</button>
+          <button type="button" className={modalButton + ' absolute right-2 top-1/2 -translate-y-1/2'} aria-label={labels.next} disabled={index === slides.length - 1} onClick={() => select(index + 1)}>›</button>
+          <div aria-live="polite" className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-lg bg-black/60 px-2 py-1 text-xs tabular-nums">{index + 1} / {slides.length} · Esc</div>
+        </dialog>
       )}
-    </div>
+    </section>
   );
 }

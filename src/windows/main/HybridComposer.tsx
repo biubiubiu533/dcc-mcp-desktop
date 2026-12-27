@@ -216,7 +216,9 @@ function EffortSignalBars({ level }: { level: number }) {
   );
 }
 
-export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPickerRequest }: {
+export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPickerRequest, home, minimal }: {
+  home?: boolean;
+  minimal?: boolean;
   dccPickerRequest?: { anchor: React.RefObject<HTMLButtonElement | null> };
   embedded?: boolean;
   submitMode?: SubmitMode;
@@ -332,6 +334,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   const [effortPopoverOpen, setEffortPopoverOpen] = useState(false);
   const [skinPopoverOpen, setSkinPopoverOpen] = useState(false);
   const [workspaceBarExpanded, setWorkspaceBarExpanded] = useState(false);
+  useEffect(() => {
+    setWorkspaceBarExpanded(false);
+  }, [activeThreadId, activeAgentId, workspaceMode, minimal]);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement | null>(null);
   const [modelSearchQuery, setModelSearchQuery] = useState('');
@@ -409,7 +414,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   );
   const primaryOngoingGoal = ongoingAutonomyTasks[0] ?? null;
   const showDockedOngoingGoal = Boolean(
-    effectiveLayout.showOngoingGoalBar && primaryOngoingGoal,
+    !minimal && !home && effectiveLayout.showOngoingGoalBar && primaryOngoingGoal,
   );
 
   const agentDisplayName = resolveAgentDisplayName({
@@ -1599,11 +1604,12 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           const boundDir = (activeThread?.projectDir || storeState.draftProjectDir || '').trim();
           const boundBranch = (activeThread?.gitBranch || storeState.draftGitBranch || '').trim();
           const hasBoundProject = Boolean(boundDir);
+          const compactContext = isPersonalThread || home || minimal;
           const barMode = resolveProjectContextBarMode({
             workspaceMode,
             hasBoundProject,
             explicitlyExpanded: workspaceBarExpanded,
-            isPersonalThread,
+            isPersonalThread: compactContext,
           });
           if (barMode === 'hidden' || (barMode === 'bound-pill' && !workspaceBarExpanded)) {
             return (
@@ -1618,9 +1624,10 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           return (
             <ProjectContextBar
               mode={barMode}
+              explicitlyExpanded={workspaceBarExpanded}
               onRequestExpand={() => setWorkspaceBarExpanded(true)}
               onDismiss={
-                isPersonalThread || workspaceMode !== 'studio'
+                compactContext || workspaceMode !== 'studio'
                   ? () => setWorkspaceBarExpanded(false)
                   : undefined
               }
@@ -1970,7 +1977,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
             data-dcc-slot="composer"
             className="dcc-composer-box relative flex flex-col border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 pb-2.5 pt-3 transition-colors focus-within:border-[var(--dcc-focus-border)] sm:px-4"
           >
-          {!embedded && <ComposerSnow empty={!composerText} />}
+          {!embedded && !home && !minimal && (
+            <ComposerSnow empty={!inputText && !isRunning && !isLiveCallActive(livePhase)} />
+          )}
           {quotedSelection && (() => {
             const urlMatch = quotedSelection.match(/\((https?:\/\/[^\s)]+)\)/);
             const urlStr = urlMatch?.[1] || '';

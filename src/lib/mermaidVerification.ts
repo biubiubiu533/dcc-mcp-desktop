@@ -258,7 +258,7 @@ export function verifyRenderedMermaidBlock(
     };
   }
 
-  const svg = container.querySelector('svg');
+  const svg = container.querySelector('svg.av-diagram-svg');
   const svgContent = svg?.innerHTML ?? svg?.textContent ?? '';
   if (svg && svgContent.trim().length > 0) {
     return {

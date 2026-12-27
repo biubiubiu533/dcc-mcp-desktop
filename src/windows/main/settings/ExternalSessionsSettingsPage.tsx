@@ -164,23 +164,24 @@ export function ExternalSessionsSettingsPage() {
             </button>
           </div>
 
-          <div className="relative">
+          <div className="flex h-[30px] min-w-0 items-center gap-2 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-2.5 focus-within:border-[var(--dcc-border-strong)]">
             <Search
               size={12.5}
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
+              className="pointer-events-none shrink-0 text-[var(--dcc-muted)]"
             />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索标题、项目或分支…"
               data-testid="settings-ext-search"
-              className="h-[30px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-7 pr-7 text-[12px] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)] focus:border-[var(--dcc-border-strong)]"
+              className="h-full min-w-0 flex-1 bg-transparent pr-1 text-[12px] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)]"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+                aria-label="清除搜索"
+                className="grid h-7 w-7 shrink-0 place-items-center whitespace-nowrap rounded-[6px] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
               >
                 <X size={12} />
               </button>

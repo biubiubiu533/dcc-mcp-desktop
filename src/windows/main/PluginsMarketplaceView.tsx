@@ -767,9 +767,10 @@ function McpAndGatewayConfigView() {
                   <button
                     type="button"
                     onClick={() => void toggleServer(srv.id, !srv.enabled)}
-                    className={`rounded-full border px-3 py-1 text-[11.5px] font-medium transition-colors ${
+                    aria-pressed={srv.enabled}
+                    className={`shrink-0 whitespace-nowrap rounded-full border px-3 py-1 text-[11.5px] font-medium transition-colors ${
                       srv.enabled
-                        ? 'border-[#22c55e]/40 bg-[#22c55e]/10 text-[#16a34a] dark:text-[#4ade80]'
+                        ? 'border-[var(--dcc-connected)]/40 bg-[var(--dcc-connected)]/10 text-[var(--dcc-text)]'
                         : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-muted)]'
                     }`}
                   >

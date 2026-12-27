@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { actionFields, ASSISTANT_ACTIONS } from './assistantActions';
+import { MANAGE_SIDEBAR_INPUT_SCHEMA, SIDEBAR_OPERATIONS } from './personalSidebar/contract';
 import {
   getCallableInterfaceActionIds,
   getInterfaceActionById,
@@ -24,6 +26,29 @@ function extractMainWorkbenchActionCases(): string[] {
 }
 
 describe('interfaceActionCatalog', () => {
+  it('advertises scoped fields exactly and never exposes a local approval over the bridge', () => {
+    const context = { cuemeshOnline: true, isMobile: false, supportsRightPane: true };
+    const ready = { ...context, scopedSession: true, sidebarAvailable: true };
+    const available = resolveInterfaceActionCatalog(ready);
+    for (const id of ASSISTANT_ACTIONS) {
+      const entry = available.find(item => item.id === id);
+      expect(entry?.currentlyAvailable).toBe(true);
+      expect(entry?.inputs.map(field => field.name)).toEqual(actionFields[id]);
+    }
+    const management = available.find(item => item.id === 'manage_sidebar');
+    expect(management?.permission).toBe('user_confirmation');
+    expect(management?.inputSchema).toEqual(MANAGE_SIDEBAR_INPUT_SCHEMA);
+    expect(management?.inputs[0]?.enumValues).toEqual(SIDEBAR_OPERATIONS);
+    expect(management?.inputs.map(input => input.name)).not.toContain('approve');
+    for (const restricted of [context, { ...ready, isMobile: true }, { ...ready, cuemeshOnline: false }]) {
+      for (const entry of resolveInterfaceActionCatalog(restricted)) {
+        if (entry.id in actionFields || entry.id === 'manage_sidebar') expect(entry.currentlyAvailable).toBe(false);
+      }
+    }
+    expect(resolveInterfaceActionCatalog({ ...ready, sidebarAvailable: false })
+      .find(item => item.id === 'manage_sidebar')?.unavailableReason).toBe('profile_unavailable');
+  });
+
   it('publishes a versioned catalog with unique ids and explicit exclusion reasons', () => {
     expect(INTERFACE_ACTION_CATALOG_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
     const ids = INTERFACE_ACTION_CATALOG.map((entry) => entry.id);

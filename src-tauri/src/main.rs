@@ -1550,6 +1550,7 @@ fn run() {
             workbench_bridge::open_external_url,
             workbench_bridge::reveal_path_in_explorer,
             workbench_bridge::open_path_in_os,
+            workbench_bridge::inspect_library_file,
             workbench_bridge::cuemesh_workbench_fetch,
             workbench_bridge::discover_host_models,
             workbench_bridge::pick_project_folder,

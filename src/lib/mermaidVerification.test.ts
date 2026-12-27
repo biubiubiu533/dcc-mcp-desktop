@@ -68,7 +68,7 @@ describe('mermaidVerification', () => {
       // Rendered SVG output counts as success.
       const rendered = verifyRenderedMermaidBlock(
         {
-          querySelector: (selector) => (selector === 'svg' ? { innerHTML: '<g></g>' } : null),
+          querySelector: (selector) => (selector === 'svg.av-diagram-svg' ? { innerHTML: '<g></g>' } : null),
           textContent: '',
         },
         VALID_FLOWCHART,
@@ -122,7 +122,7 @@ describe('mermaidVerification', () => {
       // Valid flowchart whose node label contains "Syntax error" must remain rendered.
       const syntaxLabelRendered = verifyRenderedMermaidBlock(
         {
-          querySelector: (selector) => (selector === 'svg' ? { innerHTML: '<g></g>' } : null),
+          querySelector: (selector) => (selector === 'svg.av-diagram-svg' ? { innerHTML: '<g></g>' } : null),
           textContent: 'Syntax error',
         },
         'flowchart TD\n  A[Syntax error] --> B[Report]',

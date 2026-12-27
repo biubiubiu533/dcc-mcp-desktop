@@ -4,8 +4,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { pushClientSurfaceState, subscribeClientSurfaceActions } from '../../api/surfaceBridgeClient';
 import MainWorkbench from './MainWorkbench';
+import { readWorkbenchPanels, setWorkbenchPanels, type WorkbenchPanels } from './workbenchPanels';
+import { CenterChatPane } from './CenterChatPane';
+import { RightMultiTabPane } from './RightMultiTabPane';
+import type { ChatLayout } from './useChatLayout';
+import type { WorkbenchThread } from '../../types/workbench';
 
 vi.mock('../../api/surfaceBridgeClient', () => ({
+  pushClientSurfaceActionResult: vi.fn(async () => true),
   pushClientSurfaceState: vi.fn(async () => true),
   subscribeClientSurfaceActions: vi.fn(() => () => {}),
 }));
@@ -43,6 +49,10 @@ vi.mock('./WorkspaceModeSidebar', () => ({ WorkspaceModeSidebar: () => null }));
 vi.mock('../pet/PetApp', () => ({ default: () => null }));
 
 const initial = useWorkbenchStore.getState();
+const existing: WorkbenchThread = {
+  id: 'session', cuemeshSessionId: 'session', agentId: 'lead', title: 'Scene review',
+  turns: [], historyLoaded: false, eventCursor: 2, running: false, updatedAt: '',
+};
 let view: ReturnType<typeof create>;
 const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(351); });
 const last = () => vi.mocked(pushClientSurfaceState).mock.calls.at(-1)?.[0].sidebarCollapsed;
@@ -67,6 +77,7 @@ afterEach(() => {
 it.each([true, false])('publishes actual mobile drawer visibility and restores desktop preference %s', async collapsed => {
   useWorkbenchStore.setState({
     cuemeshOnline: true, railView: 'home', sidebarCollapsed: collapsed,
+    activeThreadId: existing.id, threads: [existing],
     bootstrapEcosystem: vi.fn(), setRailView: vi.fn(), setAgentProfileOpen: vi.fn(),
   });
   act(() => { view = create(createElement(MainWorkbench)); });
@@ -92,4 +103,148 @@ it.each([true, false])('publishes actual mobile drawer visibility and restores d
   });
   await flush();
   expect(last()).toBe(collapsed);
+});
+
+function desktop(patch: Partial<typeof initial> = {}) {
+  window.innerWidth = 1440;
+  useWorkbenchStore.setState({
+    railView: 'home', activeThreadId: existing.id, threads: [existing], cuemeshOnline: true,
+    sidebarCollapsed: false, rightPaneCollapsed: false,
+    bootstrapEcosystem: vi.fn(), refreshNeedsYouCount: vi.fn(), ...patch,
+  });
+  act(() => { view = create(createElement(MainWorkbench)); });
+}
+
+function apply(patch: Partial<WorkbenchPanels>) {
+  let result: ReturnType<typeof setWorkbenchPanels>;
+  act(() => { result = setWorkbenchPanels(patch); });
+  return result;
+}
+
+const chat = (): ChatLayout => view.root.findByType(CenterChatPane).props.chat;
+const bothClosed = { sidebarCollapsed: true, rightPaneCollapsed: true };
+const bothOpen = { sidebarCollapsed: false, rightPaneCollapsed: false };
+
+it('reads back repeated panel commands, preserves tabs and rejects a detached owner', async () => {
+  expect(readWorkbenchPanels()).toBeNull();
+  expect(await setWorkbenchPanels(bothClosed)).toBeNull();
+  const running = { ...existing, running: true, activeRunId: 'running' };
+  desktop({ threads: [running], composerText: 'keep', activeRightTabId: 'tab-magpie' });
+  const tabs = useWorkbenchStore.getState().rightTabs;
+  expect(readWorkbenchPanels()).toEqual(bothOpen);
+  expect(await apply(bothClosed)).toEqual(bothClosed);
+  expect(await apply(bothClosed)).toEqual(bothClosed);
+  expect(await apply({ rightPaneCollapsed: false })).toEqual({ sidebarCollapsed: true, rightPaneCollapsed: false });
+  expect(await apply(bothOpen)).toEqual(bothOpen);
+  expect(await apply(bothOpen)).toEqual(bothOpen);
+  const state = useWorkbenchStore.getState();
+  expect(state.rightTabs).toBe(tabs);
+  expect(state.activeRightTabId).toBe('tab-magpie');
+  expect(state.threads[0]).toBe(running);
+  expect(state.composerText).toBe('keep');
+  const response = apply(bothClosed);
+  act(() => { view.unmount(); });
+  expect(await response).toBeNull();
+  expect(readWorkbenchPanels()).toBeNull();
+});
+
+it.each([true, false])('reports a rail-free landing, then restores saved conversation collapse %s', async collapsed => {
+  const draft = { ...existing, id: 'new', cuemeshSessionId: 'new', historyLoaded: true };
+  desktop({
+    activeThreadId: draft.id, newChatThreadId: draft.id, threads: [draft, existing],
+    sidebarCollapsed: collapsed, workspaceMode: 'studio', rightPaneCollapsed: false,
+  });
+  expect(chat()).toMatchObject({ fresh: true, leftWidth: 0, activityRail: false, compactRail: false });
+  expect(readWorkbenchPanels()).toEqual(bothClosed);
+  await flush();
+  expect(vi.mocked(pushClientSurfaceState).mock.calls.at(-1)[0]).toMatchObject(bothClosed);
+  const onAction = vi.mocked(subscribeClientSurfaceActions).mock.calls[0][0];
+  const toggle = (open: boolean) => act(() => {
+    onAction({ seq: 1, id: 'history', createdAt: '', action: 'toggle_sidebar', params: { open } });
+  });
+  toggle(true);
+  expect(chat().expanded).toBe(true);
+  toggle(true);
+  expect(chat().expanded).toBe(true);
+  expect(useWorkbenchStore.getState().sidebarCollapsed).toBe(collapsed);
+  act(() => { useWorkbenchStore.setState({ activeThreadId: existing.id }); });
+  expect(chat().fresh).toBe(false);
+  expect(chat().activityRail).toBe(collapsed);
+  expect(readWorkbenchPanels().sidebarCollapsed).toBe(collapsed);
+  act(() => { useWorkbenchStore.setState({ activeThreadId: draft.id }); });
+  expect(chat().leftWidth).toBe(0);
+  act(() => { useWorkbenchStore.setState({ threads: [{ ...draft, running: true }, existing] }); });
+  expect(chat().expanded).toBe(!collapsed);
+  expect(chat().fresh).toBe(false);
+});
+
+it('keeps the right workspace independent of a new chat, including artifacts and explicit settings', async () => {
+  desktop({ activeThreadId: null, threads: [], rightPaneCollapsed: true });
+  expect(readWorkbenchPanels()).toEqual(bothClosed);
+  act(() => { useWorkbenchStore.getState().openArtifactTab({ artifactId: 'model' }); });
+  const tabs = useWorkbenchStore.getState().rightTabs;
+  const selected = useWorkbenchStore.getState().activeRightTabId;
+  expect(chat().rightOpen).toBe(true);
+  act(() => { chat().toggleHeader(); });
+  expect(chat()).toMatchObject({ rightOpen: true, headerOpen: false, leftWidth: 0 });
+  await apply(bothClosed);
+  act(() => { chat().toggleRightPane(); });
+  expect(chat().rightOpen).toBe(true);
+  expect(useWorkbenchStore.getState().activeRightTabId).toBe(selected);
+  expect(useWorkbenchStore.getState().rightTabs).toBe(tabs);
+  act(() => { useWorkbenchStore.setState({ railView: 'files' }); });
+  expect(await apply(bothOpen)).toEqual(bothClosed);
+  expect(useWorkbenchStore.getState().railView).toBe('files');
+});
+
+it('projects responsive collapse without changing saved settings and toggles from the keyboard', async () => {
+  desktop({ rightPaneCollapsed: true, composerText: 'do not lose' });
+  function resize(width: number) {
+    act(() => { window.innerWidth = width; window.dispatchEvent(new Event('resize')); });
+  }
+  const press = (key: string) => act(() => {
+    window.dispatchEvent(Object.assign(new Event('keydown'), { key, ctrlKey: true }));
+  });
+  resize(900);
+  expect(chat()).toMatchObject({ expanded: false, compactRail: true });
+  press('b');
+  expect(chat().expanded).toBe(true);
+  press('b');
+  press('\\');
+  expect(chat()).toMatchObject({ expanded: false, rightOpen: true });
+  press('\\');
+  expect(useWorkbenchStore.getState().sidebarCollapsed).toBe(false);
+  resize(1440);
+  expect(chat().expanded).toBe(true);
+  expect(useWorkbenchStore.getState().composerText).toBe('do not lose');
+});
+
+it('reports only the actually open mobile panel and leaves the desktop layout alone', async () => {
+  desktop({ sidebarCollapsed: false, rightPaneCollapsed: false });
+  act(() => { window.innerWidth = 390; window.dispatchEvent(new Event('resize')); });
+  expect(await apply(bothOpen)).toEqual({ sidebarCollapsed: true, rightPaneCollapsed: false });
+  expect(await apply(bothClosed)).toEqual(bothClosed);
+  expect(useWorkbenchStore.getState()).toMatchObject(bothOpen);
+});
+
+it('keeps both panels closed when leaving a wide preview that temporarily hid the sidebar', async () => {
+  desktop();
+  act(() => { view.root.findByType(RightMultiTabPane).props.onToggleExpandedWide(); });
+  expect(readWorkbenchPanels()).toEqual({ sidebarCollapsed: true, rightPaneCollapsed: false });
+  expect(await apply(bothClosed)).toEqual(bothClosed);
+  expect(await apply(bothClosed)).toEqual(bothClosed);
+  expect(await apply(bothOpen)).toEqual(bothOpen);
+});
+
+it('chooses compact tools by available chat width, and reclaims the column with both panels closed', async () => {
+  desktop({ workspaceMode: 'studio' });
+  const compact = () => view.root.findByType(CenterChatPane).props.compactHeader;
+  expect(compact()).toBe(false);
+  act(() => { window.innerWidth = 1080; window.dispatchEvent(new Event('resize')); });
+  expect(compact()).toBe(true);
+  expect(await apply(bothClosed)).toEqual(bothClosed);
+  expect(compact()).toBe(false);
+  expect(chat().leftWidth).toBe(48);
+  act(() => { chat().selectLayout('minimal'); });
+  expect(chat().leftWidth).toBe(0);
 });

@@ -22,6 +22,7 @@ import {
   type OutputAssetRecord,
 } from '../../api/cuemeshNextClient';
 import { resolvePreviewableMediaUrl } from '../RichMarkdown';
+import { HeaderPopoverBoundary } from '../ui/HeaderPopoverBoundary';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { ChatTurn } from '../../types/workbench';
 
@@ -145,6 +146,7 @@ export function ThreadIssueHeaderPill({
   };
 
   return (
+    <HeaderPopoverBoundary>
     <AgentThreadIssuePill
       boundIssue={boundIssue ? toIssueSummary(boundIssue) : null}
       recentIssues={recentIssues.slice(0, 8).map(toIssueSummary)}
@@ -154,6 +156,7 @@ export function ThreadIssueHeaderPill({
       onOpenTracker={() => setRailView('work')}
       labels={ZH_HEADER_LABELS}
     />
+    </HeaderPopoverBoundary>
   );
 }
 
@@ -254,6 +257,7 @@ export function ThreadOutputsHeaderControl({
   }, [serverItems, turns, sessionId]);
 
   return (
+    <HeaderPopoverBoundary>
     <AgentThreadOutputsPopover
       items={items}
       onPreview={(item) => void openFileInRightPane(item.previewUrl || item.path, item.title)}
@@ -266,5 +270,6 @@ export function ThreadOutputsHeaderControl({
       onOpenLibrary={() => setRailView('files')}
       labels={ZH_HEADER_LABELS}
     />
+    </HeaderPopoverBoundary>
   );
 }

@@ -76,6 +76,7 @@ export interface ClientSurfaceActionResultPayload {
 export interface ClientSurfaceActionEvent {
   seq: number;
   id: string;
+  targetClientId?: string;
   action:
     | 'open_url'
     | 'open_file'
@@ -131,11 +132,14 @@ export async function pushClientSurfaceState(
 
 export async function pushClientSurfaceActionResult(
   payload: ClientSurfaceActionResultPayload,
+  source?: SurfaceActionSource,
 ): Promise<boolean> {
   try {
+    if (source && !source.isCurrent()) return false;
     const origin = resolveCueMeshOrigin();
     const response = await fetch(`${origin}/api/v1/client/actions/result`, {
       method: 'POST',
+      signal: source?.signal,
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload),
     });
@@ -175,29 +179,51 @@ export async function resolveScopedCueMeshSseHeaders(
   return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
 }
 
+export interface SurfaceActionSource {
+  signal: AbortSignal;
+  isCurrent(): boolean;
+}
+
 export interface SurfaceActionSubscriptionOptions {
   onConnected?: (info: { reconnected: boolean; instanceReset: boolean }) => void;
 }
 
 export function subscribeClientSurfaceActions(
-  onAction: (event: ClientSurfaceActionEvent) => void,
+  onAction: (event: ClientSurfaceActionEvent, source?: SurfaceActionSource) => void,
   options?: SurfaceActionSubscriptionOptions,
 ): () => void {
   const controller = new AbortController();
   let lastSeq = 0;
   let lastInstanceKey: string | null = null;
+  let lastOrigin: string | undefined;
+  let lastToken: string | null = null;
   let hasConnectedOnce = false;
 
   const connectLoop = async () => {
     let backoffMs = 1500;
     while (!controller.signal.aborted) {
+      const stream = new AbortController();
+      const disconnect = () => stream.abort();
+      controller.signal.addEventListener('abort', disconnect, { once: true });
       try {
         const origin = resolveCueMeshOrigin();
+        const token = readBearerToken();
+        const source: SurfaceActionSource = {
+          signal: stream.signal,
+          isCurrent: () => !stream.signal.aborted && resolveCueMeshOrigin() === origin && readBearerToken() === token,
+        };
         const headers = await resolveScopedCueMeshSseHeaders(origin, {
           Accept: 'text/event-stream',
         });
 
-        let instanceReset = false;
+        if (!source.isCurrent()) continue;
+        let instanceReset = lastOrigin !== undefined && (lastOrigin !== origin || lastToken !== token);
+        if (instanceReset) {
+          lastSeq = 0;
+          lastInstanceKey = null;
+        }
+        lastOrigin = origin;
+        lastToken = token;
         try {
           const statusHeaders = await resolveScopedCueMeshSseHeaders(origin, {
             Accept: 'application/json',
@@ -205,7 +231,7 @@ export function subscribeClientSurfaceActions(
           const statusResp = await globalThis.fetch(`${origin}/api/v1/daemon/status`, {
             method: 'GET',
             headers: statusHeaders,
-            signal: controller.signal,
+            signal: stream.signal,
           });
           if (statusResp.ok) {
             const body = (await statusResp.json()) as {
@@ -225,7 +251,7 @@ export function subscribeClientSurfaceActions(
             const stateResp = await globalThis.fetch(`${origin}/api/v1/client/state`, {
               method: 'GET',
               headers: statusHeaders,
-              signal: controller.signal,
+              signal: stream.signal,
             });
             if (stateResp.ok) {
               const stateBody = (await stateResp.json()) as { snapshot?: unknown };
@@ -239,13 +265,15 @@ export function subscribeClientSurfaceActions(
           // Non-fatal probe failure; proceed to SSE connect.
         }
 
+        if (!source.isCurrent()) continue;
         const url = `${origin}/api/v1/client/actions/stream?after=${lastSeq}`;
         // Always use native streaming fetch for SSE (loopbackAwareFetch buffers full body).
         const response = await globalThis.fetch(url, {
           method: 'GET',
           headers,
-          signal: controller.signal,
+          signal: stream.signal,
         });
+        if (!source.isCurrent()) continue;
         if (!response.ok || !response.body) {
           throw new Error(`HTTP ${response.status}`);
         }
@@ -259,8 +287,9 @@ export function subscribeClientSurfaceActions(
 
         while (!controller.signal.aborted) {
           const { value, done } = await reader.read();
-          if (done) break;
+          if (done || !source.isCurrent()) break;
           buffer += decoder.decode(value, { stream: true });
+          buffer = buffer.replace(/\r\n/g, '\n');
           let boundary = buffer.indexOf('\n\n');
           while (boundary !== -1) {
             const chunk = buffer.slice(0, boundary);
@@ -274,9 +303,10 @@ export function subscribeClientSurfaceActions(
             if (dataLines.length > 0) {
               try {
                 const parsed = JSON.parse(dataLines.join('\n')) as ClientSurfaceActionEvent;
-                if (typeof parsed.seq === 'number' && parsed.seq > lastSeq) {
+                if (source.isCurrent() && Number.isSafeInteger(parsed.seq) && parsed.seq > lastSeq &&
+                    typeof parsed.id === 'string' && parsed.id && typeof parsed.action === 'string') {
                   lastSeq = parsed.seq;
-                  onAction(parsed);
+                  onAction(parsed, source);
                 }
               } catch {
                 // Ignore non-JSON keep-alive frames.
@@ -287,6 +317,9 @@ export function subscribeClientSurfaceActions(
         }
       } catch {
         // Reconnect with bounded backoff while CueMesh restarts or comes online.
+      } finally {
+        controller.signal.removeEventListener('abort', disconnect);
+        disconnect();
       }
       if (controller.signal.aborted) break;
       await new Promise((resolve) => setTimeout(resolve, backoffMs));

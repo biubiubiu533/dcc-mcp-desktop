@@ -9,10 +9,13 @@ import {
   subscribeClientSurfaceActions,
 } from '../../api/surfaceBridgeClient';
 import {
-  getCallableInterfaceActionIds,
   INTERFACE_ACTION_CATALOG_VERSION,
 } from '../../lib/interfaceActionCatalog';
 import MainWorkbench from './MainWorkbench';
+import { readWorkbenchPanels } from './workbenchPanels';
+import { cuemeshClient } from '../../api/cuemeshClient';
+import type { ClientSurfaceActionEvent } from '../../api/surfaceBridgeClient';
+import type { WorkbenchThread } from '../../types/workbench';
 
 vi.mock('../../api/surfaceBridgeClient', () => ({
   pushClientSurfaceState: vi.fn(async () => true),
@@ -123,6 +126,70 @@ afterEach(() => {
 });
 
 describe('MainWorkbench interface actions', () => {
+  it('dispatches only a matching workspace request and drops a stale result after disconnect', async () => {
+    const thread: WorkbenchThread = {
+      id: 'local-thread', cuemeshSessionId: 'service-session', agentId: 'lead', title: 'Test',
+      running: false, eventCursor: 0, updatedAt: new Date().toISOString(), historyLoaded: true, turns: [],
+    };
+    useWorkbenchStore.setState({
+      activeThreadId: thread.id, threads: [thread], leadAgentId: thread.agentId, activeAgentId: thread.agentId,
+      bootstrapPhase: 'ready', cuemeshOnline: true, liveRosterRevision: cuemeshClient.getConnectionRevision(),
+      bootstrapEcosystem: vi.fn(), refreshNeedsYouCount: vi.fn(async () => {}),
+    });
+    act(() => { view = create(createElement(MainWorkbench)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(360); });
+    const client = vi.mocked(pushClientSurfaceState).mock.calls.at(-1)![0];
+    expect(client.activeSessionId).toBe('service-session');
+    expect(client.supportedActions).toContain('query_library');
+    expect(client.supportedActions).not.toContain('manage_sidebar');
+    const [dispatch, options] = vi.mocked(subscribeClientSurfaceActions).mock.calls[0];
+    const response = vi.mocked(pushClientSurfaceActionResult);
+    const event: ClientSurfaceActionEvent = {
+      seq: 1, id: 'scoped', action: 'query_library', params: { account: 'other' },
+      targetClientId: client.clientId, sessionId: thread.cuemeshSessionId, agentId: thread.agentId,
+      createdAt: new Date().toISOString(),
+    };
+    act(() => dispatch({ ...event, targetClientId: 'other-client' }));
+    expect(response).not.toHaveBeenCalled();
+    await act(async () => { dispatch(event); await vi.dynamicImportSettled(); });
+    expect(response.mock.calls.at(-1)?.[0]).toEqual({
+      seq: 1, actionId: 'scoped', action: 'query_library', ok: false, error: 'invalid_params',
+    });
+    act(() => dispatch({ ...event, seq: 2, sessionId: 'other-session' }));
+    expect(response.mock.calls.at(-1)?.[0].error).toBe('denied');
+    act(() => dispatch({ ...event, seq: 3, action: 'navigate_view', params: { view: 'collaboration' } }));
+    expect(useWorkbenchStore.getState().railView).toBe('work');
+    act(() => dispatch({ ...event, seq: 4, action: 'navigate_view', params: { view: 'invalid' } }));
+    expect(useWorkbenchStore.getState().railView).toBe('work');
+    expect(response.mock.calls.at(-1)?.[0].error).toBe('invalid_view');
+    act(() => options?.onConnected?.({ instanceReset: true, reconnected: true }));
+    act(() => dispatch({ ...event, action: 'navigate_view', params: { view: 'library' } }));
+    expect(useWorkbenchStore.getState().railView).toBe('files');
+    response.mockClear();
+    const stream = new AbortController();
+    await act(async () => {
+      dispatch({ ...event, seq: 2 }, { isCurrent: () => !stream.signal.aborted, signal: stream.signal });
+      stream.abort();
+      await vi.dynamicImportSettled();
+    });
+    expect(response).not.toHaveBeenCalled();
+  });
+
+  it('does not report a saved preference when profile storage refuses the write', async () => {
+    useWorkbenchStore.setState({
+      cuemeshOnline: true, bootstrapEcosystem: vi.fn(), refreshNeedsYouCount: vi.fn(async () => {}),
+    });
+    act(() => { view = create(createElement(MainWorkbench)); });
+    const dispatch = vi.mocked(subscribeClientSurfaceActions).mock.calls[0][0];
+    localStorage.setItem = () => { throw new Error('Storage unavailable'); };
+    act(() => dispatch({
+      seq: 1, id: 'quota', action: 'set_appearance', params: { theme: 'light' }, createdAt: new Date().toISOString(),
+    }));
+    expect(vi.mocked(pushClientSurfaceActionResult).mock.calls.at(-1)?.[0]).toMatchObject({
+      ok: false, error: 'theme_persistence_failed', result: { effectiveTheme: 'light', saved: false },
+    });
+  });
+
   it('publishes versioned action catalog and handles appearance read/set/system changes', async () => {
     useWorkbenchStore.setState({
       cuemeshOnline: true,
@@ -140,7 +207,9 @@ describe('MainWorkbench interface actions', () => {
 
     const snapshot = vi.mocked(pushClientSurfaceState).mock.calls.at(-1)?.[0];
     expect(snapshot?.actionCatalogVersion).toBe(INTERFACE_ACTION_CATALOG_VERSION);
-    expect(snapshot?.supportedActions).toEqual(getCallableInterfaceActionIds());
+    expect(snapshot?.supportedActions).toEqual(snapshot?.actionCatalog
+      ?.filter(entry => entry.callable && entry.currentlyAvailable).map(entry => entry.id));
+    expect(snapshot?.supportedActions).not.toContain('query_library');
     expect(snapshot?.actionCatalog?.length).toBeGreaterThan(0);
 
     const onAction = vi.mocked(subscribeClientSurfaceActions).mock.calls[0]?.[0];
@@ -251,8 +320,9 @@ describe('MainWorkbench interface actions', () => {
           params: {},
         });
       });
+      await act(async () => { await Promise.resolve(); });
       const st = useWorkbenchStore.getState();
-      expect(st.sidebarCollapsed).toBe(true);
+      expect(readWorkbenchPanels()?.sidebarCollapsed).toBe(true);
       expect(st.rightPaneCollapsed).toBe(true);
       expect(st.rightTabs).toHaveLength(1);
       expect(st.rightTabs[0]?.id).toBe('tab-report-1');
@@ -285,14 +355,17 @@ describe('MainWorkbench interface actions', () => {
   });
 
   it('reports partial failure when one side panel fails to collapse', async () => {
-    const origSetRight = useWorkbenchStore.getState().setRightPaneCollapsed;
+    const update = useWorkbenchStore.getState().updateLayoutOverride;
     useWorkbenchStore.setState({
       cuemeshOnline: true,
       railView: 'home',
       sidebarCollapsed: false,
       rightPaneCollapsed: false,
-      setRightPaneCollapsed: () => {
-        throw new Error('right_locked');
+      rightTabs: [{ id: 'report', kind: 'report', title: 'Report', fav: 'R', favBg: '', markdown: '# Test' }],
+      activeRightTabId: 'report',
+      updateLayoutOverride: patch => {
+        const { defaultRightPaneOpen: _locked, ...rest } = patch;
+        update(rest);
       },
       bootstrapEcosystem: vi.fn(),
       refreshNeedsYouCount: vi.fn(async () => {}),
@@ -316,6 +389,7 @@ describe('MainWorkbench interface actions', () => {
       });
     });
 
+    await act(async () => { await Promise.resolve(); });
     expect(vi.mocked(pushClientSurfaceActionResult).mock.calls.at(-1)?.[0]).toMatchObject({
       actionId: 'act_partial',
       ok: false,
@@ -327,7 +401,7 @@ describe('MainWorkbench interface actions', () => {
         partialFailure: true,
       },
     });
-    useWorkbenchStore.setState({ setRightPaneCollapsed: origSetRight });
+
   });
 
   it('resets lastHandledSeq on instanceReset while preserving it across ordinary reconnects', async () => {
@@ -464,6 +538,7 @@ describe('MainWorkbench interface actions', () => {
         params: { left: false, right: true },
       });
     });
+    await act(async () => { await Promise.resolve(); });
     expect(vi.mocked(pushClientSurfaceActionResult).mock.calls.at(-1)?.[0]).toMatchObject({
       actionId: 'act_mobile_collapse',
       ok: true,

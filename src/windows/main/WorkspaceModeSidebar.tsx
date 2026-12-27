@@ -67,6 +67,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { isBusyActivity } from '../../lib/assistantExecution';
 import { WorkbenchAvatar, selectPersonalAppearance, selectThreadActivity } from '../../components/WorkbenchAvatar';
 import { cuemeshClient } from '../../api/cuemeshClient';
+import { PersonalSidebarTabs } from './PersonalSidebarTabs';
+import { attachPersonalSidebar } from '../../api/manageSidebar';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
@@ -904,18 +906,25 @@ function formatShortThreadTime(iso?: string): string {
  * - `grok-bots`: xAI Grok Bot persistent multi-bot roster + geometric avatars + Pin/Sections/Hide + Connect Apps
  * - `studio`: Engineering workspace with a persistent personal conversation
  */
-export function WorkspaceModeSidebar() {
+export function WorkspaceModeSidebar({ collapsed, onToggle, width }: {
+  collapsed?: boolean;
+  onToggle?: () => void;
+  width?: string;
+} = {}) {
+  useEffect(attachPersonalSidebar, []);
   const {
     workspaceMode,
     layoutOverrides,
     railView,
-    sidebarCollapsed,
+    sidebarCollapsed: savedCollapsed,
     rightPaneCollapsed,
     dccSetupTargetId,
     setRailView,
-    toggleSidebar,
+    toggleSidebar: toggleSavedSidebar,
     setWorkspaceMode,
   } = useWorkbenchStore();
+  const sidebarCollapsed = collapsed ?? savedCollapsed;
+  const toggleSidebar = onToggle ?? toggleSavedSidebar;
 
   // Full-width workspaces (`work` Tasks/PRs & `files` Library), `settings`, `plugins`, and
   // explicit DCC-setup defer to their own full-canvas layouts without a 260px chat sidebar.
@@ -948,7 +957,7 @@ export function WorkspaceModeSidebar() {
   const effectiveWidthPx = !rightPaneCollapsed
     ? Math.max(198, effectiveLayout.sidebarWidthPx - 28)
     : effectiveLayout.sidebarWidthPx;
-  const widthStyle = { width: `min(${effectiveWidthPx}px, calc(100vw - 56px))` };
+  const widthStyle = { width: width ?? `min(${effectiveWidthPx}px, calc(100vw - 56px))` };
 
   if (workspaceMode === 'grok-bots') {
     return (
@@ -1503,6 +1512,7 @@ function MuseSidebar({ widthStyle, sidebar, onCollapse }: {
         )}
         <button
           type="button"
+          data-sidebar-toggle
           onClick={onCollapse}
           title={`${nav.collapse} (Ctrl+B)`}
           aria-label={nav.collapse}
@@ -1567,6 +1577,7 @@ function MuseSidebar({ widthStyle, sidebar, onCollapse }: {
 
       <div data-testid="muse-sidebar-scroll" onScroll={onHistoryScroll}
         className="dcc-history-scroll min-h-0 flex-1 overflow-y-auto pb-2 pl-2">
+        <PersonalSidebarTabs onThread={openMuseThread} onApproval={openMuseApproval} />
         {!sidebar.minimal && <SidebarOnboardingChecklistCard />}
         {showExternalSessions && <UnifiedExternalTimeline onOpened={() => setRailView('home')} />}
         {showSpacesShelf && <MuseSpaces />}
@@ -1700,6 +1711,7 @@ function MuseCompactRail({ onExpand, sidebar }: { onExpand: () => void; sidebar:
 
         <button
           type="button"
+          data-sidebar-toggle
           onClick={onExpand}
           title={`${nav.expand} (Ctrl+B)`}
           aria-label={nav.expand}
@@ -2200,6 +2212,7 @@ function GrokBotsSidebar({
 
           <button
             type="button"
+            data-sidebar-toggle
             onClick={onCollapse}
             title="收起侧边栏 (Ctrl+B)"
             className="grid h-7 w-7 place-items-center rounded-[8px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
@@ -2211,23 +2224,23 @@ function GrokBotsSidebar({
 
       {searchOpen && (
         <div className="border-b border-[var(--dcc-divider)] px-2.5 py-2">
-          <div className="relative">
+          <div className="flex h-[30px] min-w-0 items-center gap-2 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-2.5 focus-within:border-[var(--dcc-border-strong)]">
             <Search
               size={12}
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
+              className="pointer-events-none shrink-0 text-[var(--dcc-muted)]"
             />
             <input
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="筛选 Bot 名称或职责…"
-              className="h-[30px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-7 pr-7 text-[12px] text-[var(--dcc-text)]"
+              className="h-full min-w-0 flex-1 bg-transparent pr-1 text-[12px] text-[var(--dcc-text)]"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+                aria-label="清除搜索" className="grid h-7 w-7 shrink-0 place-items-center whitespace-nowrap rounded-[6px] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
               >
                 <X size={12} />
               </button>
@@ -2475,6 +2488,7 @@ function GrokBotsSidebar({
             </button>
           </div>
         </section>
+        <PersonalSidebarTabs onThread={openMuseThread} onApproval={openMuseApproval} />
       </div>
 
       {/* Bottom-Left Account & Global Settings Bar */}
@@ -2631,6 +2645,7 @@ function GrokBotsMiniRail({ onExpand }: { onExpand: () => void }) {
         <QuietUpdateCorner />
         <button
           type="button"
+          data-sidebar-toggle
           onClick={onExpand}
           title="展开 Bot 列表 (Ctrl+B)"
           aria-label="展开 Bot 列表"
@@ -3179,6 +3194,7 @@ function EngineeringSidebar({
 
           <button
             type="button"
+            data-sidebar-toggle
             onClick={onCollapse}
             title="收起会话侧栏 (Ctrl+B)"
             className="grid h-7 w-7 place-items-center rounded-[8px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
@@ -3190,23 +3206,23 @@ function EngineeringSidebar({
 
       {searchOpen && (
         <div className="space-y-1.5 px-2.5 pb-2">
-          <div className="relative">
+          <div className="flex h-[30px] min-w-0 items-center gap-2 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-2.5 focus-within:border-[var(--dcc-border-strong)]">
             <Search
               size={12}
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
+              className="pointer-events-none shrink-0 text-[var(--dcc-muted)]"
             />
             <input
               autoFocus
               value={sidebarQuery}
               onChange={(e) => setSidebarQuery(e.target.value)}
               placeholder="搜索线程标题与历史对话内容…"
-              className="h-[30px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-7 pr-7 text-[12px] text-[var(--dcc-text)]"
+              className="h-full min-w-0 flex-1 bg-transparent pr-1 text-[12px] text-[var(--dcc-text)]"
             />
             {sidebarQuery && (
               <button
                 type="button"
                 onClick={() => setSidebarQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+                aria-label="清除搜索" className="grid h-7 w-7 shrink-0 place-items-center whitespace-nowrap rounded-[6px] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
               >
                 <X size={12} />
               </button>
@@ -3395,6 +3411,7 @@ function EngineeringSidebar({
         className="dcc-history-scroll min-h-0 flex-1 space-y-2 overflow-y-auto pb-3 pl-2 pt-1"
         onContextMenu={(e) => e.preventDefault()}
       >
+        <PersonalSidebarTabs onThread={openMuseThread} onApproval={openMuseApproval} />
         <SidebarOnboardingChecklistCard />
 
         {/* Orca-Style Top Bots Roster Section */}
@@ -3676,7 +3693,7 @@ function EngineeringSidebar({
                               className="grid h-4 w-4 shrink-0 place-items-center rounded-[4px] font-mono-tabular text-[9.5px] font-semibold"
                               style={{
                                 backgroundColor: `${platformBadge.color}1e`,
-                                color: platformBadge.color,
+                                color: 'var(--dcc-text)',
                               }}
                             >
                               {platformBadge.short}

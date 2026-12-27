@@ -83,3 +83,192 @@
   .dcc-chat-welcome h1 { font-size: 16px; line-height: 24px; }
   .dcc-chat-welcome .dcc-chat-suggestions button { padding-inline: 8px; gap: 8px; }
 }
+
+/* The drawer owns a real flex track. The chat and preview share its remaining width. */
+.dcc-chat-navigation {
+  transition: width var(--dcc-panel-time, 240ms) var(--dcc-ease-out);
+}
+[data-chat-layout]:not([data-resizing]) > [data-chat-preview] {
+  transition: width var(--dcc-panel-time, 240ms) var(--dcc-ease-out),
+    max-width var(--dcc-panel-time, 240ms) var(--dcc-ease-out);
+}
+[data-chat-stacked] {
+  flex-direction: column;
+}
+.dcc-chat-navigation[data-stacked] {
+  width: 100%;
+  height: 0;
+  transition-property: height;
+}
+.dcc-chat-navigation[data-stacked][data-expanded="true"],
+.dcc-stacked-preview {
+  height: min(40%, max(96px, 100% - 280px));
+}
+.dcc-chat-navigation[data-stacked] [data-chat-drawer] > aside {
+  width: 100%;
+  min-height: 420px;
+}
+[data-chat-rail] {
+  z-index: 1;
+}
+[data-chat-layout] .dcc-composer {
+  container: buddy-composer / inline-size;
+}
+[data-chat-layout] .dcc-chat-pane {
+  --chat-lane: 760px;
+  --chat-pad: clamp(12px, 3cqi, 24px);
+}
+[data-chat-layout] :is(.dcc-chat-scroll, .dcc-composer, .dcc-home-actions) {
+  padding-inline: var(--chat-pad);
+}
+[data-chat-layout] :is(.dcc-chat-turns, .dcc-composer > div) {
+  max-width: var(--chat-lane);
+}
+[data-chat-layout] .dcc-chat-scroll {
+  scrollbar-gutter: stable both-edges;
+  scrollbar-width: thin;
+}
+[data-chat-layout] .dcc-chat-turns > [data-turn-index] {
+  transition-property: box-shadow, background-color;
+}
+
+/* Center one intrinsic group on desktop. At low heights the gallery scrolls after the input. */
+.dcc-chat-pane[data-creative-home] .dcc-chat-body {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  padding-block: 16px;
+}
+.dcc-chat-pane[data-creative-home] .dcc-transcript {
+  flex: none;
+  margin-block-start: auto;
+}
+.dcc-chat-pane[data-creative-home] .dcc-chat-body > :last-child {
+  margin-block-end: auto;
+}
+.dcc-chat-pane[data-creative-home] .dcc-chat-scroll {
+  flex: none;
+  padding-block: 0 4px;
+  overflow: visible;
+  scrollbar-gutter: auto;
+}
+.dcc-chat-pane[data-creative-home] .dcc-chat-scroll::after {
+  display: none;
+}
+.dcc-chat-pane[data-creative-home] .dcc-welcome-heading {
+  justify-content: center;
+  text-align: center;
+}
+.dcc-chat-pane[data-creative-home] .dcc-welcome-heading h1 {
+  flex: 0 1 auto;
+  text-wrap: balance;
+}
+.dcc-home-actions {
+  flex: none;
+  max-width: calc(var(--chat-lane) + 2 * var(--chat-pad));
+}
+.dcc-workflow-gallery {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+}
+.dcc-workflow-gallery button {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  max-width: 248px;
+  overflow: hidden;
+}
+.dcc-workflow-gallery button > span {
+  width: 100%;
+}
+.dcc-workflow-preview {
+  display: grid;
+  place-items: center;
+  flex: none;
+  aspect-ratio: 16 / 7;
+  background: var(--dcc-inset);
+  color: var(--dcc-muted);
+}
+.dcc-workflow-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+@container dcc-chat (max-width: 560px) {
+  .dcc-workflow-gallery {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .dcc-workflow-gallery button {
+    max-width: none;
+    flex-direction: row;
+    align-items: center;
+  }
+  .dcc-workflow-gallery button .dcc-workflow-preview {
+    width: min(34%, 128px);
+    align-self: stretch;
+  }
+  .dcc-chat-header-tools > button.hidden { display: none; }
+}
+@container dcc-chat (max-width: 460px) {
+  .dcc-chat-header > div:first-child button > span { display: none; }
+  .dcc-chat-header-tools > button,
+  .dcc-chat-header-tools > div > button { padding-inline: 4px; }
+}
+
+.dcc-layout-menu button {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  border-radius: 8px;
+  padding: 6px 8px;
+  text-align: left;
+  color: var(--dcc-secondary);
+}
+.dcc-layout-menu svg { flex-shrink: 0; }
+.dcc-layout-menu button span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dcc-layout-menu button:hover,
+.dcc-layout-menu button:focus-visible {
+  background: var(--dcc-hover);
+  color: var(--dcc-text);
+}
+.dcc-layout-menu [aria-checked="true"] { color: var(--dcc-text); }
+.dcc-layout-menu hr {
+  margin-block: 4px;
+  border-color: var(--dcc-divider);
+}
+dialog.dcc-home-settings {
+  max-height: calc(100dvh - 32px);
+  accent-color: var(--dcc-link);
+}
+:is([data-layout-more], .dcc-layout-menu button, .dcc-home-settings :is(button, input),
+  .dcc-home-actions button, [data-sidebar-toggle]):focus-visible {
+  outline: var(--dcc-focus-width, 2px) solid var(--dc-focus, var(--dcc-link));
+  outline-offset: var(--dcc-focus-offset, 2px);
+}
+@media (pointer: coarse) {
+  :is(.dcc-home-settings button, .dcc-home-settings label, .dcc-home-actions button) {
+    min-height: var(--dcc-target, 44px);
+  }
+  .dcc-home-settings button { min-width: var(--dcc-target, 44px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dcc-chat-navigation,
+  [data-chat-layout]:not([data-resizing]) > [data-chat-preview] {
+    transition: none;
+  }
+}

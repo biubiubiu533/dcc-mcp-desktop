@@ -1,0 +1,47 @@
+# DCC Buddy Collaboration and Library actions
+
+Desktop exports `ASSISTANT_ACTIONS`, `AssistantActionParams`, `isAssistantAction`, `handleAssistantAction` and `navigateCollaborationInbox` from [desktopActions.ts](../src/windows/main/assistant/desktopActions.ts). The surface dispatcher supplies the original `ClientSurfaceActionEvent` and owns delivery of the returned JSON to that request's authenticated caller. Unrecognized actions return `null`. Keep titles, source and project names, IDs, counts, and results out of the general client snapshot.
+
+Desktop registers these actions in the [interface catalog](../src/lib/interfaceActionCatalog.ts). A request must include the active snapshot's `clientId` as `targetClientId`, the lead agent, the current session, and a recent creation time. Desktop drops responses after a stream disconnect, account change or workspace replacement. The action result endpoint correlates each response using `actionId`, `seq` and `action`. The server requirements below apply to live calls.
+
+## Inputs
+
+| Action | Required | Optional |
+| --- | --- | --- |
+| `get_collaboration_state` | None | `source`, `project` |
+| `list_collaboration_items` | None | `source`, `project`, `kind` (`inbox`, `task`, `review`), `offset`, `limit` |
+| `open_collaboration_item` | `id` | `source`, `project` |
+| `query_library` | None | `project`, `threadId`, `kind`, `query`, `from`, `to`, `offset`, `limit` |
+| `open_library_item` | `id` | `target` (`preview` by default or `origin`) |
+
+Requests use camelCase fields. Unknown fields and invalid input return `invalid_params`. Pages default to 20 rows starting at offset zero. Limits range from 1 to 100. Each read is fresh. `total` and `nextOffset` describe the filtered Desktop result set. A null next offset ends that set. `truncated` warns when an upstream list reached its request limit. Concurrent writes can change subsequent pages.
+
+### Collaboration
+
+Use an exact tracker ID or `local` for personal issues. A project name alone can match multiple sources. Use `source` with `project` to select one. Reads default to the current Collaboration selection. Specifying a source resets the project to `all` unless supplied. State includes enabled sources, health and check times, selected source and project, project counts, task, review and inbox counts, and the time Desktop fetched the data. The server's global project and inbox totals never stand in for scoped counts.
+
+Tasks are the managed issues shown in the work list. Reviews are linked PRs. The inbox contains tracker attention, approval and failed-run entries. Opening an ID resolves it again against the authorized data and any explicit filters. It selects the task drawer, focuses the requested review or isolates the inbox entry on the work rail. Opening an approval does not approve or execute it. The separate external import queue is outside these read actions.
+
+### Library
+
+`project` uses the exact Desktop worktree or project directory, or the project ID supplied by Magpie. `threadId` identifies a Desktop thread. Use a kind from `OutputAssetKind` such as `image`, `video`, `model3d` or `space`. The time range includes `from` and excludes `to`. Dates use UTC midnight or ISO timestamps with an explicit timezone. Unknown timestamps sort last and do not match date filters. Results include a stable reference, title, kind, source (`indexed`, `magpie`, `thread`), timestamp, project, thread ID and origin availability. Paths, signed preview URLs, prompts and snippets stay inside Desktop.
+
+For a recent render, query the project and `kind: "image"` with `limit: 1`, then pass the returned ID with `target: "origin"`. An unbound Space has no originating thread. Desktop never infers one from a matching project or title. Item references are account and agent specific and convey no authority. Every open rebuilds the authorized index. The native path check confines local files to the originating project, including after resolving links. CueMesh also enforces its own stream roots and file types. Desktop never launches an OS handler or fetches an arbitrary external link on an assistant's behalf.
+
+## Result and permission boundaries
+
+- `ok` indicates a completed read or a Desktop navigation with a resolved target. It makes no claim that a renderer finished. `empty` indicates a successful read with no matching rows on that page.
+- `denied` covers a missing or mismatched caller, unknown or disabled source, withheld reference or forbidden resource. `disconnected` covers offline or failed reads. `stale` rejects changed credentials, connection or active session.
+- `missing_file`, `origin_unavailable`, `unsupported` and `unavailable` distinguish preview failures. A missing origin never silently opens a preview.
+- The dispatcher must enforce a current authorized invocation and correlate the result to its request. Desktop also requires the active live lead-agent session, a matching account and endpoint, and a current roster revision. Credentials and raw HTTP errors never enter action results.
+- Desktop maps Collaboration to the `work` rail and Library to `files`. Route the legacy `inbox` alias through `navigateCollaborationInbox()` to select the attention tab.
+
+## Pinned CueMesh dependency
+
+Checked against `dcc-mcp/cuemesh` revision `b045a0f7b375b9b7b7822c80c59e0b3366cd63a9` from `src-tauri/Cargo.toml`.
+
+- `crates/cuemesh-server/src/automation_mcp.rs` has fixed tool schemas, action parameters and environment fields. Its desktop control tool reports dispatch and subscriber counts. It does not return a handler's query result.
+- `surface_bridge.rs` validates a fixed action list, caps advertised actions at 24 and broadcasts replayable SSE events. Navigation permits `trackers`, `inbox` and `files`, but omits `collaboration`, `work` and `library`. `SurfaceSnapshot` discards unknown fields. `artifacts/mcp_provider.rs` also lists actions explicitly.
+- Live voice needs server registration, validation and routing of these inputs, authenticated per-request results bound to the active account, agent, session, run and client, and caller-scoped environment reads. Advertising a name alone cannot add an automation tool. The pinned server cannot provide end-to-end voice execution of these five actions.
+- The current Desktop tracker reads are bounded to 200 issues, 150 PRs and 50 inbox entries. The global Library endpoint clamps to 300 outputs and scans the 40 most recent sessions for message references. Magpie lists up to 200 summaries and supplies no session ID. Neither global Library source has a continuation cursor. Additional thread media comes from live loaded turns. A full historical search needs server pagination and authoritative origin metadata.
+- The optional Studio Bridge owns legacy `/artifacts/...` media and workspace file previews. The pinned CueMesh server serves allowed local files via `/api/v1/files/stream`. An absent Studio Bridge can leave legacy references unavailable even when their source conversation exists.
