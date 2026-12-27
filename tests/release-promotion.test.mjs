@@ -205,9 +205,10 @@ test('preview stays team-private, retention-bounded, non-anonymous, and absent f
       scheme: 'sso-bearer',
     },
   };
+  const now = '2026-12-27T01:00:00Z';
   const isolated = verifyPreviewIsolation(candidate, {
     anonymousAccessible: false,
-    now: '2026-12-27T01:00:00Z',
+    now,
     publicFeeds: {
       stable: makeStablePointer('0.1.17'),
       nightly: { tag: 'nightly', version: '0.1.17', assets: [] },
@@ -221,33 +222,34 @@ test('preview stays team-private, retention-bounded, non-anonymous, and absent f
   assert.equal(isolated.anonymous_accessible, false);
 
   // Missing review or auth_policy fails closed by default
-  assert.equal(verifyPreviewIsolation({ ...candidate, review: undefined }, { anonymousAccessible: false }).isolated, false);
-  assert.equal(verifyPreviewIsolation({ ...candidate, auth_policy: undefined }, { anonymousAccessible: false }).isolated, false);
+  assert.equal(verifyPreviewIsolation({ ...candidate, review: undefined }, { anonymousAccessible: false, now }).isolated, false);
+  assert.equal(verifyPreviewIsolation({ ...candidate, auth_policy: undefined }, { anonymousAccessible: false, now }).isolated, false);
 
   // Anonymous access fails
-  assert.equal(verifyPreviewIsolation(candidate, { anonymousAccessible: true }).isolated, false);
+  assert.equal(verifyPreviewIsolation(candidate, { anonymousAccessible: true, now }).isolated, false);
 
   // Public GitHub release URLs (including /releases/latest/download/) or nightly tag fail
   const publicUrlCandidate = structuredClone(candidate);
   publicUrlCandidate.assets[0].url = `${RELEASE_DOWNLOAD_BASE}/preview-abcdef1/${publicUrlCandidate.assets[0].name}`;
-  assert.equal(verifyPreviewIsolation(publicUrlCandidate, { anonymousAccessible: false }).isolated, false);
+  assert.equal(verifyPreviewIsolation(publicUrlCandidate, { anonymousAccessible: false, now }).isolated, false);
 
   const latestReleaseUrlCandidate = structuredClone(candidate);
   latestReleaseUrlCandidate.assets[0].url = `https://github.com/dcc-mcp/dcc-mcp-desktop/releases/latest/download/${latestReleaseUrlCandidate.assets[0].name}`;
-  assert.equal(verifyPreviewIsolation(latestReleaseUrlCandidate, { anonymousAccessible: false }).isolated, false);
+  assert.equal(verifyPreviewIsolation(latestReleaseUrlCandidate, { anonymousAccessible: false, now }).isolated, false);
 
   const nightlyTagCandidate = structuredClone(candidate);
   nightlyTagCandidate.tag = 'nightly';
-  assert.equal(verifyPreviewIsolation(nightlyTagCandidate, { anonymousAccessible: false }).isolated, false);
+  assert.equal(verifyPreviewIsolation(nightlyTagCandidate, { anonymousAccessible: false, now }).isolated, false);
 
   // Unbounded or missing retention fails
   const unbounded = structuredClone(candidate);
   unbounded.retention_days = 365;
-  assert.equal(verifyPreviewIsolation(unbounded, { anonymousAccessible: false }).isolated, false);
+  assert.equal(verifyPreviewIsolation(unbounded, { anonymousAccessible: false, now }).isolated, false);
 
   // Public feed leak fails
   const leaked = verifyPreviewIsolation(candidate, {
     anonymousAccessible: false,
+    now,
     publicFeeds: { stable: { tag: 'v0.1.17', leaked_digest: candidate.assets[0].sha256 } },
   });
   assert.equal(leaked.isolated, false);
@@ -928,39 +930,72 @@ test('Slice 2a: validatePreviewAccessPolicy enforces review binding, auth policy
   assert.equal(
     validatePreviewAccessPolicy(
       { ...basePreview, review: { ...basePreview.review, reviewed_commit: 'b'.repeat(40) } },
-      { requireReview: true },
+      { requireReview: true, now: '2026-12-27T01:00:00Z' },
     ).valid,
     false,
   );
   assert.equal(
     validatePreviewAccessPolicy(
       { ...basePreview, auth_policy: { allow_anonymous: true, scheme: 'sso-bearer' } },
-      { requireAuthPolicy: true },
+      { requireAuthPolicy: true, now: '2026-12-27T01:00:00Z' },
     ).valid,
     false,
   );
   assert.equal(
-    validatePreviewAccessPolicy({ ...basePreview, fallback_channel: 'nightly' }).valid,
+    validatePreviewAccessPolicy(
+      { ...basePreview, fallback_channel: 'nightly' },
+      { now: '2026-12-27T01:00:00Z' },
+    ).valid,
     false,
   );
-  // Fail closed on invalid `now`, missing review/auth_policy, and anonymous scheme.
+  // Fail closed on invalid `now`, impossible calendar dates, missing review/auth_policy, and anonymous scheme.
   assert.equal(
     validatePreviewAccessPolicy(basePreview, { now: 'not-a-date' }).valid,
     false,
   );
   assert.equal(
-    validatePreviewAccessPolicy({ ...basePreview, review: undefined }).valid,
+    validatePreviewAccessPolicy(
+      { ...basePreview, expires_at: '2027-02-30T00:00:00Z' },
+      { now: '2027-02-20T00:00:00Z' },
+    ).valid,
     false,
   );
   assert.equal(
-    validatePreviewAccessPolicy({ ...basePreview, auth_policy: undefined }).valid,
+    validatePreviewAccessPolicy(
+      { ...basePreview, expires_at: '2027-03-01T00:00:00Z' },
+      { now: '2027-02-30T00:00:00Z' },
+    ).valid,
     false,
   );
   assert.equal(
-    validatePreviewAccessPolicy({
-      ...basePreview,
-      auth_policy: { allow_anonymous: false, scheme: 'anonymous' },
-    }).valid,
+    validatePreviewAccessPolicy(
+      { ...basePreview, review: { ...basePreview.review, approved_at: '2027-02-30T00:00:00Z' } },
+      { now: '2026-12-27T01:00:00Z' },
+    ).valid,
+    false,
+  );
+  assert.equal(
+    validatePreviewAccessPolicy(
+      { ...basePreview, review: undefined },
+      { now: '2026-12-27T01:00:00Z' },
+    ).valid,
+    false,
+  );
+  assert.equal(
+    validatePreviewAccessPolicy(
+      { ...basePreview, auth_policy: undefined },
+      { now: '2026-12-27T01:00:00Z' },
+    ).valid,
+    false,
+  );
+  assert.equal(
+    validatePreviewAccessPolicy(
+      {
+        ...basePreview,
+        auth_policy: { allow_anonymous: false, scheme: 'anonymous' },
+      },
+      { now: '2026-12-27T01:00:00Z' },
+    ).valid,
     false,
   );
 });

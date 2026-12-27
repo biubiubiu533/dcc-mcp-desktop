@@ -651,6 +651,38 @@ export function validateE2EReceipts(candidate, receipts) {
   return { valid: errors.length === 0, errors };
 }
 
+const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/;
+
+function parseStrictIsoTimestamp(value) {
+  if (typeof value !== 'string') return NaN;
+  const match = ISO_TIMESTAMP_RE.exec(value);
+  if (!match) return NaN;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return NaN;
+  }
+  const probe = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (
+    probe.getUTCFullYear() !== year
+    || probe.getUTCMonth() !== month - 1
+    || probe.getUTCDate() !== day
+  ) {
+    return NaN;
+  }
+  const tz = match[8];
+  if (tz !== 'Z') {
+    const tzHour = Number(tz.slice(1, 3));
+    const tzMinute = Number(tz.slice(4, 6));
+    if (tzHour > 23 || tzMinute > 59) return NaN;
+  }
+  return Date.parse(value);
+}
+
 /**
  * Validates the team-private Preview access contract (auth policy, review binding,
  * bounded retention, and HTTP status simulation).
@@ -682,8 +714,8 @@ export function validatePreviewAccessPolicy(candidate, options = {}) {
   if (candidate.expires_at === undefined) {
     errors.push('preview candidate must declare expires_at');
   } else {
-    const expiresMs = Date.parse(candidate.expires_at);
-    const nowMs = now !== undefined ? Date.parse(now) : Date.now();
+    const expiresMs = parseStrictIsoTimestamp(candidate.expires_at);
+    const nowMs = now !== undefined ? parseStrictIsoTimestamp(now) : Date.now();
     if (Number.isNaN(nowMs)) {
       errors.push('preview validation now timestamp must be a valid ISO timestamp');
     } else if (Number.isNaN(expiresMs)) {
@@ -715,7 +747,7 @@ export function validatePreviewAccessPolicy(candidate, options = {}) {
       } else if (review.reviewed_commit !== candidate.source_commit) {
         errors.push('preview candidate review.reviewed_commit does not match source_commit');
       }
-      if (typeof review.approved_at !== 'string' || Number.isNaN(Date.parse(review.approved_at))) {
+      if (typeof review.approved_at !== 'string' || Number.isNaN(parseStrictIsoTimestamp(review.approved_at))) {
         errors.push('preview candidate review.approved_at must be a valid ISO timestamp');
       }
     }
