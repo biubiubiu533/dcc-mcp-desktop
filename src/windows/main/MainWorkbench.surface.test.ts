@@ -6,6 +6,7 @@ import { pushClientSurfaceState, subscribeClientSurfaceActions } from '../../api
 import MainWorkbench from './MainWorkbench';
 
 vi.mock('../../api/surfaceBridgeClient', () => ({
+  pushClientSurfaceActionResult: vi.fn(async () => true),
   pushClientSurfaceState: vi.fn(async () => true),
   subscribeClientSurfaceActions: vi.fn(() => () => {}),
 }));
