@@ -19,8 +19,9 @@ build-frontend: install
     vx node node_modules/typescript/bin/tsc -b
     vx node node_modules/vite/bin/vite.js build
 
+# Bound Windows child processes to keep the Node 22 test runner's IPC stable on large workstations.
 test-frontend: install
-    vx node --test tests/*.test.mjs
+    vx node --test {{ if os_family() == "windows" { "--test-concurrency=4" } else { "" } }} tests/*.test.mjs
     vx node node_modules/vitest/vitest.mjs run
     vx node scripts/check-locales.mjs
 
