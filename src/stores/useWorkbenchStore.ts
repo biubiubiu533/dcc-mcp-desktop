@@ -6112,7 +6112,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (normalizedReq.isEllipsisTruncated || !/^(?:[a-zA-Z]:\/|\/)/.test(trimmed)) {
         const state = get();
         const activeThread = state.threads.find((t) => t.id === state.activeThreadId);
-        const workspaceRoot = activeThread?.projectDir || state.draftProjectDir || undefined;
+        const workspaceRoot =
+          activeThread?.worktreePath ||
+          activeThread?.projectDir ||
+          state.draftWorktreePath ||
+          state.draftProjectDir ||
+          undefined;
         const normalizedRel = trimmed.replace(/\\/g, '/');
 
         if (
@@ -6128,22 +6133,35 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           }
           const resolvedLower = resolvedMedia.replace(/\\/g, '/').toLowerCase();
           const suffixLower = normalizedRel.replace(/^\.\//, '').toLowerCase();
-          const exactMediaMatch = state.workspaceFiles.find((f) => {
-            const rel = f.relativePath.replace(/\\/g, '/').toLowerCase();
-            const full = f.path.replace(/\\/g, '/').toLowerCase();
-            return workspaceRoot ? full === resolvedLower : rel === suffixLower;
-          });
-          if (exactMediaMatch) {
-            trimmed = exactMediaMatch.path;
-          } else if (workspaceRoot) {
-            trimmed = resolvedMedia;
+          if (workspaceRoot) {
+            const exactMediaMatch = state.workspaceFiles.find(
+              (f) => f.path.replace(/\\/g, '/').toLowerCase() === resolvedLower,
+            );
+            trimmed = exactMediaMatch ? exactMediaMatch.path : resolvedMedia;
           } else {
-            const suffixMatch = state.workspaceFiles.find((f) => {
-              const rel = f.relativePath.replace(/\\/g, '/').toLowerCase();
-              const full = f.path.replace(/\\/g, '/').toLowerCase();
-              return rel.endsWith(`/${suffixLower}`) || full.endsWith(`/${suffixLower}`);
-            });
-            trimmed = suffixMatch ? suffixMatch.path : resolvedMedia;
+            const exactMatches = state.workspaceFiles.filter(
+              (f) => f.relativePath.replace(/\\/g, '/').toLowerCase() === suffixLower,
+            );
+            if (exactMatches.length === 1) {
+              trimmed = exactMatches[0].path;
+            } else if (exactMatches.length > 1) {
+              state.showToast('存在多个同名媒体文件，请先选择来源项目或工作树');
+              return;
+            } else {
+              const suffixMatches = state.workspaceFiles.filter((f) => {
+                const rel = f.relativePath.replace(/\\/g, '/').toLowerCase();
+                const full = f.path.replace(/\\/g, '/').toLowerCase();
+                return rel.endsWith(`/${suffixLower}`) || full.endsWith(`/${suffixLower}`);
+              });
+              if (suffixMatches.length === 1) {
+                trimmed = suffixMatches[0].path;
+              } else if (suffixMatches.length > 1) {
+                state.showToast('存在多个同名媒体文件，请先选择来源项目或工作树');
+                return;
+              } else {
+                trimmed = resolvedMedia;
+              }
+            }
           }
         } else {
           const suffixLower = normalizedRel.replace(/^\.\//, '').toLowerCase();
@@ -6190,6 +6208,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       requestedMediaKind =
         detectMediaKind(rawInput, { isDecodedPath }) ??
         detectMediaKind(trimmed, { isDecodedPath });
+
+      const isAbsoluteResolvedPath = /^(?:[a-zA-Z]:\/|\/)/.test(trimmed);
+      // Built-in CueMesh serves media via `/api/v1/files/stream` (Range-capable, auth-guarded)
+      // and does not register the legacy `/api/workspace/file` bridge route.
+      if (
+        (requestedMediaKind === 'image' || requestedMediaKind === 'video') &&
+        !cuemeshClient.hasDistinctStudioBridge()
+      ) {
+        if (!isAbsoluteResolvedPath) {
+          get().showToast('无法确定媒体文件所属工作区，请先选择项目或工作树');
+          return;
+        }
+        const displayName = title || trimmed.split(/[/\\]/).pop() || trimmed;
+        const streamUrl = resolveWorkspaceStreamUrl(trimmed);
+        void cuemeshClient.postTraceLog({
+          category: 'file',
+          action: 'file.opened_in_container',
+          summary: `Opened ${displayName} (${requestedMediaKind}) via CueMesh media stream`,
+          data: { requestedPath: trimmed, resolvedPath: trimmed, mediaKind: requestedMediaKind },
+        });
+        get().openMediaInRightPane(streamUrl, displayName, requestedMediaKind, trimmed);
+        return;
+      }
+
       const loaded = await cuemeshClient.readWorkspaceFile(trimmed);
       void cuemeshClient.postTraceLog({
         category: 'file',
@@ -6318,6 +6360,23 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           : statusMatch
             ? Number(statusMatch[1])
             : undefined;
+      const routeMissing = Boolean((err as { routeMissing?: unknown })?.routeMissing);
+      if (
+        routeMissing &&
+        (requestedMediaKind === 'image' || requestedMediaKind === 'video') &&
+        requestedMediaPath &&
+        /^(?:[a-zA-Z]:\/|\/)/.test(requestedMediaPath)
+      ) {
+        const displayTitle =
+          title || requestedMediaPath.split(/[/\\]/).pop() || requestedMediaPath;
+        get().openMediaInRightPane(
+          resolveWorkspaceStreamUrl(requestedMediaPath),
+          displayTitle,
+          requestedMediaKind,
+          requestedMediaPath,
+        );
+        return;
+      }
       if (requestedMediaKind && requestedMediaPath) {
         const displayTitle =
           title || requestedMediaPath.split(/[/\\]/).pop() || requestedMediaPath;

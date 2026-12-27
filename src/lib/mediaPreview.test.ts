@@ -74,9 +74,13 @@ describe('mediaPreview helpers', () => {
     expect(resolveRelativeMediaPath('\\\\server\\share\\demo.mp4', '/home/user/proj')).toBeNull();
   });
 
-  it('classifies missing, access, network, and unsupported media errors', () => {
+  it('classifies missing, auth, access, network, and unsupported media errors', () => {
     expect(classifyVideoMediaError(null, 404).kind).toBe('missing');
-    expect(classifyVideoMediaError(null, 403).kind).toBe('access');
+    expect(classifyVideoMediaError(null, 401).kind).toBe('access');
+    expect(classifyVideoMediaError(null, 401).title).toBe('Authentication required');
+    const forbidden = classifyVideoMediaError(null, 403);
+    expect(forbidden.kind).toBe('access');
+    expect(forbidden.detail).toMatch(/missing|outside/i);
     expect(classifyVideoMediaError(2).kind).toBe('network');
     expect(classifyVideoMediaError(3).kind).toBe('unsupported');
     expect(classifyVideoMediaError(4).kind).toBe('unsupported');

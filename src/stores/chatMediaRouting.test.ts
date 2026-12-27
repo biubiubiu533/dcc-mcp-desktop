@@ -258,4 +258,108 @@ describe('chat relative media link routing to right pane', () => {
     expect(readSpy).toHaveBeenCalledWith('/renders/demo.mp4');
     expect(readSpy).not.toHaveBeenCalledWith('P:/ws/renders/demo.mp4');
   });
+
+  it('prefers the active thread worktreePath over projectDir for same-named relative media', async () => {
+    useWorkbenchStore.setState({
+      threads: [
+        {
+          ...makeThread('thread-wt', 'P:/repo'),
+          worktreePath: 'P:/repo-worktrees/feat-a',
+        },
+      ],
+      activeThreadId: 'thread-wt',
+      workspaceFiles: [
+        makeFile('P:/repo/renders/demo.mp4', 'renders/demo.mp4'),
+        makeFile('P:/repo-worktrees/feat-a/renders/demo.mp4', 'renders/demo.mp4'),
+      ],
+    });
+    const readSpy = vi
+      .spyOn(cuemeshClient, 'readWorkspaceFile')
+      .mockImplementation(async (path) => makeLoaded(path));
+
+    await useWorkbenchStore.getState().openFileInRightPane('renders/demo.mp4');
+
+    expect(readSpy).toHaveBeenCalledWith('P:/repo-worktrees/feat-a/renders/demo.mp4');
+    const tab = useWorkbenchStore
+      .getState()
+      .rightTabs.find((t) => t.id === useWorkbenchStore.getState().activeRightTabId);
+    expect(tab?.filePath).toBe('P:/repo-worktrees/feat-a/renders/demo.mp4');
+  });
+
+  it('refuses to guess when multiple projects have the same relative media path and no active root', async () => {
+    useWorkbenchStore.setState({
+      threads: [],
+      activeThreadId: '',
+      draftProjectDir: '',
+      draftWorktreePath: '',
+      workspaceFiles: [
+        makeFile('P:/proj-a/renders/demo.mp4', 'renders/demo.mp4'),
+        makeFile('P:/proj-b/renders/demo.mp4', 'renders/demo.mp4'),
+      ],
+    });
+    const readSpy = vi.spyOn(cuemeshClient, 'readWorkspaceFile');
+
+    await useWorkbenchStore.getState().openFileInRightPane('renders/demo.mp4');
+
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(useWorkbenchStore.getState().rightTabs).toHaveLength(0);
+    expect(useWorkbenchStore.getState().toastMessage).toContain('同名媒体文件');
+  });
+
+  it('streams media directly via /api/v1/files/stream without calling /api/workspace/file on built-in CueMesh', async () => {
+    vi.spyOn(cuemeshClient, 'hasDistinctStudioBridge').mockReturnValue(false);
+    const readSpy = vi.spyOn(cuemeshClient, 'readWorkspaceFile');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    await useWorkbenchStore.getState().openFileInRightPane('renders/demo.mp4');
+
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const tab = useWorkbenchStore
+      .getState()
+      .rightTabs.find((t) => t.id === useWorkbenchStore.getState().activeRightTabId);
+    expect(tab?.kind).toBe('media');
+    expect(tab?.mediaKind).toBe('video');
+    expect(tab?.filePath).toBe('P:/ws/renders/demo.mp4');
+    expect(tab?.url).toBe(
+      'http://127.0.0.1:7474/api/v1/files/stream?path=P%3A%2Fws%2Frenders%2Fdemo.mp4',
+    );
+  });
+
+  it('falls back to /api/v1/files/stream when /api/workspace/file returns an unmatched non-JSON 404', async () => {
+    vi.spyOn(cuemeshClient, 'hasDistinctStudioBridge').mockReturnValue(true);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('', { status: 404, headers: {} }),
+    );
+
+    await useWorkbenchStore.getState().openFileInRightPane('renders/demo.mp4');
+
+    const tab = useWorkbenchStore
+      .getState()
+      .rightTabs.find((t) => t.id === useWorkbenchStore.getState().activeRightTabId);
+    expect(tab?.kind).toBe('media');
+    expect(tab?.mediaError).toBeUndefined();
+    expect(tab?.url).toBe(
+      'http://127.0.0.1:7474/api/v1/files/stream?path=P%3A%2Fws%2Frenders%2Fdemo.mp4',
+    );
+  });
+
+  it('still shows a missing error tab when /api/workspace/file returns a JSON 404 file error', async () => {
+    vi.spyOn(cuemeshClient, 'hasDistinctStudioBridge').mockReturnValue(true);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'file not found' }), {
+        status: 404,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+
+    await useWorkbenchStore.getState().openFileInRightPane('renders/demo.mp4');
+
+    const tab = useWorkbenchStore
+      .getState()
+      .rightTabs.find((t) => t.id === useWorkbenchStore.getState().activeRightTabId);
+    expect(tab?.kind).toBe('media');
+    expect(tab?.mediaError).toBe(true);
+    expect(tab?.mediaErrorStatus).toBe(404);
+  });
 });

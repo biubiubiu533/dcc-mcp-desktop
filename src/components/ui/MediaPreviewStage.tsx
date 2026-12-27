@@ -10,7 +10,18 @@ import { memo, useEffect, useRef, useState, type RefObject } from 'react';
 import { AlertCircle, Copy, ExternalLink, RotateCw, ZoomIn, ZoomOut } from 'lucide-react';
 import { openExternalUrl, openPathInOs } from '../../api/workbenchCommands';
 import { classifyVideoMediaError, type ClassifiedMediaError } from '../../lib/mediaPreview';
+import { detectPlatformCapabilities } from '../../platform/platformAdapter';
 import { mediaFrameAt, type VideoFrameReport } from './videoFrame';
+
+function isRemoteHttpUrl(raw?: string): boolean {
+  if (!raw || !/^https?:\/\//i.test(raw)) return false;
+  try {
+    const { hostname } = new URL(raw);
+    return hostname !== '127.0.0.1' && hostname !== 'localhost' && hostname !== '[::1]';
+  } catch {
+    return false;
+  }
+}
 
 export interface MediaPreviewStageProps {
   url?: string;
@@ -55,6 +66,7 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
     hasInitialError ? classifyVideoMediaError(null, initialErrorStatus ?? null) : null,
   );
   const [retryNonce, setRetryNonce] = useState(0);
+  const [openError, setOpenError] = useState<string | null>(null);
   const errorProbeAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -62,18 +74,25 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
     setFailed(hasInitialError);
     setVideoError(hasInitialError ? classifyVideoMediaError(null, initialErrorStatus ?? null) : null);
     setRetryNonce(0);
+    setOpenError(null);
     return () => {
       errorProbeAbortRef.current?.abort();
       errorProbeAbortRef.current = null;
     };
   }, [url, hasInitialError, initialErrorStatus]);
 
-  const handleOpenExternally = (target: string) => {
-    if (/^https?:\/\//i.test(target)) {
-      void openExternalUrl(target);
-      return;
-    }
-    void openPathInOs(target);
+  const caps = detectPlatformCapabilities();
+  const hasHttpUrl = Boolean(url && /^https?:\/\//i.test(url));
+  const canOpenLocalPath = caps.isTauri && Boolean(filePath) && !isRemoteHttpUrl(url);
+  const externalTarget = canOpenLocalPath ? filePath! : hasHttpUrl ? url! : '';
+
+  const handleOpenExternally = (target: string, useNativePath: boolean) => {
+    setOpenError(null);
+    const op = useNativePath ? openPathInOs(target) : openExternalUrl(target);
+    void Promise.resolve(op).catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      setOpenError(`外部打开失败：${msg}`);
+    });
   };
 
   const probeVideoErrorStatus = (sourceUrl: string, code: number | null) => {
@@ -192,10 +211,10 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
               <Copy size={11.5} />
               <span>复制地址</span>
             </button>
-            {(filePath || /^https?:\/\//i.test(displaySource)) && (
+            {externalTarget && (
               <button
                 type="button"
-                onClick={() => handleOpenExternally(filePath || displaySource)}
+                onClick={() => handleOpenExternally(externalTarget, canOpenLocalPath)}
                 className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
               >
                 <ExternalLink size={11.5} />
@@ -203,6 +222,9 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
               </button>
             )}
           </div>
+          {openError && (
+            <p className="text-[11px] text-[var(--dcc-failed)]">{openError}</p>
+          )}
         </div>
       ) : mediaKind === 'video' ? (
         <video
