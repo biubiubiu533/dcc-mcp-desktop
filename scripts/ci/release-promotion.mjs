@@ -688,6 +688,11 @@ export function validatePreviewAccessPolicy(candidate, options = {}) {
       errors.push('preview candidate expires_at must be a valid ISO timestamp');
     } else if (expiresMs <= nowMs) {
       errors.push('preview candidate retention has expired');
+    } else if (isPositiveInt(candidate.retention_days)) {
+      const maxWindowDays = Math.min(candidate.retention_days, PREVIEW_MAX_RETENTION_DAYS);
+      if (expiresMs > nowMs + maxWindowDays * 24 * 60 * 60 * 1000) {
+        errors.push(`preview candidate expires_at exceeds retention_days window (${maxWindowDays} days)`);
+      }
     }
   }
 
@@ -910,6 +915,22 @@ export function buildFrozenCandidate({
     };
   });
 
+  if (updaterManifest !== undefined) {
+    for (const [target, entry] of Object.entries(platforms)) {
+      const matched = builtAssets.find((asset) =>
+        asset.target === target && asset.url === entry?.url && asset.signature === entry?.signature,
+      );
+      if (!matched) {
+        throw new Error(`updaterManifest.platforms.${target} has no matching artifact with identical url and signature`);
+      }
+    }
+    for (const asset of builtAssets) {
+      if (asset.target !== undefined && !Object.hasOwn(platforms, asset.target)) {
+        throw new Error(`Artifact ${asset.name} declares target ${asset.target} missing from updaterManifest.platforms`);
+      }
+    }
+  }
+
   const resolvedScope = access_scope ?? (channel === 'preview' ? 'team-private' : 'public-opt-in');
 
   return {
@@ -937,7 +958,7 @@ export function buildFrozenCandidate({
  * Verifies Preview remains team-private, retention-bounded, non-anonymous,
  * and absent from all public updater feeds.
  */
-export function verifyPreviewIsolation(candidate, { anonymousAccessible, simulatedStatus, publicFeeds = {}, requireReview = false, requireAuthPolicy = false, now, ...validateOptions } = {}) {
+export function verifyPreviewIsolation(candidate, { anonymousAccessible, simulatedStatus, publicFeeds = {}, requireReview = true, requireAuthPolicy = true, now, ...validateOptions } = {}) {
   const checked = validateFrozenCandidate(candidate, {
     ...validateOptions,
     allowedChannels: ['preview'],

@@ -56,7 +56,7 @@ export function verifyPublicFeed(bytes, options) {
   }
   if (!manifest.platforms || typeof manifest.platforms !== 'object' || Array.isArray(manifest.platforms)) throw new Error('No updater platforms');
   const platforms = Object.values(manifest.platforms);
-  const tags = channel === 'nightly' ? ['nightly'] : [`v${version}`, version];
+  const tags = channel === 'nightly' ? ['nightly'] : channel === 'beta' ? [`v${version}`] : [`v${version}`, version];
   if (!platforms.length || platforms.some(asset => {
     if (typeof asset?.url !== 'string' || typeof asset.signature !== 'string' || !asset.signature.trim()) return true;
     const u = new URL(asset.url);

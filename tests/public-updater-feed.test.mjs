@@ -159,6 +159,12 @@ test('beta public feed URL requires exact version and preview is always rejected
     assert.throws(() => verifyPublicFeed(badBytes, expectation(badBytes, 'beta')));
   }
 
+  // Reject untagged platform URLs for Beta (must use v${version}).
+  const untaggedBeta = manifest('beta');
+  untaggedBeta.platforms[linux].url = untaggedBeta.platforms[linux].url.replace(`/v${version}/`, `/${version}/`);
+  const untaggedBetaBytes = encode(untaggedBeta);
+  assert.throws(() => verifyPublicFeed(untaggedBetaBytes, expectation(untaggedBetaBytes, 'beta')));
+
   assert.throws(() => publicFeedUrl('preview'), /team-private/);
   assert.throws(() => publicFeedUrl('preview', version), /team-private/);
 });

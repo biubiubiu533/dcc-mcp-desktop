@@ -189,7 +189,21 @@ test('compareSemver orders final and prerelease versions accurately', () => {
 });
 
 test('preview stays team-private, retention-bounded, non-anonymous, and absent from public feeds', () => {
-  const { candidate, bytesByName } = makeCandidate({ channel: 'preview', version: '0.1.18-preview.1', commit: 'c'.repeat(40) });
+  const commit = 'c'.repeat(40);
+  const { candidate: rawCandidate, bytesByName } = makeCandidate({ channel: 'preview', version: '0.1.18-preview.1', commit });
+  const candidate = {
+    ...rawCandidate,
+    review: {
+      status: 'approved',
+      reviewer: 'release-reviewer',
+      reviewed_commit: commit,
+      approved_at: '2026-12-27T00:00:00Z',
+    },
+    auth_policy: {
+      allow_anonymous: false,
+      scheme: 'sso-bearer',
+    },
+  };
   const isolated = verifyPreviewIsolation(candidate, {
     anonymousAccessible: false,
     publicFeeds: {
@@ -199,10 +213,14 @@ test('preview stays team-private, retention-bounded, non-anonymous, and absent f
     pubkey: TEST_PUBKEY,
     artifactBytesByName: bytesByName,
   });
-  assert.equal(isolated.isolated, true);
+  assert.equal(isolated.isolated, true, isolated.errors.join('; '));
   assert.equal(isolated.access_scope, 'team-private');
   assert.equal(isolated.retention_days, 14);
   assert.equal(isolated.anonymous_accessible, false);
+
+  // Missing review or auth_policy fails closed by default
+  assert.equal(verifyPreviewIsolation({ ...candidate, review: undefined }, { anonymousAccessible: false }).isolated, false);
+  assert.equal(verifyPreviewIsolation({ ...candidate, auth_policy: undefined }, { anonymousAccessible: false }).isolated, false);
 
   // Anonymous access fails
   assert.equal(verifyPreviewIsolation(candidate, { anonymousAccessible: true }).isolated, false);
@@ -848,7 +866,7 @@ test('Slice 2a: validatePreviewAccessPolicy enforces review binding, auth policy
   });
   const basePreview = {
     ...rawPreview,
-    expires_at: '2099-01-01T00:00:00Z',
+    expires_at: '2027-01-05T00:00:00Z',
     review: {
       status: 'approved',
       reviewer: 'release-reviewer',
@@ -871,11 +889,24 @@ test('Slice 2a: validatePreviewAccessPolicy enforces review binding, auth policy
     true,
   );
   assert.equal(
-    validatePreviewAccessPolicy(basePreview, { simulatedStatus: 403 }).valid,
+    validatePreviewAccessPolicy(basePreview, {
+      simulatedStatus: 403,
+      now: '2026-12-27T01:00:00Z',
+    }).valid,
     true,
   );
   assert.equal(
-    validatePreviewAccessPolicy(basePreview, { simulatedStatus: 200 }).valid,
+    validatePreviewAccessPolicy(basePreview, {
+      simulatedStatus: 200,
+      now: '2026-12-27T01:00:00Z',
+    }).valid,
+    false,
+  );
+  assert.equal(
+    validatePreviewAccessPolicy(
+      { ...basePreview, expires_at: '2099-01-01T00:00:00Z' },
+      { now: '2026-12-27T01:00:00Z' },
+    ).valid,
     false,
   );
   assert.equal(
@@ -1022,6 +1053,42 @@ test('Slice 2a: buildFrozenCandidate round-trips through validateFrozenCandidate
       artifacts: baseArgs.artifacts.map((a, i) => (i === 0 ? { ...a, signature: 'conflicting-sig' } : a)),
     }),
     /Signature mismatch/,
+  );
+  assert.throws(
+    () => buildFrozenCandidate({
+      ...baseArgs,
+      artifacts: baseArgs.artifacts.map((a, i) => (i === 0 ? { ...a, target: assets[0].target, signature: assets[0].signature } : a)),
+      updaterManifest: {
+        ...updaterManifest,
+        platforms: {
+          ...updaterManifest.platforms,
+          [assets[0].target]: {
+            url: assets[0].url.replace(assets[0].name, `other-${assets[0].name}`),
+            signature: assets[0].signature,
+          },
+        },
+      },
+    }),
+    /has no matching artifact/,
+  );
+  const extraName = `DCC.Buddy_${version}_arm64-setup.exe`;
+  const extraSha = 'f'.repeat(64);
+  assert.throws(
+    () => buildFrozenCandidate({
+      ...baseArgs,
+      sha256sums: `${sha256sums}\n${extraSha}  ${extraName}`,
+      artifacts: [
+        ...baseArgs.artifacts,
+        {
+          asset_id: '9999',
+          name: extraName,
+          size: 123,
+          url: `${RELEASE_DOWNLOAD_BASE}/${tag}/${extraName}`,
+          target: 'windows-aarch64',
+        },
+      ],
+    }),
+    /missing from updaterManifest\.platforms/,
   );
 });
 
