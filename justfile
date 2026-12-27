@@ -223,6 +223,10 @@ test-preview-launcher-security:
 test-ui-control:
     vx node scripts/tests/dcc-ui-control-smoke.mjs
 
+# Use an explicitly bound disposable DCC Buddy window. No input or capture.
+test-cua-lease-handoff pid hwnd runtime:
+    vx node scripts/tests/cua-lease-handoff.mjs --pid "{{pid}}" --hwnd "{{hwnd}}" --runtime "{{runtime}}"
+
 test-ui-e2e out="":
     vx node scripts/tests/ui-e2e-automation.mjs {{ if out != "" { "--out " + out } else { "" } }}
 
