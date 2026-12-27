@@ -22,7 +22,8 @@ function safeDecodePath(raw: string): string {
 }
 
 export function detectMediaKind(filePath: string): MediaPreviewKind | null {
-  const clean = safeDecodePath(filePath).split(/[?#]/)[0].trim();
+  const withoutQueryOrHash = filePath.split(/[?#]/)[0];
+  const clean = safeDecodePath(withoutQueryOrHash).trim();
   if (VIDEO_EXT_RE.test(clean)) return 'video';
   if (IMAGE_EXT_RE.test(clean)) return 'image';
   return null;
@@ -32,7 +33,7 @@ export function isRelativeMediaPath(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
   if (URL_SCHEME_RE.test(trimmed) || DRIVE_PATH_RE.test(trimmed)) return false;
-  if (trimmed.startsWith('/artifacts/')) return false;
+  if (trimmed.startsWith('/') || trimmed.startsWith('\\\\') || trimmed.startsWith('//')) return false;
   if (trimmed.startsWith('#')) return false;
   return detectMediaKind(trimmed) !== null;
 }

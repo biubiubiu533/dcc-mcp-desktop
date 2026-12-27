@@ -119,4 +119,41 @@ describe('chat relative media link routing to right pane', () => {
 
     expect(readSpy).toHaveBeenCalledWith('P:/ws/renders/my clip 中文.mp4');
   });
+
+  it('keeps percent-encoded hash (%23) as part of the filename when resolving relative paths', async () => {
+    useWorkbenchStore.setState({ workspaceFiles: [] });
+    const readSpy = vi
+      .spyOn(cuemeshClient, 'readWorkspaceFile')
+      .mockImplementation(async (path) => makeLoaded(path));
+
+    await useWorkbenchStore.getState().openFileInRightPane('renders/my%23clip.mp4');
+
+    expect(readSpy).toHaveBeenCalledWith('P:/ws/renders/my#clip.mp4');
+  });
+
+  it('preserves a newly supplied filePath when reusing an existing media tab by URL', () => {
+    const url = 'http://127.0.0.1:7474/api/v1/files/stream?path=P%3A%2Fws%2Fdemo.mp4';
+    useWorkbenchStore.getState().openMediaInRightPane(url, 'demo.mp4', 'video');
+    expect(useWorkbenchStore.getState().rightTabs[0]?.filePath).toBeUndefined();
+
+    useWorkbenchStore.getState().openMediaInRightPane(url, 'demo.mp4', 'video', 'P:/ws/demo.mp4');
+    const tabs = useWorkbenchStore.getState().rightTabs;
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0]?.filePath).toBe('P:/ws/demo.mp4');
+  });
+
+  it('opens a classified media error tab when workspace pre-read fails with 403', async () => {
+    const err = new Error('Read file HTTP 403') as Error & { status?: number };
+    err.status = 403;
+    vi.spyOn(cuemeshClient, 'readWorkspaceFile').mockRejectedValue(err);
+
+    await useWorkbenchStore.getState().openFileInRightPane('renders/demo.mp4');
+
+    const { rightTabs, activeRightTabId } = useWorkbenchStore.getState();
+    const tab = rightTabs.find((t) => t.id === activeRightTabId);
+    expect(tab?.kind).toBe('media');
+    expect(tab?.mediaKind).toBe('video');
+    expect(tab?.filePath).toBe('P:/ws/renders/demo.mp4');
+    expect(tab?.mediaErrorStatus).toBe(403);
+  });
 });

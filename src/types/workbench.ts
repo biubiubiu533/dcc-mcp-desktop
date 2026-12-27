@@ -548,6 +548,8 @@ export interface RightTab {
     | 'pending';
   /** Source-declared constant FPS for video; omit when unknown or variable-rate. */
   sourceFps?: number;
+  /** HTTP status code when workspace file pre-read failed for a media tab. */
+  mediaErrorStatus?: number;
   presentationUrl?: string;
   editorPath?: string;
   editorScope?: 'personal-memory' | 'workspace';

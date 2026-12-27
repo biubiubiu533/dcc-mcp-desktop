@@ -2108,7 +2108,9 @@ export class CueMeshClient {
       { signal },
     );
     if (!resp.ok) {
-      throw new Error(`Read file HTTP ${resp.status}`);
+      const err = new Error(`Read file HTTP ${resp.status}`) as Error & { status?: number };
+      err.status = resp.status;
+      throw err;
     }
     const loaded = (await resp.json()) as LoadedWorkspaceFile;
     const normalizeEntry = <T extends { mediaUrl?: string | null }>(entry: T): T =>

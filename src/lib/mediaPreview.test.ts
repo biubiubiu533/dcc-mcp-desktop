@@ -10,6 +10,7 @@ describe('mediaPreview helpers', () => {
   it('detects video and image media kinds', () => {
     expect(detectMediaKind('renders/clip.mp4')).toBe('video');
     expect(detectMediaKind('renders/clip.WEBM?t=1')).toBe('video');
+    expect(detectMediaKind('renders/my%23clip.mp4')).toBe('video');
     expect(detectMediaKind('shots/frame.png')).toBe('image');
     expect(detectMediaKind('notes/readme.md')).toBeNull();
   });
@@ -17,10 +18,14 @@ describe('mediaPreview helpers', () => {
   it('recognizes relative media paths and excludes schemes or absolute drive paths', () => {
     expect(isRelativeMediaPath('renders/demo.mp4')).toBe(true);
     expect(isRelativeMediaPath('./renders/my video 中文.mp4')).toBe(true);
+    expect(isRelativeMediaPath('renders/my%23clip.mp4')).toBe(true);
     expect(isRelativeMediaPath('https://example.com/demo.mp4')).toBe(false);
     expect(isRelativeMediaPath('file:///C:/renders/demo.mp4')).toBe(false);
     expect(isRelativeMediaPath('C:/renders/demo.mp4')).toBe(false);
     expect(isRelativeMediaPath('/artifacts/demo.mp4')).toBe(false);
+    expect(isRelativeMediaPath('/absolute/demo.mp4')).toBe(false);
+    expect(isRelativeMediaPath('\\\\server\\share\\demo.mp4')).toBe(false);
+    expect(isRelativeMediaPath('//server/share/demo.mp4')).toBe(false);
   });
 
   it('resolves relative media links against workspace root including spaces and non-ASCII names', () => {
@@ -33,6 +38,9 @@ describe('mediaPreview helpers', () => {
     expect(
       resolveRelativeMediaPath('demos/my%20clip%20%E4%B8%AD%E6%96%87.mp4', '/home/user/proj'),
     ).toBe('/home/user/proj/demos/my clip 中文.mp4');
+    expect(resolveRelativeMediaPath('renders/my%23clip.mp4', '/home/user/proj')).toBe(
+      '/home/user/proj/renders/my#clip.mp4',
+    );
     expect(resolveRelativeMediaPath('sub/../renders/clip.mp4', '/home/user/proj')).toBe(
       '/home/user/proj/renders/clip.mp4',
     );

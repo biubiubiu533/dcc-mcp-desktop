@@ -22,6 +22,8 @@ export interface MediaPreviewStageProps {
   videoLoop?: boolean;
   /** Constant FPS declared by the host or source; omit for unknown/variable-rate media. */
   sourceFps?: number;
+  /** HTTP status code from workspace file pre-read failure (e.g. 403/404). */
+  initialErrorStatus?: number;
   onVideoFrameChange?: (report: VideoFrameReport) => void;
   /** Return true when the host handled the reload; otherwise remount the exact source. */
   onReload?: (url: string) => boolean | void;
@@ -37,14 +39,17 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
   videoRef,
   videoLoop = true,
   sourceFps,
+  initialErrorStatus,
   onVideoFrameChange,
   onReload,
   onZoomLightbox,
   onCopiedPath,
 }: MediaPreviewStageProps) {
   const [zoom, setZoom] = useState(1);
-  const [failed, setFailed] = useState(false);
-  const [videoError, setVideoError] = useState<ClassifiedMediaError | null>(null);
+  const [failed, setFailed] = useState(() => Boolean(initialErrorStatus));
+  const [videoError, setVideoError] = useState<ClassifiedMediaError | null>(() =>
+    initialErrorStatus ? classifyVideoMediaError(null, initialErrorStatus) : null,
+  );
   const [retryNonce, setRetryNonce] = useState(0);
   const errorProbeAbortRef = useRef<AbortController | null>(null);
 
@@ -52,14 +57,14 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
     errorProbeAbortRef.current?.abort();
     errorProbeAbortRef.current = null;
     setZoom(1);
-    setFailed(false);
-    setVideoError(null);
+    setFailed(Boolean(initialErrorStatus));
+    setVideoError(initialErrorStatus ? classifyVideoMediaError(null, initialErrorStatus) : null);
     setRetryNonce(0);
     return () => {
       errorProbeAbortRef.current?.abort();
       errorProbeAbortRef.current = null;
     };
-  }, [url]);
+  }, [url, initialErrorStatus]);
 
   const handleOpenExternally = () => {
     const target = filePath || url;
@@ -88,10 +93,11 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
 
   // Retry reloads the exact source (or asks the host to do so); never mutate opaque/signed URIs.
   const effectiveUrl = url;
+  const displaySource = effectiveUrl || filePath || '';
 
   const clampZoom = (next: number) => Math.round(Math.min(3, Math.max(0.5, next)) * 100) / 100;
 
-  if (!effectiveUrl) {
+  if (!effectiveUrl && !failed) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center bg-[var(--dcc-viewport-bg)] p-6 text-[12.5px] text-[var(--dcc-muted)]">
         暂无可预览的媒体资源
@@ -156,7 +162,7 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
             </p>
           )}
           <div className="break-all font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-            {url}
+            {displaySource}
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             <button
@@ -166,7 +172,7 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
                 errorProbeAbortRef.current = null;
                 setFailed(false);
                 setVideoError(null);
-                if (onReload?.(effectiveUrl)) return;
+                if (onReload?.(displaySource)) return;
                 // Remount the exact unchanged source instead of appending cache-busting query params.
                 setRetryNonce((n) => n + 1);
               }}
@@ -178,7 +184,7 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
             <button
               type="button"
               onClick={() => {
-                void navigator.clipboard.writeText(url).catch(() => undefined);
+                void navigator.clipboard.writeText(displaySource).catch(() => undefined);
                 onCopiedPath?.();
               }}
               className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
@@ -186,7 +192,7 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
               <Copy size={11.5} />
               <span>复制地址</span>
             </button>
-            {(filePath || /^https?:\/\//i.test(url)) && (
+            {(filePath || /^https?:\/\//i.test(displaySource)) && (
               <button
                 type="button"
                 onClick={handleOpenExternally}
@@ -207,11 +213,14 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
           loop={videoLoop}
           playsInline
           preload="metadata"
+          crossOrigin="anonymous"
           onError={(e) => {
             const code = e.currentTarget.error?.code ?? null;
             setVideoError(classifyVideoMediaError(code));
             setFailed(true);
-            probeVideoErrorStatus(effectiveUrl, code);
+            if (effectiveUrl) {
+              probeVideoErrorStatus(effectiveUrl, code);
+            }
           }}
           onTimeUpdate={(e) => {
             if (!onVideoFrameChange) return;

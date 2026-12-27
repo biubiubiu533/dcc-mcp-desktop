@@ -100,7 +100,7 @@ import { createApprovalToolContext, mergeApprovalSnapshotDescriptions, resolveAp
 import { deferToIdle, runStages } from '../lib/stagedRefresh';
 import { endSpan, logTelemetry, startSpan } from '../lib/telemetryLogger';
 import { normalizeWorkspaceFileRequest } from '../lib/fileUri';
-import { isRelativeMediaPath, resolveRelativeMediaPath } from '../lib/mediaPreview';
+import { detectMediaKind, isRelativeMediaPath, resolveRelativeMediaPath } from '../lib/mediaPreview';
 import {
   classifyBuddyToolDispatch,
   emitBuddyToolEnd,
@@ -6080,6 +6080,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }),
 
   openFileInRightPane: async (filePath, title) => {
+    let requestedMediaPath = '';
+    let requestedMediaKind: 'image' | 'video' | null = null;
     try {
       const rawInput = filePath.trim();
       const directResourceKind = classifyDirectResourceUrl(rawInput);
@@ -6103,8 +6105,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const workspaceRoot = activeThread?.projectDir || state.draftProjectDir || undefined;
         const normalizedRel = trimmed.replace(/\\/g, '/');
 
-        if (!normalizedReq.isEllipsisTruncated && isRelativeMediaPath(normalizedRel)) {
-          const resolvedMedia = resolveRelativeMediaPath(normalizedRel, workspaceRoot);
+        if (!normalizedReq.isEllipsisTruncated && isRelativeMediaPath(rawInput)) {
+          const resolvedMedia = resolveRelativeMediaPath(rawInput, workspaceRoot);
           if (!resolvedMedia) {
             state.showToast('无效的媒体路径或超出工作区范围');
             return;
@@ -6169,6 +6171,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
 
+      requestedMediaPath = trimmed;
+      requestedMediaKind = detectMediaKind(rawInput) ?? detectMediaKind(trimmed);
       const loaded = await cuemeshClient.readWorkspaceFile(trimmed);
       void cuemeshClient.postTraceLog({
         category: 'file',
@@ -6289,7 +6293,42 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         };
       });
     } catch (err) {
-      get().showToast(err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      const statusMatch = /\bHTTP\s+(\d{3})\b/i.exec(message);
+      const errorStatus =
+        typeof (err as { status?: unknown })?.status === 'number'
+          ? (err as { status: number }).status
+          : statusMatch
+            ? Number(statusMatch[1])
+            : undefined;
+      if (requestedMediaKind && requestedMediaPath) {
+        const displayTitle =
+          title || requestedMediaPath.split(/[/\\]/).pop() || requestedMediaPath;
+        const tabId = `tab-media-err-${encodeURIComponent(requestedMediaPath)}`;
+        set((s) => {
+          const exists = s.rightTabs.some((t) => t.id === tabId);
+          const tab: RightTab = {
+            id: tabId,
+            fav: requestedMediaKind === 'video' ? '▶' : '▣',
+            favBg: requestedMediaKind === 'video' ? '#2c1e2e' : '#1e2c2b',
+            title: displayTitle,
+            kind: 'media',
+            filePath: requestedMediaPath,
+            mediaKind: requestedMediaKind,
+            mediaErrorStatus: errorStatus,
+          };
+          return {
+            rightTabs: exists
+              ? s.rightTabs.map((t) => (t.id === tabId ? tab : t))
+              : [...s.rightTabs, tab],
+            activeRightTabId: tabId,
+            rightPaneCollapsed: false,
+            railView: s.railView === 'home' || s.railView === 'feed' ? s.railView : 'home',
+          };
+        });
+        return;
+      }
+      get().showToast(message);
     }
   },
 
@@ -6391,10 +6430,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       (t) => t.kind === 'media' && t.url === resolvedUrl,
     );
     if (existing) {
-      set({
+      const nextFilePath = filePath || existing.filePath;
+      set((s) => ({
+        rightTabs: s.rightTabs.map((t) =>
+          t.id === existing.id
+            ? { ...t, filePath: nextFilePath, mediaErrorStatus: undefined }
+            : t,
+        ),
         activeRightTabId: existing.id,
         rightPaneCollapsed: false,
-      });
+      }));
       return;
     }
     const id = `tab-media-${Date.now()}`;

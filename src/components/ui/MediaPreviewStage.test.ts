@@ -138,4 +138,45 @@ describe('MediaPreviewStage error handling and external open', () => {
 
     expect(openExternalUrlMock).toHaveBeenCalledWith('https://example.com/demo.mp4');
   });
+
+  it('keeps crossOrigin="anonymous" on video elements for CORS frame capture', () => {
+    act(() => {
+      ui = create(
+        h(MediaPreviewStage, {
+          url: 'https://example.com/demo.mp4',
+          title: 'demo.mp4',
+          mediaKind: 'video',
+        }),
+      );
+    });
+
+    expect(ui!.root.findByType('video').props.crossOrigin).toBe('anonymous');
+  });
+
+  it('renders classified access-denied card with retry and external open when initialErrorStatus is 403', () => {
+    const onReload = vi.fn().mockReturnValue(true);
+    act(() => {
+      ui = create(
+        h(MediaPreviewStage, {
+          filePath: 'P:/ws/restricted.mp4',
+          title: 'restricted.mp4',
+          mediaKind: 'video',
+          initialErrorStatus: 403,
+          onReload,
+        }),
+      );
+    });
+
+    expect(ui!.root.findByProps({ role: 'alert' }).findAll((n) => n.children.includes('Access denied')).length).toBeGreaterThan(0);
+
+    act(() => {
+      findButtonByText(ui!, '外部打开')!.props.onClick();
+    });
+    expect(openPathInOsMock).toHaveBeenCalledWith('P:/ws/restricted.mp4');
+
+    act(() => {
+      findButtonByText(ui!, '重试加载')!.props.onClick();
+    });
+    expect(onReload).toHaveBeenCalledWith('P:/ws/restricted.mp4');
+  });
 });

@@ -327,7 +327,7 @@ export function RightMultiTabPane({
       }));
       showToast(`已截取「${frameLabel}」加入输入框`);
     } catch {
-      void captureBrowserImageToChat(activeTab.url || '', activeTab.title);
+      showToast('当前视频无法导出截帧（可能受跨域限制），请外部打开或确认源站允许跨域读取');
     }
   };
 
@@ -656,6 +656,15 @@ export function RightMultiTabPane({
               videoRef={mediaVideoRef}
               videoLoop={videoLoop}
               sourceFps={videoSourceFps}
+              initialErrorStatus={activeTab.mediaErrorStatus}
+              onReload={
+                activeTab.filePath && activeTab.mediaErrorStatus
+                  ? () => {
+                      void openFileInRightPane(activeTab.filePath!, activeTab.title);
+                      return true;
+                    }
+                  : undefined
+              }
               onVideoFrameChange={(report) => {
                 setVideoFrameReport((prev) =>
                   prev.time === report.time && prev.frame === report.frame && prev.fps === report.fps ? prev : report,
