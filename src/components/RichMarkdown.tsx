@@ -46,6 +46,7 @@ import {
   WrapText,
 } from 'lucide-react';
 import { useOverlayOcclusion } from '../lib/useOverlayOcclusion';
+import { detectMediaKind } from '../lib/mediaPreview';
 import {
   embeddedBrowserAction,
   LIVE_BRIDGE_HTTP,
@@ -96,7 +97,7 @@ export interface RichMarkdownProps {
   pictures?: readonly Picture[];
   variant?: 'assistant' | 'user';
   streaming?: boolean;
-  onOpenFile?: (filePath: string) => void;
+  onOpenFile?: (filePath: string, options?: { isDecodedPath?: boolean }) => void;
   onOpenWebLink?: (url: string, label?: string) => void;
   onDccDeepLink?: (uri: string) => void;
   onZoomImage?: (imageUrl: string) => void;
@@ -213,9 +214,23 @@ export function FloatingLinkContextMenu({
 
 export function resolvePreviewableMediaUrl(
   rawSrc: string,
+  options?: { isDecodedPath?: boolean },
 ): { url: string; kind: 'image' | 'video' } | null {
   const rawTrimmed = rawSrc.trim();
   if (!rawTrimmed) return null;
+
+  if (options?.isDecodedPath) {
+    const normalized = rawTrimmed.replace(/\\/g, '/');
+    const isAbsolute = /^[a-zA-Z]:\//.test(normalized) || normalized.startsWith('/');
+    const kind = detectMediaKind(normalized, { isDecodedPath: true });
+    if (isAbsolute && kind) {
+      return {
+        url: normalizeWorkspaceMediaUrl(`${LIVE_BRIDGE_HTTP}/api/media?path=${encodeURIComponent(normalized)}`),
+        kind,
+      };
+    }
+    return null;
+  }
 
   if (/^data:image\//i.test(rawTrimmed)) {
     return { url: rawTrimmed, kind: 'image' };
@@ -492,7 +507,7 @@ function CodeBlockCard({
   code: string;
   incomplete: boolean;
   onSelectAgUiChoice?: (value: string, mode?: 'send' | 'draft') => void;
-  onOpenFile?: (filePath: string) => void;
+  onOpenFile?: (filePath: string, options?: { isDecodedPath?: boolean }) => void;
   onOpenWebLink?: (url: string, label?: string) => void;
 }) {
   const { t } = useTranslation();
@@ -1277,7 +1292,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           return (
             <button
               type="button"
-              onClick={() => cbRef.current.onOpenFile?.(cleanHref)}
+              onClick={() => cbRef.current.onOpenFile?.(cleanHref, { isDecodedPath: false })}
               title="点击在右侧内置容器中打开文件"
               className="mx-0.5 inline-flex items-center gap-1 rounded-[5px] bg-[var(--dcc-code-pill)] px-2 py-0.5 font-mono-tabular text-[12.2px] text-[var(--dcc-file-link)] hover:underline"
             >

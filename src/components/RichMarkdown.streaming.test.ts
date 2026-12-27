@@ -5,7 +5,7 @@ import { create } from 'react-test-renderer';
 import { createInstance } from 'i18next';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RichMarkdown, type RichMarkdownProps } from './RichMarkdown';
+import { RichMarkdown, resolvePreviewableMediaUrl, type RichMarkdownProps } from './RichMarkdown';
 import * as stream from './richMarkdownStream';
 
 const parses = vi.hoisted(() => [] as string[]);
@@ -358,6 +358,28 @@ describe('RichMarkdown stream', () => {
       expect(tree.root.findAllByProps({ title: '点击在右侧内置容器中打开文件' })).toHaveLength(0);
     }
     expect(onOpenFile).toHaveBeenCalledOnce();
+  });
+
+  it('marks fallback relative media links with media fragments as raw URIs', () => {
+    const onOpenFile = vi.fn();
+    render('See [clip](renders/clip.mp4#t=5)', { onOpenFile });
+    act(() => { tree.root.findByProps({ title: '点击在右侧内置容器中打开文件' }).props.onClick(); });
+    expect(onOpenFile).toHaveBeenCalledWith('renders/clip.mp4#t=5', { isDecodedPath: false });
+  });
+
+  it('resolves decoded native media paths without re-decoding or stripping #', () => {
+    const abs = resolvePreviewableMediaUrl('C:\\ws\\demo.mp4#2.mp4', { isDecodedPath: true });
+    expect(abs?.kind).toBe('video');
+    expect(abs?.url).toContain(encodeURIComponent('C:/ws/demo.mp4#2.mp4'));
+
+    const spaced = resolvePreviewableMediaUrl('/workspace/renders/shot%20A.png', {
+      isDecodedPath: true,
+    });
+    expect(spaced?.kind).toBe('image');
+    expect(spaced?.url).toContain(encodeURIComponent('/workspace/renders/shot%20A.png'));
+
+    expect(resolvePreviewableMediaUrl('renders/clip.mp4', { isDecodedPath: true })).toBeNull();
+    expect(resolvePreviewableMediaUrl('   ', { isDecodedPath: true })).toBeNull();
   });
 
   it('does not create media fetches or active links from rejected paths', () => {

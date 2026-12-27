@@ -2126,7 +2126,16 @@ export class CueMeshClient {
       { signal },
     );
     if (!resp.ok) {
-      throw new Error(`Read file HTTP ${resp.status}`);
+      const contentType = resp.headers.get('content-type') || '';
+      const err = new Error(`Read file HTTP ${resp.status}`) as Error & {
+        status?: number;
+        routeMissing?: boolean;
+      };
+      err.status = resp.status;
+      if (resp.status === 404 && !contentType.toLowerCase().includes('application/json')) {
+        err.routeMissing = true;
+      }
+      throw err;
     }
     const loaded = (await resp.json()) as LoadedWorkspaceFile;
     return this.normalizeWorkspaceFile(loaded);
@@ -2441,7 +2450,7 @@ export class CueMeshClient {
     return body;
   }
 
-  private hasDistinctStudioBridge(): boolean {
+  hasDistinctStudioBridge(): boolean {
     return Boolean(this.studioBridgeUrl) && this.studioBridgeUrl !== this.baseUrl;
   }
 
