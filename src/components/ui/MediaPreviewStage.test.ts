@@ -155,14 +155,23 @@ describe('MediaPreviewStage error handling and external open', () => {
 
   it('renders classified access-denied card with retry and external open when initialErrorStatus is 403', () => {
     const onReload = vi.fn().mockReturnValue(true);
+    const onCopiedPath = vi.fn();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { clipboard: { writeText } },
+      configurable: true,
+    });
+
     act(() => {
       ui = create(
         h(MediaPreviewStage, {
           filePath: 'P:/ws/restricted.mp4',
           title: 'restricted.mp4',
           mediaKind: 'video',
+          initialError: true,
           initialErrorStatus: 403,
           onReload,
+          onCopiedPath,
         }),
       );
     });
@@ -175,8 +184,193 @@ describe('MediaPreviewStage error handling and external open', () => {
     expect(openPathInOsMock).toHaveBeenCalledWith('P:/ws/restricted.mp4');
 
     act(() => {
+      findButtonByText(ui!, '复制地址')!.props.onClick();
+    });
+    expect(writeText).toHaveBeenCalledWith('P:/ws/restricted.mp4');
+    expect(onCopiedPath).toHaveBeenCalledTimes(1);
+
+    // Retry handled by host keeps the error card and all 3 actions visible when 403 repeats.
+    act(() => {
       findButtonByText(ui!, '重试加载')!.props.onClick();
     });
     expect(onReload).toHaveBeenCalledWith('P:/ws/restricted.mp4');
+    expect(ui!.root.findByProps({ role: 'alert' }).findAll((n) => n.children.includes('Access denied')).length).toBeGreaterThan(0);
+    expect(findButtonByText(ui!, '重试加载')).toBeDefined();
+    expect(findButtonByText(ui!, '复制地址')).toBeDefined();
+    expect(findButtonByText(ui!, '外部打开')).toBeDefined();
+  });
+
+  it('renders fallback error card with actions when initialError is true without HTTP status', () => {
+    const onReload = vi.fn().mockReturnValue(true);
+    act(() => {
+      ui = create(
+        h(MediaPreviewStage, {
+          filePath: 'P:/ws/ipc-fail.mp4',
+          title: 'ipc-fail.mp4',
+          mediaKind: 'video',
+          initialError: true,
+          onReload,
+        }),
+      );
+    });
+
+    expect(ui!.root.findByProps({ role: 'alert' }).findAll((n) => n.children.includes('Unable to play media')).length).toBeGreaterThan(0);
+    expect(findButtonByText(ui!, '重试加载')).toBeDefined();
+    expect(findButtonByText(ui!, '复制地址')).toBeDefined();
+    expect(findButtonByText(ui!, '外部打开')).toBeDefined();
+  });
+
+  it('renders empty state when neither url nor error is set', () => {
+    act(() => {
+      ui = create(
+        h(MediaPreviewStage, {
+          title: 'empty.mp4',
+          mediaKind: 'video',
+        }),
+      );
+    });
+
+    expect(ui!.root.findAll((n) => n.children.includes('暂无可预览的媒体资源')).length).toBeGreaterThan(0);
+  });
+
+  it('supports image zoom controls, wheel zoom, lightbox click, and error fallback', () => {
+    const onZoomLightbox = vi.fn();
+    act(() => {
+      ui = create(
+        h(MediaPreviewStage, {
+          url: 'https://example.com/frame.png',
+          title: 'frame.png',
+          onZoomLightbox,
+        }),
+      );
+    });
+
+    const zoomIn = ui!.root.findByProps({ 'aria-label': '放大' });
+    const zoomOut = ui!.root.findByProps({ 'aria-label': '缩小' });
+    const reset = ui!.root.findByProps({ title: '重置为 100%' });
+
+    act(() => zoomIn.props.onClick());
+    expect(reset.children.join('')).toBe('125%');
+
+    act(() => zoomOut.props.onClick());
+    expect(reset.children.join('')).toBe('100%');
+
+    act(() => zoomIn.props.onClick());
+    act(() => reset.props.onClick());
+    expect(reset.children.join('')).toBe('100%');
+
+    const rootDiv = ui!.root.findByType('div');
+    const preventDefault = vi.fn();
+    act(() => rootDiv.props.onWheel({ ctrlKey: false, deltaY: -10, preventDefault }));
+    expect(preventDefault).not.toHaveBeenCalled();
+
+    act(() => rootDiv.props.onWheel({ ctrlKey: true, deltaY: -10, preventDefault }));
+    act(() => rootDiv.props.onWheel({ ctrlKey: true, deltaY: 10, preventDefault }));
+    expect(preventDefault).toHaveBeenCalledTimes(2);
+
+    const img = ui!.root.findByType('img');
+    act(() => img.props.onClick());
+    expect(onZoomLightbox).toHaveBeenCalledWith('https://example.com/frame.png');
+
+    act(() => img.props.onError());
+    expect(ui!.root.findByProps({ role: 'alert' })).toBeDefined();
+  });
+
+  it('forwards video time and seek events and skips HEAD probe for non-http sources', async () => {
+    const onVideoFrameChange = vi.fn();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network'));
+
+    act(() => {
+      ui = create(
+        h(MediaPreviewStage, {
+          url: 'blob:http://127.0.0.1/clip',
+          title: 'clip.mp4',
+          mediaKind: 'video',
+          sourceFps: 24,
+          onVideoFrameChange,
+        }),
+      );
+    });
+
+    const video = ui!.root.findByType('video');
+    act(() => {
+      video.props.onTimeUpdate({ currentTarget: { currentTime: 1 } });
+      video.props.onSeeked({ currentTarget: { currentTime: 2 } });
+    });
+    expect(onVideoFrameChange).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      video.props.onError({ currentTarget: { error: { code: 3 } } });
+    });
+    await flushMicrotasks();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Update without onVideoFrameChange to cover optional callback guards, null error code, and non-40x HEAD status.
+    fetchSpy.mockResolvedValueOnce({ status: 500 } as Response);
+    act(() => {
+      ui!.update(
+        h(MediaPreviewStage, {
+          url: 'https://example.com/other.mp4',
+          title: 'other.mp4',
+          mediaKind: 'video',
+        }),
+      );
+    });
+    const nextVideo = ui!.root.findByType('video');
+    act(() => {
+      ui!.root.findByType('div').props.onWheel({ ctrlKey: true, deltaY: -10, preventDefault: vi.fn() });
+      nextVideo.props.onTimeUpdate({ currentTarget: { currentTime: 1 } });
+      nextVideo.props.onSeeked({ currentTarget: { currentTime: 2 } });
+      nextVideo.props.onError({ currentTarget: {} });
+    });
+    await flushMicrotasks();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(ui!.root.findByProps({ role: 'alert' }).findAll((n) => n.children.includes('Unable to play media')).length).toBeGreaterThan(0);
+
+    // Also cover rejected HEAD probe path.
+    fetchSpy.mockRejectedValueOnce(new Error('network down'));
+    act(() => {
+      findButtonByText(ui!, '重试加载')!.props.onClick();
+    });
+    act(() => {
+      ui!.root.findByType('video').props.onError({ currentTarget: { error: { code: 2 } } });
+    });
+    await flushMicrotasks();
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores aborted HEAD probes when retrying before the probe resolves', async () => {
+    let resolveProbe!: (res: Response) => void;
+    vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        resolveProbe = resolve;
+      }),
+    );
+
+    act(() => {
+      ui = create(
+        h(MediaPreviewStage, {
+          url: 'https://example.com/slow.mp4',
+          title: 'slow.mp4',
+          mediaKind: 'video',
+        }),
+      );
+    });
+
+    const video = ui!.root.findByType('video');
+    act(() => {
+      video.props.onError({ currentTarget: { error: { code: 4 } } });
+      video.props.onError({ currentTarget: { error: { code: 4 } } });
+    });
+    act(() => {
+      findButtonByText(ui!, '重试加载')!.props.onClick();
+    });
+    await act(async () => {
+      resolveProbe({ status: 403 } as Response);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(ui!.root.findAllByType('video')).toHaveLength(1);
   });
 });

@@ -656,9 +656,10 @@ export function RightMultiTabPane({
               videoRef={mediaVideoRef}
               videoLoop={videoLoop}
               sourceFps={videoSourceFps}
+              initialError={activeTab.mediaError}
               initialErrorStatus={activeTab.mediaErrorStatus}
               onReload={
-                activeTab.filePath && activeTab.mediaErrorStatus
+                activeTab.filePath && (activeTab.mediaError || activeTab.mediaErrorStatus)
                   ? () => {
                       void openFileInRightPane(activeTab.filePath!, activeTab.title);
                       return true;

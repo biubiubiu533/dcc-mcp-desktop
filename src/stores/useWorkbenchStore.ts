@@ -6315,6 +6315,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             kind: 'media',
             filePath: requestedMediaPath,
             mediaKind: requestedMediaKind,
+            mediaError: true,
             mediaErrorStatus: errorStatus,
           };
           return {
@@ -6434,7 +6435,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       set((s) => ({
         rightTabs: s.rightTabs.map((t) =>
           t.id === existing.id
-            ? { ...t, filePath: nextFilePath, mediaErrorStatus: undefined }
+            ? { ...t, filePath: nextFilePath, mediaError: undefined, mediaErrorStatus: undefined }
             : t,
         ),
         activeRightTabId: existing.id,

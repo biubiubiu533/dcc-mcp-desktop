@@ -181,4 +181,53 @@ describe('RightMultiTabPane video frame reporting', () => {
     await emitFrame({ time: 0.5, fps: 60, frame: 31, });
     expect(getFrameBadge()).toBe('F 031 · 0.50s');
   });
+
+  it('wires onReload for failed media tabs even without an HTTP status code', async () => {
+    const openFileSpy = vi.fn().mockResolvedValue(undefined);
+    const originalOpen = useWorkbenchStore.getState().openFileInRightPane;
+    useWorkbenchStore.setState({ openFileInRightPane: openFileSpy });
+    try {
+      await act(async () => {
+        setActiveVideoTab(
+          videoTab({
+            url: undefined,
+            filePath: 'P:/ws/restricted.mp4',
+            mediaError: true,
+            mediaErrorStatus: undefined,
+          }),
+        );
+        ui = create(h(RightMultiTabPane, {}));
+      });
+      const props = openVideoFrameDialogMock.mock.lastCall?.[0] as {
+        initialError?: boolean;
+        initialErrorStatus?: number;
+        onReload?: () => boolean;
+      };
+      expect(props.initialError).toBe(true);
+      expect(props.initialErrorStatus).toBeUndefined();
+      expect(props.onReload?.()).toBe(true);
+      expect(openFileSpy).toHaveBeenCalledWith('P:/ws/restricted.mp4', 'clip-a.mp4');
+
+      // Also cover the status-only branch (mediaError undefined, mediaErrorStatus 403).
+      await act(async () => {
+        setActiveVideoTab(
+          videoTab({
+            url: undefined,
+            filePath: 'P:/ws/restricted.mp4',
+            mediaError: undefined,
+            mediaErrorStatus: 403,
+          }),
+        );
+      });
+      const statusProps = openVideoFrameDialogMock.mock.lastCall?.[0] as {
+        initialErrorStatus?: number;
+        onReload?: () => boolean;
+      };
+      expect(statusProps.initialErrorStatus).toBe(403);
+      expect(statusProps.onReload?.()).toBe(true);
+      expect(openFileSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      useWorkbenchStore.setState({ openFileInRightPane: originalOpen });
+    }
+  });
 });

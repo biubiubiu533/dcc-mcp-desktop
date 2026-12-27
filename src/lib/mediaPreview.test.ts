@@ -10,8 +10,11 @@ describe('mediaPreview helpers', () => {
   it('detects video and image media kinds', () => {
     expect(detectMediaKind('renders/clip.mp4')).toBe('video');
     expect(detectMediaKind('renders/clip.WEBM?t=1')).toBe('video');
+    expect(detectMediaKind('renders/clip.mp4#t=5')).toBe('video');
     expect(detectMediaKind('renders/my%23clip.mp4')).toBe('video');
+    expect(detectMediaKind('renders/my#clip.mp4')).toBe('video');
     expect(detectMediaKind('shots/frame.png')).toBe('image');
+    expect(detectMediaKind('shots/frame#2.png?v=1')).toBe('image');
     expect(detectMediaKind('notes/readme.md')).toBeNull();
   });
 
@@ -19,6 +22,7 @@ describe('mediaPreview helpers', () => {
     expect(isRelativeMediaPath('renders/demo.mp4')).toBe(true);
     expect(isRelativeMediaPath('./renders/my video 中文.mp4')).toBe(true);
     expect(isRelativeMediaPath('renders/my%23clip.mp4')).toBe(true);
+    expect(isRelativeMediaPath('renders/my#clip.mp4')).toBe(true);
     expect(isRelativeMediaPath('https://example.com/demo.mp4')).toBe(false);
     expect(isRelativeMediaPath('file:///C:/renders/demo.mp4')).toBe(false);
     expect(isRelativeMediaPath('C:/renders/demo.mp4')).toBe(false);
@@ -40,6 +44,12 @@ describe('mediaPreview helpers', () => {
     ).toBe('/home/user/proj/demos/my clip 中文.mp4');
     expect(resolveRelativeMediaPath('renders/my%23clip.mp4', '/home/user/proj')).toBe(
       '/home/user/proj/renders/my#clip.mp4',
+    );
+    expect(resolveRelativeMediaPath('renders/my#clip.mp4', '/home/user/proj')).toBe(
+      '/home/user/proj/renders/my#clip.mp4',
+    );
+    expect(resolveRelativeMediaPath('renders/clip.mp4#t=5', '/home/user/proj')).toBe(
+      '/home/user/proj/renders/clip.mp4',
     );
     expect(resolveRelativeMediaPath('sub/../renders/clip.mp4', '/home/user/proj')).toBe(
       '/home/user/proj/renders/clip.mp4',

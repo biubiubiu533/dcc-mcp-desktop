@@ -131,6 +131,21 @@ describe('chat relative media link routing to right pane', () => {
     expect(readSpy).toHaveBeenCalledWith('P:/ws/renders/my#clip.mp4');
   });
 
+  it('keeps already-decoded hash (#) as part of the filename with an empty file index', async () => {
+    useWorkbenchStore.setState({ workspaceFiles: [] });
+    const readSpy = vi
+      .spyOn(cuemeshClient, 'readWorkspaceFile')
+      .mockImplementation(async (path) => makeLoaded(path));
+
+    await useWorkbenchStore.getState().openFileInRightPane('renders/my#clip.mp4');
+
+    expect(readSpy).toHaveBeenCalledWith('P:/ws/renders/my#clip.mp4');
+    const { rightTabs, activeRightTabId } = useWorkbenchStore.getState();
+    const tab = rightTabs.find((t) => t.id === activeRightTabId);
+    expect(tab?.kind).toBe('media');
+    expect(tab?.filePath).toBe('P:/ws/renders/my#clip.mp4');
+  });
+
   it('preserves a newly supplied filePath when reusing an existing media tab by URL', () => {
     const url = 'http://127.0.0.1:7474/api/v1/files/stream?path=P%3A%2Fws%2Fdemo.mp4';
     useWorkbenchStore.getState().openMediaInRightPane(url, 'demo.mp4', 'video');
@@ -154,6 +169,21 @@ describe('chat relative media link routing to right pane', () => {
     expect(tab?.kind).toBe('media');
     expect(tab?.mediaKind).toBe('video');
     expect(tab?.filePath).toBe('P:/ws/renders/demo.mp4');
+    expect(tab?.mediaError).toBe(true);
     expect(tab?.mediaErrorStatus).toBe(403);
+  });
+
+  it('opens a media error tab even when workspace pre-read fails without an HTTP status', async () => {
+    vi.spyOn(cuemeshClient, 'readWorkspaceFile').mockRejectedValue(new Error('IPC read failed'));
+
+    await useWorkbenchStore.getState().openFileInRightPane('renders/demo.mp4');
+
+    const { rightTabs, activeRightTabId } = useWorkbenchStore.getState();
+    const tab = rightTabs.find((t) => t.id === activeRightTabId);
+    expect(tab?.kind).toBe('media');
+    expect(tab?.mediaKind).toBe('video');
+    expect(tab?.filePath).toBe('P:/ws/renders/demo.mp4');
+    expect(tab?.mediaError).toBe(true);
+    expect(tab?.mediaErrorStatus).toBeUndefined();
   });
 });

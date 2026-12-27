@@ -22,6 +22,8 @@ export interface MediaPreviewStageProps {
   videoLoop?: boolean;
   /** Constant FPS declared by the host or source; omit for unknown/variable-rate media. */
   sourceFps?: number;
+  /** True when workspace file pre-read failed (even without an HTTP status code). */
+  initialError?: boolean;
   /** HTTP status code from workspace file pre-read failure (e.g. 403/404). */
   initialErrorStatus?: number;
   onVideoFrameChange?: (report: VideoFrameReport) => void;
@@ -39,36 +41,34 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
   videoRef,
   videoLoop = true,
   sourceFps,
+  initialError,
   initialErrorStatus,
   onVideoFrameChange,
   onReload,
   onZoomLightbox,
   onCopiedPath,
 }: MediaPreviewStageProps) {
+  const hasInitialError = Boolean(initialError || initialErrorStatus);
   const [zoom, setZoom] = useState(1);
-  const [failed, setFailed] = useState(() => Boolean(initialErrorStatus));
+  const [failed, setFailed] = useState(hasInitialError);
   const [videoError, setVideoError] = useState<ClassifiedMediaError | null>(() =>
-    initialErrorStatus ? classifyVideoMediaError(null, initialErrorStatus) : null,
+    hasInitialError ? classifyVideoMediaError(null, initialErrorStatus ?? null) : null,
   );
   const [retryNonce, setRetryNonce] = useState(0);
   const errorProbeAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    errorProbeAbortRef.current?.abort();
-    errorProbeAbortRef.current = null;
     setZoom(1);
-    setFailed(Boolean(initialErrorStatus));
-    setVideoError(initialErrorStatus ? classifyVideoMediaError(null, initialErrorStatus) : null);
+    setFailed(hasInitialError);
+    setVideoError(hasInitialError ? classifyVideoMediaError(null, initialErrorStatus ?? null) : null);
     setRetryNonce(0);
     return () => {
       errorProbeAbortRef.current?.abort();
       errorProbeAbortRef.current = null;
     };
-  }, [url, initialErrorStatus]);
+  }, [url, hasInitialError, initialErrorStatus]);
 
-  const handleOpenExternally = () => {
-    const target = filePath || url;
-    if (!target) return;
+  const handleOpenExternally = (target: string) => {
     if (/^https?:\/\//i.test(target)) {
       void openExternalUrl(target);
       return;
@@ -170,9 +170,9 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
               onClick={() => {
                 errorProbeAbortRef.current?.abort();
                 errorProbeAbortRef.current = null;
+                if (onReload?.(displaySource)) return;
                 setFailed(false);
                 setVideoError(null);
-                if (onReload?.(displaySource)) return;
                 // Remount the exact unchanged source instead of appending cache-busting query params.
                 setRetryNonce((n) => n + 1);
               }}
@@ -195,7 +195,7 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
             {(filePath || /^https?:\/\//i.test(displaySource)) && (
               <button
                 type="button"
-                onClick={handleOpenExternally}
+                onClick={() => handleOpenExternally(filePath || displaySource)}
                 className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
               >
                 <ExternalLink size={11.5} />

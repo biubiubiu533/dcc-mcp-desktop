@@ -22,10 +22,13 @@ function safeDecodePath(raw: string): string {
 }
 
 export function detectMediaKind(filePath: string): MediaPreviewKind | null {
-  const withoutQueryOrHash = filePath.split(/[?#]/)[0];
-  const clean = safeDecodePath(withoutQueryOrHash).trim();
-  if (VIDEO_EXT_RE.test(clean)) return 'video';
-  if (IMAGE_EXT_RE.test(clean)) return 'image';
+  const withoutQuery = filePath.split('?')[0];
+  const withoutQueryOrHash = withoutQuery.split('#')[0];
+  const candidates = [safeDecodePath(withoutQueryOrHash).trim(), safeDecodePath(withoutQuery).trim()];
+  for (const clean of candidates) {
+    if (VIDEO_EXT_RE.test(clean)) return 'video';
+    if (IMAGE_EXT_RE.test(clean)) return 'image';
+  }
   return null;
 }
 
@@ -62,8 +65,15 @@ export function resolveRelativeMediaPath(
 ): string | null {
   if (!isRelativeMediaPath(rawHref)) return null;
 
-  const withoutQuery = rawHref.trim().split(/[?#]/)[0];
-  const decoded = safeDecodePath(withoutQuery).replace(/\\/g, '/');
+  const withoutQuery = rawHref.trim().split('?')[0];
+  const withoutQueryOrHash = withoutQuery.split('#')[0];
+  const decodedNoHash = safeDecodePath(withoutQueryOrHash);
+  const decodedNoQuery = safeDecodePath(withoutQuery);
+  const decoded = (
+    VIDEO_EXT_RE.test(decodedNoHash.trim()) || IMAGE_EXT_RE.test(decodedNoHash.trim())
+      ? decodedNoHash
+      : decodedNoQuery
+  ).replace(/\\/g, '/');
 
   // Count whether path traversal escapes root
   const relSegments = decoded.split('/');
