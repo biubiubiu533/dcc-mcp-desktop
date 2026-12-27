@@ -305,6 +305,22 @@ describe('RichMarkdown stream', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('keeps settled Agent UI list/table chunks stable and leaves nested lists intact', () => {
+    const value = sample(mixed, 8192);
+    expect(stream.markdownParts(value).length).toBeGreaterThan(1);
+    expect(html(value, true)).toEqual(html(value, false));
+    render(value);
+    parses.length = 0;
+    render(value + 'more');
+    tick(160);
+    expect(parses).toHaveLength(1);
+    expect(parses[0].length).toBeLessThan(2048);
+    for (const nested of ['- one\n\n- two', '- one\n\n    paragraph', '> quote', '```md\n| code\n\n```']) {
+      const text = mixed.repeat(25) + '\n\n' + nested;
+      expect(html(text, true)).toEqual(html(text, false));
+    }
+  }, 30_000);
+
   it('stops splitting at the first ambiguous line, even across multiple later blank lines', () => {
     const end = prefix.repeat(2) + 'last';
     for (const lead of [

@@ -10,15 +10,26 @@ type Fragment = {
   pictures?: ChatTurn['replyPictures'];
 };
 type TimelineTurn = ChatTurn & {
-  [page]?: { promptSeq?: number; replies: Fragment[] };
+  [page]?: { promptId?: string; promptSeq?: number; replies: Fragment[] };
 };
 
 export function recordPrompt(turn: TimelineTurn) {
-  turn[page] = { promptSeq: turn.seq, replies: [] };
+  turn[page] = { promptId: turn.id, promptSeq: turn.seq, replies: [] };
 }
 
 export function appendReply(turn: TimelineTurn, fragment: Fragment) {
   const data = turn[page] ??= { replies: [] };
+  const old = data.replies.findIndex(reply => reply.id === fragment.id);
+  if (old >= 0) {
+    const replies = data.replies.slice();
+    replies[old] = fragment;
+    data.replies = [];
+    turn.replyMarkdown = '';
+    turn.replyPictures = undefined;
+    for (const reply of replies) appendReply(turn, reply);
+    return;
+  }
+  turn.replySource = { ...turn.replySource, assistantMessageId: fragment.id };
   // Do not retain hidden image payloads beyond the per-turn gallery limit.
   const pictures = fragment.pictures?.slice(0, 12 - (turn.replyPictures?.length ?? 0));
   data.replies.push({ ...fragment, pictures });
@@ -35,23 +46,72 @@ export function hasPersistedReply(turn: TimelineTurn) {
   return Boolean(turn[page]?.replies.length);
 }
 
+export function sameTimelineOwner(previous: ChatTurn, next: ChatTurn) {
+  const before = previous.inputOwner;
+  const after = next.inputOwner;
+  return !before || !after || (before.connection === after.connection &&
+    before.sessionId === after.sessionId && before.agentId === after.agentId);
+}
+
+/** An empty prompt may be image-only. Only an assistant-only page inherits the previous inputs. */
+export function timelineInputs(previous: TimelineTurn, next: TimelineTurn) {
+  if (!next[page]?.promptId) {
+    return {
+      userText: previous.userText, source: previous.source ?? next.source,
+      userPictures: previous.userPictures, referenceImageIds: previous.referenceImageIds,
+      fileRefs: previous.fileRefs, imageRefs: previous.imageRefs, inputOwner: previous.inputOwner,
+      dccRefs: previous.dccRefs, feedRefs: previous.feedRefs, skillChips: previous.skillChips,
+      threadRefs: previous.threadRefs, quotedText: previous.quotedText,
+    };
+  }
+  const samePrompt = (!previous[page]?.promptId || previous[page]?.promptId === next[page]?.promptId) &&
+    previous.runId === next.runId;
+  const ids = next.referenceImageIds ?? [];
+  const keepImages = samePrompt && ids.length > 0 && ids.length === previous.imageRefs.length &&
+    previous.imageRefs.every((image, index) => image.uploadedImageId === ids[index] &&
+      image.uploadedSessionId === previous.inputOwner?.sessionId &&
+      image.uploadedConnection === previous.inputOwner?.connection);
+  const files = new Map(previous.fileRefs.map(file => [file.id, file]));
+  return {
+    userText: next.userText, source: next.source ?? previous.source,
+    userPictures: next.userPictures, referenceImageIds: next.referenceImageIds,
+    imageRefs: keepImages ? previous.imageRefs : next.imageRefs,
+    fileRefs: next.fileRefs.map(file => {
+      const prior = files.get(file.id);
+      return samePrompt && prior && !prior.metadataOnly && prior.name === file.name &&
+        prior.sizeBytes === file.sizeBytes && (prior.mimeType ?? '') === (file.mimeType ?? '') ? prior : file;
+    }),
+    inputOwner: samePrompt ? previous.inputOwner ?? next.inputOwner : next.inputOwner,
+    dccRefs: next.dccRefs, feedRefs: next.feedRefs, skillChips: next.skillChips,
+    threadRefs: samePrompt ? previous.threadRefs : undefined,
+    quotedText: samePrompt ? previous.quotedText : undefined,
+  };
+}
+
 /** Keep the stream's live text and identity while advancing the persisted window. */
 export function updateLiveHistory(live: TimelineTurn, persisted: TimelineTurn): TimelineTurn {
-  if (live === persisted) return live;
+  if (!sameTimelineOwner(live, persisted)) return persisted;
+  if (live === persisted || (live.replySource?.supersededMessageId &&
+      live.replySource.supersededMessageId === persisted.replySource?.assistantMessageId)) return live;
   return {
     ...live,
+    ...timelineInputs(live, persisted),
     [page]: persisted[page] ?? live[page],
     seq: persisted.seq ?? live.seq,
     source: persisted.source || live.source,
-    replyPictures: persisted.replyPictures ?? live.replyPictures,
+    replySource: hasPersistedReply(persisted)
+      ? { ...live.replySource, assistantMessageId: persisted.replySource?.assistantMessageId } : live.replySource,
+    replyMarkdown: hasPersistedReply(persisted) ? persisted.replyMarkdown : live.replyMarkdown,
+    replyPictures: hasPersistedReply(persisted) ? persisted.replyPictures : live.replyPictures,
   };
 }
 
 function join(previous: TimelineTurn, next: TimelineTurn): TimelineTurn {
+  if (!sameTimelineOwner(previous, next)) return next;
   const older = previous[page];
   const newer = next[page];
   const merged = { ...previous, ...next };
-  if (!next.userText && (previous.userText || older)) {
+  if (!newer?.promptId && !next.userText && (previous.userText || older)) {
     Object.assign(merged, {
       id: previous.id, userText: previous.userText, timestamp: previous.timestamp,
       source: previous.source ?? next.source, userPictures: previous.userPictures,
@@ -68,7 +128,9 @@ function join(previous: TimelineTurn, next: TimelineTurn): TimelineTurn {
   // Map replacement keeps the original message position on overlapping pages.
   const fragments = new Map(older.replies.map(reply => [reply.id, reply]));
   for (const reply of newer.replies) fragments.set(reply.id, reply);
-  merged[page] = { promptSeq: older.promptSeq ?? newer.promptSeq, replies: [] };
+  merged[page] = {
+    promptId: newer.promptId ?? older.promptId, promptSeq: newer.promptSeq ?? older.promptSeq, replies: [],
+  };
   merged.replyMarkdown = '';
   merged.replyPictures = undefined;
   for (const reply of fragments.values()) appendReply(merged, reply);
@@ -104,7 +166,7 @@ export function retainTimelinePrefix(existing: ChatTurn[], tail: ChatTurn[], ear
     } else if (data && (data.promptSeq ?? data.replies[0]?.seq) < earliest) {
       const partial: TimelineTurn = {
         ...turn, seq: data.promptSeq, replyMarkdown: '', replyPictures: undefined,
-        [page]: { promptSeq: data.promptSeq, replies: [] },
+        [page]: { promptId: data.promptId, promptSeq: data.promptSeq, replies: [] },
       };
       for (const reply of data.replies) {
         if (reply.seq != null && reply.seq < earliest) appendReply(partial, reply);

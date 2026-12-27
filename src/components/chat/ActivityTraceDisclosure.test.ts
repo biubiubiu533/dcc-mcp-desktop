@@ -1,47 +1,103 @@
-import { describe, expect, it } from 'vitest';
+import { act, createElement as h } from 'react';
+import { create } from 'react-test-renderer';
+import { AgentSourcesCard } from '@auroraview/agent-ui/streaming-cards';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  activitySources, activityStatus, commandSummary, publicActivities, publicActivityText, settledSteps, visibleActivitySteps,
+} from '../../lib/chatActivity';
 import type { ExecutionStep } from '../../types/workbench';
-import { projectActivityTraceContent } from './ActivityTraceDisclosure';
+import { ActivityTraceDisclosure } from './ActivityTraceDisclosure';
 
-const step = (id: string, text: string, status: ExecutionStep['status'] = 'done'): ExecutionStep => ({
-  id,
-  status,
-  text,
-});
+const step = (id: string, text: string, status: ExecutionStep['status'] = 'done'): ExecutionStep => ({ id, status, text });
 
-describe('activity trace projection', () => {
-  it('has no expandable body for internal-only activity that the disclosure filters out', () => {
-    const trace = projectActivityTraceContent(
-      'Runtime confirmed: internal bookkeeping only',
-      [
-        step('step_cuemesh_1', 'CueMesh run opened'),
-        step('step_mem_layers', '5-Layer Personal Context snapshot'),
-        step('external', 'CueMesh Run started'),
-      ],
-      'minimal',
-    );
-
-    expect(trace.visibleSteps).toEqual([]);
-    expect(trace.thoughtSegments).toEqual([]);
-    expect(trace.hasExpandableBody).toBe(false);
+describe('public Agent UI activity', () => {
+  it('opens a citation only through the host callback and keeps approval steps inactive', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const open = vi.fn();
+    let view: ReturnType<typeof create>;
+    try {
+      act(() => { view = create(h(ActivityTraceDisclosure, {
+        steps: [step('ref', 'Documentation https://docs.example/mesh')], streaming: false,
+        displayMode: 'expanded', onOpenWebLink: open,
+      })); });
+      const card = view.root.findByType(AgentSourcesCard);
+      expect(open).not.toHaveBeenCalled();
+      act(() => card.props.onOpenSource(card.props.sources[0]));
+      expect(open).toHaveBeenCalledExactlyOnceWith('https://docs.example/mesh', 'docs.example');
+    } finally {
+      act(() => view?.unmount());
+      vi.unstubAllGlobals();
+    }
   });
 
-  it('keeps actual tool steps and reasoning notes available to the disclosure', () => {
-    const trace = projectActivityTraceContent(
-      'Checked the export settings.\n\nVerified the output path.',
-      [step('tool-1', 'Read mesh attributes'), step('step_cuemesh_2', 'internal wrapper')],
-      'expanded',
-    );
-
-    expect(trace.visibleSteps.map((row) => row.id)).toEqual(['tool-1']);
-    expect(trace.thoughtSegments).toHaveLength(2);
-    expect(trace.allowNotes).toBe(true);
-    expect(trace.hasExpandableBody).toBe(true);
+  it('only projects visible tool labels, never internal context or provider reasoning', () => {
+    const internal = [
+      step('step_cuemesh_1', 'CueMesh run opened'), step('step_mem_layers', '5-Layer Personal Context'),
+      step('x', 'CueMesh Run started'),
+    ];
+    expect(visibleActivitySteps(internal)).toEqual([]);
+    expect(renderToStaticMarkup(h(ActivityTraceDisclosure, { steps: internal, streaming: false }))).toBe('');
+    expect(visibleActivitySteps([...internal, step('tool-1', 'Read mesh attributes')])).toHaveLength(1);
+    expect(publicActivityText('mcp__mesh__read C:\\Users\\user\\scene.ma')).toBe('read …');
+    expect(publicActivityText('Authorization: Bearer sensitive')).not.toContain('sensitive');
+    expect(publicActivityText('Read /srv/private/scene.ma')).not.toContain('private');
+    expect(publicActivityText('Done {"access_token":"sensitive"}')).not.toContain('sensitive');
+    expect(publicActivityText('Copy ~/private/notes.txt')).not.toContain('private');
   });
 
-  it('does not treat reasoning notes as visible trace content in steps-only mode', () => {
-    const trace = projectActivityTraceContent('Private reasoning text', [], 'steps_only');
+  it('uses normalized state instead of guessing from prose and stops motion on interruption', () => {
+    const steps = [step('tool', 'completed failed searching', 'running')];
+    for (const [activity, status] of [
+      ['thinking', 'thinking'], ['speaking', 'streaming'], ['searching', 'running'], ['executing', 'running'],
+      ['mcp', 'running'], ['cua', 'running'], ['failed', 'error'], ['waiting', 'paused'], ['idle', 'paused'],
+    ] as const) {
+      const html = renderToStaticMarkup(h(ActivityTraceDisclosure, { steps, streaming: true, activity }));
+      expect(html).toContain('av-agent-streaming-card');
+      expect(html).toContain('data-status="' + status + '"');
+      expect(html).toContain('aria-expanded="false"');
+      expect(html).not.toContain('role="progressbar"');
+      if (['error', 'paused'].includes(status)) expect(html).not.toContain('av-agent-dots');
+    }
+    expect(activityStatus('idle', false, steps)).toBe('paused');
+    expect(activityStatus('idle', false, settledSteps(steps, 'completed'))).toBe('done');
+    expect(activityStatus('idle', false, settledSteps(steps, 'failed'))).toBe('error');
+    expect(activityStatus('idle', false, settledSteps(steps, 'cancelled'))).toBe('paused');
+    expect(renderToStaticMarkup(h(ActivityTraceDisclosure, { steps, streaming: true, displayMode: 'hidden' }))).toBe('');
+    const expanded = renderToStaticMarkup(h(ActivityTraceDisclosure, {
+      steps: [...steps, step('tool2', 'See https://docs.example/guide')], streaming: true, activity: 'waiting',
+      displayMode: 'expanded', thoughtDurationSec: '1.2',
+    }));
+    expect(expanded).toContain('aria-expanded="true"');
+    expect(expanded).toContain('data-status="pending"');
+    expect(expanded).toContain('docs.example');
+  });
 
-    expect(trace.allowNotes).toBe(false);
-    expect(trace.hasExpandableBody).toBe(false);
+  it('keeps scoped command results without granting access to private logs or marking failures successful', () => {
+    const receipt = { schema: 'cuemesh.command_receipt.v1', attempt: 1, run_id: 'r', command_id: 'c',
+      state: 'exited', exit_code: 2, output_summary: 'No matches', log_artifact: { read_token: 'never-show' } };
+    const event = { seq: 1, event_type: 'prompt.tool.completed', data: {
+      run_id: 'r', attempt: 1, command_receipt: receipt,
+    } } as Parameters<typeof commandSummary>[0];
+    const command = commandSummary(event);
+    expect(command).toEqual({ exitCode: 2, output: 'No matches' });
+    expect(commandSummary({ ...event, data: { ...event.data, run_id: 'other' } })).toBeUndefined();
+    expect(commandSummary({ ...event, data: { ...event.data, attempt: 2 } })).toBeUndefined();
+    expect(commandSummary({ ...event, data: {} })).toBeUndefined();
+    const failed = { ...step('c', 'Inspect', 'failed'), command };
+    const running = { ...step('b', 'Render', 'running'), generatedImage: { status: 'generating' as const, prompt: 'a' } };
+    const settled = settledSteps([failed, running], 'completed');
+    expect(settled[0]).toBe(failed);
+    expect(settled[1].generatedImage.status).toBe('done');
+    expect(publicActivities(settled, false)[0]).toMatchObject({ kind: 'command', status: 'failed', exitCode: 2 });
+    expect(publicActivities(settledSteps([running], 'cancelled'), false)[0].status).toBe('cancelled');
+    expect(publicActivities([running], true)[0].status).toBe('running');
+  });
+
+  it('only surfaces bounded web citations without credentials or query tokens', () => {
+    const steps = [step('a', 'https://host.example/a. https://host.example/a https://user:pass@host.example/ ' +
+      'file:///private https://host.example/?token=private https://host.example/#secret https://[')];
+    expect(activitySources(steps).map(source => source.url)).toEqual(['https://host.example/a']);
+    expect(activitySources(Array.from({ length: 20 }, (_, i) => step(String(i), 'https://host.example/' + i)))).toHaveLength(12);
   });
 });

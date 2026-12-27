@@ -1,6 +1,7 @@
 import { assertRunOwner, belongsToRun, withLiveExecution, type LiveRunOptions, type ReportExecution } from '../../../lib/assistantExecution.ts';
-import type { PromptEvent, Run, SessionEventPage } from './client';
-import { assertEventCursor, eventPageLimit } from './eventCursor.ts';
+import { isAssistantSnapshot, sessionMessages } from '../../../lib/chatTranscript.ts';
+import type { Message, MessageHistory, PromptEvent, Run, SessionEventPage } from './client';
+import { eventPageLimit, readEventPage } from './eventCursor.ts';
 
 function terminal(run: Run) {
   return run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled';
@@ -9,7 +10,8 @@ function terminal(run: Run) {
 interface WatchRunOptions extends LiveRunOptions {
   cursor: number;
   load: (cursor: number) => Promise<[Run, SessionEventPage]>;
-  onEvents: (events: PromptEvent[]) => void;
+  readHistory?: () => Promise<MessageHistory>;
+  onEvents: (events: PromptEvent[], snapshots?: Message[]) => void;
   onDisconnect: () => void;
   onReconnect: () => void;
   wait?: (delay: number, signal: AbortSignal) => Promise<void>;
@@ -41,7 +43,7 @@ export function watchRun(options: WatchRunOptions) {
 }
 
 async function pollRun(
-  { runId, sessionId, cursor, signal, load, onEvents, onDisconnect, onReconnect, wait = waitForRetry }: WatchRunOptions,
+  { runId, sessionId, cursor, signal, load, readHistory, onEvents, onDisconnect, onReconnect, wait = waitForRetry }: WatchRunOptions,
   report: ReportExecution,
 ) {
   let failures = 0;
@@ -50,8 +52,19 @@ async function pollRun(
     const afterTerminalObserved = !!terminalRun;
     let run: Run;
     let page: SessionEventPage;
+    let snapshots: Message[] | undefined;
+    let events: PromptEvent[];
+    let fullPage: boolean;
     try {
       [run, page] = await load(cursor);
+      if (signal.aborted) return;
+      assertRunOwner(run, runId, sessionId);
+      fullPage = page.events.length >= eventPageLimit;
+      page = readEventPage(cursor, page, sessionId);
+      events = page.events.filter(event => belongsToRun(event, runId, sessionId));
+      if (readHistory && events.some(isAssistantSnapshot)) {
+        snapshots = sessionMessages((await readHistory()).messages, sessionId);
+      }
     } catch (cause) {
       if (signal.aborted) return;
       if (!retryable(cause)) throw cause;
@@ -63,14 +76,11 @@ async function pollRun(
     if (signal.aborted) return;
     if (failures) onReconnect();
     failures = 0;
-    assertRunOwner(run, runId, sessionId);
-    assertEventCursor(cursor, page);
     cursor = page.next_after;
-    const events = page.events.filter((event) => belongsToRun(event, runId, sessionId));
     if (terminal(run)) terminalRun = run;
-    report(events, terminalRun?.status ?? run.status, page.events.length >= eventPageLimit);
-    onEvents(events);
-    if (page.events.length >= eventPageLimit) continue;
+    report(events, terminalRun?.status ?? run.status, fullPage);
+    onEvents(events, snapshots);
+    if (fullPage) continue;
     // The run and event reads start together. Once a terminal status is first
     // observed, read events again from the returned cursor so a short page
     // created before the final commit cannot hide the stream tail.

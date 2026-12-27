@@ -1,5 +1,6 @@
 import type { CueMeshAgentAdmission } from '../../../types/workbench';
 import type { ToolEventData } from '../../../lib/assistantExecution';
+import type { SessionEventPosition } from '../../../lib/cueMeshCursor';
 import { invoke } from '@tauri-apps/api/core';
 import { resolveRuntimeProvider } from './runtimeContract.ts';
 
@@ -224,6 +225,7 @@ export interface SubagentState {
 
 export interface Message {
   id: string;
+  session_id?: string;
   images?: readonly import('../../../vendor/conversation/images').PublishedImage[];
   role: string;
   content: string;
@@ -482,8 +484,7 @@ export interface TeamRun {
   } | null })[];
 }
 
-export interface PromptEvent {
-  seq: number;
+export interface PromptEvent extends SessionEventPosition {
   event_type: string;
   data: ToolEventData & { message_id?: string; role?: string; title?: string; detail?: string; expires_at?: string;
     call_id?: string; tool_call_id?: string;

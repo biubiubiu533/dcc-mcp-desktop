@@ -37,7 +37,7 @@ function thread(turns: ChatTurn[]): WorkbenchThread {
 const update = (changes: Partial<typeof initial>) => act(() => { useWorkbenchStore.setState(changes); });
 let view: ReturnType<typeof create>;
 const find = (props: Record<string, unknown>) => view.root.findAllByProps(props);
-const dots = () => find({ className: 'dc-activity-dots' }).length;
+const dots = () => find({ className: 'av-agent-dots' }).length;
 function mount() {
   act(() => { view = create(h(CenterChatPane, { mobile: true })); });
 }
@@ -122,6 +122,28 @@ describe('mobile conversation and live author', () => {
     expect(useWorkbenchStore.getState()).toMatchObject({ sidebarCollapsed: true, rightPaneCollapsed: true });
   });
 
+  it('shows only the selected session activity and retires the shared mobile indicator on approval', () => {
+    const side = { ...thread([turn('tool', true)]), id: 'side', cuemeshSessionId: 'side', title: 'Side chat' };
+    const onClose = vi.fn();
+    update({ threads: [thread([]), side], activeThreadId: 'side',
+      runActivity: new Map([['tool', { sessionId: 'side', state: 'searching' }]]) });
+    act(() => { view = create(h(MobileConversationBar, { open: true, setOpen: onClose, onPreview: vi.fn() })); });
+    expect(dots()).toBe(1);
+    update({ pendingApprovalsBySession: { side: [{
+      run_id: 'tool', session_id: 'side', approval_id: 'review', title: 'Review', detail: '', options: [],
+    }] } });
+    expect(dots()).toBe(0);
+    expect(JSON.stringify(view.toJSON())).toContain('personaStatus.waiting');
+    update({ pendingApprovalsBySession: {}, runActivity: new Map([['tool', { sessionId: 'side', state: 'failed' }]]) });
+    expect(dots()).toBe(0);
+    expect(JSON.stringify(view.toJSON())).toContain('personaStatus.failed');
+    const filter = view.root.findByProps({ type: 'search' });
+    act(() => filter.props.onChange({ currentTarget: { value: 'no results' } }));
+    expect(JSON.stringify(view.toJSON())).toContain('conversationNav.noMatch');
+    act(() => view.root.findByType('dialog').props.onCancel());
+    expect(onClose).toHaveBeenCalledWith(false);
+  });
+
   it('renders and closes a mobile preview even when the desktop split is collapsed', () => {
     const onMobileClose = vi.fn();
     update({ activeRightTabId: 'tab-artifacts', rightPaneCollapsed: true });
@@ -144,6 +166,19 @@ describe('mobile conversation and live author', () => {
     expect(find({ 'data-turn-status': 'failed' })).toHaveLength(1);
     expect(dots()).toBe(0);
     expect(JSON.stringify(view.toJSON())).not.toContain('/work.svg');
+  });
+
+  it('keeps the same turn through reconnect and cancellation without announcing a completed tool', () => {
+    const live = { ...turn('r', true), reconnecting: true, replyMarkdown: 'Partial' };
+    update({ threads: [thread([live])], reasoningDisplayMode: 'hidden' });
+    mount();
+    const anchor = view.root.findByProps({ 'data-turn-anchor': 'r' });
+    expect(find({ 'data-turn-status': 'reconnecting' })).toHaveLength(1);
+    expect(dots()).toBe(0);
+    update({ threads: [thread([{ ...live, streaming: false, reconnecting: false, interrupted: true }])] });
+    expect(find({ 'data-turn-status': 'cancelled' })).toHaveLength(1);
+    expect(view.root.findByProps({ 'data-turn-anchor': 'r' })).toBe(anchor);
+    expect(find({ 'data-testid': 'muse-failed-indicator' })).toHaveLength(0);
   });
 
   it('retires a settled empty assistant turn after cancellation instead of leaving a ghost header', () => {

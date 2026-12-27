@@ -17,6 +17,12 @@ import {
 import { createPortal } from 'react-dom';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { ImageDownload } from './chat/ChatAttachments';
+import remarkMath from 'remark-math';
+import { AgentActivityList, AgentAttachmentCard, AgentDiffPreview, parseAgentActivityFences } from '@auroraview/agent-ui';
+import { attachmentName, canOpenChatPathExternally, canPreviewChatPath } from '../lib/chatAttachments';
+import { publicActivityText } from '../lib/chatActivity';
+import { MathExpression, markOpenBlocks, safeWidget } from './chat/TranscriptBlocks';
 import {
   AlertTriangle,
   CalendarCheck2,
@@ -385,6 +391,7 @@ function RenderGallery({ pictures, onZoomImage, onPinImageToBrowser, onQuoteImag
   pictures: readonly Picture[];
 } & Pick<RichMarkdownProps, 'onZoomImage' | 'onPinImageToBrowser' | 'onQuoteImageToChat'>) {
   return <ConversationGallery pictures={pictures} actions={({ src, alt }) => <>
+    <ImageDownload src={src} name={alt} />
     {onZoomImage && !src.startsWith('data:') && <button type="button" onClick={() => onZoomImage(src)}>
       <Maximize2 size={12} />全屏
     </button>}
@@ -459,23 +466,52 @@ function SceneLink({ title, label, action, destination, menu }: {
 function CodeBlockCard({
   lang,
   code,
+  incomplete,
   onSelectAgUiChoice,
   onOpenFile,
   onOpenWebLink,
 }: {
   lang: string;
   code: string;
+  incomplete: boolean;
   onSelectAgUiChoice?: (value: string, mode?: 'send' | 'draft') => void;
   onOpenFile?: (filePath: string) => void;
   onOpenWebLink?: (url: string, label?: string) => void;
 }) {
+  const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const [wrapLines, setWrapLines] = useState(true);
   const lowLang = lang.toLowerCase();
   const lines = useMemo(() => code.split('\n'), [code]);
   const showLineNumbers = lines.length >= 4;
 
-  if (lowLang === 'mermaid' && code.trim().length > 0) {
+  if (lowLang === 'mcp-app' || lowLang === 'mcp_app') {
+    // A Markdown fence is not a trusted resource or an authorized sandbox.
+    return <AgentAttachmentCard compact attachment={{ id: 'mcp-app', name: 'MCP App',
+      typeLabel: t('chat.attachments.unavailable') }} />;
+  }
+  if (!incomplete && (lowLang === 'diff' || lowLang === 'patch') && /^@@ /m.test(code)) {
+    return <AgentDiffPreview activity={{ kind: 'diff', status: 'pending', patch: code }}
+      labels={{ pending: t('chat.activity.preview'), copyDiff: t('chat.copyReply'), copied: t('chat.copied') }} />;
+  }
+  const activityFence = /^auroraview-(?:tool|command|diff|activity|activities)$/.test(lowLang);
+  if (!incomplete && lowLang.startsWith('auroraview-')) {
+    const { activities, content } = parseAgentActivityFences(['```' + lowLang, code, '```'].join('\n'));
+    if (!content && activities.length === 1) {
+      const item = activities[0];
+      const activity = item.kind === 'diff' ? { ...item, path: item.path && attachmentName(item.path) }
+        : item.kind === 'tool' ? { ...item, name: publicActivityText(item.name), input: undefined,
+            output: item.output && publicActivityText(item.output), error: item.error && publicActivityText(item.error) }
+        : { ...item, command: publicActivityText(item.command), cwd: undefined,
+            output: item.output && publicActivityText(item.output), error: item.error && publicActivityText(item.error) };
+      return <AgentActivityList activities={[activity]} />;
+    }
+  }
+
+  // A partial or invalid activity payload can contain private arguments and log grants.
+  if (activityFence) return <span role="status">{t('chat.attachments.unavailable')}</span>;
+
+  if (!incomplete && lowLang === 'mermaid' && code.trim().length > 0) {
     return (
       <AgentDiagramBlock
         code={code}
@@ -505,7 +541,8 @@ function CodeBlockCard({
       code,
     );
 
-  if (isExplicitAgUiFence || isJsonAgUiFence) {
+  const fileWidget = /"type"\s*:\s*"(?:[\w.-]+\.)?(?:file-card|changed-files)"/i.test(code);
+  if (!incomplete && (isExplicitAgUiFence || isJsonAgUiFence)) {
     try {
       const parsed = JSON.parse(code) as AgUiBlockPayload & {
         name?: string;
@@ -514,31 +551,33 @@ function CodeBlockCard({
         sizeBytes?: number;
       };
       const cleanType = (parsed.type || '').replace(/^(?:a2ui|ag-ui|agui)[.:/_-]/i, '');
-      if (cleanType === 'file-card' && parsed.path) {
-        return (
-          <DocumentPreviewCard
-            name={parsed.name || parsed.path.split(/[/\\]/).pop() || parsed.path}
-            path={parsed.path}
-            previewText={parsed.preview}
-            sizeBytes={parsed.sizeBytes}
-            onOpen={(fp) => onOpenFile?.(fp)}
-          />
-        );
+      if (cleanType === 'file-card' && typeof parsed.path === 'string') {
+        const file = parseFileReference(parsed.path);
+        const supported = file && canPreviewChatPath(parsed.path);
+        const name = attachmentName(file?.basename || parsed.path);
+        return <AgentAttachmentCard compact
+          attachment={{
+            id: name, name: supported && typeof parsed.name === 'string' ? attachmentName(parsed.name) : name,
+            typeLabel: supported ? file.ext : t('chat.attachments.unavailable'),
+            sizeBytes: Number.isSafeInteger(parsed.sizeBytes) && parsed.sizeBytes >= 0 ? parsed.sizeBytes : undefined,
+          }}
+          openLabel={t('chat.attachments.open')}
+          onOpen={supported && onOpenFile ? () => onOpenFile(file.path) : undefined} />;
       }
-      return (
-        <AgUiInteractiveCard
-          spec={parsed}
-          onSelectChoice={onSelectAgUiChoice}
-          onOpenFile={onOpenFile}
-          onOpenWebLink={onOpenWebLink}
-        />
+      if (safeWidget(parsed, cleanType)) return (
+        <AgUiInteractiveCard key={code} spec={parsed} onSelectChoice={onSelectAgUiChoice}
+          onOpenFile={onOpenFile} onOpenWebLink={onOpenWebLink} />
       );
     } catch {
       // Fall through to standard code fence if JSON is still streaming
     }
   }
 
-  if (lang === 'trigger-card') {
+  if ((isExplicitAgUiFence || isJsonAgUiFence) && fileWidget) {
+    return <span role="status">{t('chat.attachments.unavailable')}</span>;
+  }
+
+  if (!incomplete && lang === 'trigger-card') {
     try {
       const meta = JSON.parse(code) as {
         id?: string;
@@ -616,7 +655,7 @@ function CodeBlockCard({
                   {idx + 1}
                 </span>
               )}
-              {renderHighlightedCodeLine(ln)}
+              {lang ? renderHighlightedCodeLine(ln) : ln}
             </span>
           ))}
         </code>
@@ -678,7 +717,9 @@ const MarkdownPart = memo(function MarkdownPart({ text, components, pending }: {
   components: Components;
 }) {
   return (
-    <ReactMarkdown remarkPlugins={[remarkGfm, remarkChatAlerts, [remarkSceneLinks, { pending }]]} urlTransform={safeUrlTransform} components={components}>
+    <ReactMarkdown remarkPlugins={[remarkGfm, ...(text.includes('$') ? [remarkMath] : []),
+      markOpenBlocks, remarkChatAlerts, [remarkSceneLinks, { pending }]]}
+      urlTransform={safeUrlTransform} components={components}>
       {text}
     </ReactMarkdown>
   );
@@ -728,6 +769,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         }
       },
       onOpenFileExternal: async (fp) => {
+        if (!canOpenChatPathExternally(fp)) return;
         try {
           await openPathInOs(fp);
         } catch {
@@ -880,7 +922,9 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
       ];
       e.preventDefault();
       e.stopPropagation();
-      setActionMenu({ x: e.clientX, y: e.clientY, link: parsed, actions: localizedActions });
+      const actions = canOpenChatPathExternally(filePath) ? localizedActions
+        : localizedActions.filter(item => item.id !== 'open-external');
+      setActionMenu({ x: e.clientX, y: e.clientY, link: parsed, actions });
     },
     [linkHost],
   );
@@ -891,7 +935,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         (renderContent || '')
           .replace(/\[(?:AUTONOMY_DONE|AUTONOMY_TASK|MEMORY_REMEMBER):[^\]]*\]/gi, '')
           .replace(/^\s*\[HEARTBEAT_OK\]\s*$/gim, '')
-          .trim(),
+          .trimEnd(),
       ),
     [renderContent],
   );
@@ -912,17 +956,20 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
     () => ({
       pre({ children }) {
         if (
-          isValidElement<{ className?: string; children?: ReactNode }>(children) &&
+          isValidElement<{ className?: string; children?: ReactNode; 'data-incomplete'?: string }>(children) &&
           children.props
         ) {
           const cls = children.props.className || '';
           const langMatch = cls.match(/language-([\w-]+)/);
           const lang = langMatch ? langMatch[1] : '';
           const rawCode = flattenChildrenText(children.props.children).replace(/\n$/, '');
+          const incomplete = children.props['data-incomplete'] === 'true';
+          if (!incomplete && lang === 'math') return <MathExpression value={rawCode} display />;
           return (
             <CodeBlockCard
               lang={lang}
               code={rawCode}
+              incomplete={incomplete}
               onSelectAgUiChoice={(v, m) => cbRef.current.onSelectAgUiChoice?.(v, m)}
               onOpenFile={(fp) => cbRef.current.onOpenFile?.(fp)}
               onOpenWebLink={(u, l) => cbRef.current.onOpenWebLink?.(u, l)}
@@ -934,6 +981,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
 
       code({ className, children }) {
         const inner = flattenChildrenText(children);
+        if (className?.includes('math-inline')) return <MathExpression value={inner} />;
         const isBlock = Boolean(className && className.includes('language-'));
         if (isBlock) {
           return <code className={className}>{children}</code>;
@@ -1101,6 +1149,10 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         // Parse `file://`, `vscode://file/`, `cursor://file/`, local, and relative `:line` links cleanly
         const parsedLinkFile = parseFileReference(cleanHref);
         if (parsedLinkFile) {
+          if (!parsedLinkFile.isFolderLike && !canPreviewChatPath(parsedLinkFile.path)) {
+            const label = textLabel && textLabel !== cleanHref ? textLabel : parsedLinkFile.basename;
+            return <span>{attachmentName(label)}</span>;
+          }
           if (parsedLinkFile.mediaKind === 'model3d') {
             const { path, basename, isEllipsisTruncated } = parsedLinkFile;
             const label = textLabel && textLabel !== cleanHref ? textLabel : basename;
@@ -1205,6 +1257,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
 
         // Fallback relative links not matched by known extensions
         if (cleanHref && !/^(https?:|mailto:|dcc:|#|javascript:)/i.test(cleanHref)) {
+          if (!canPreviewChatPath(cleanHref)) return <span>{attachmentName(textLabel || cleanHref)}</span>;
           return (
             <button
               type="button"
