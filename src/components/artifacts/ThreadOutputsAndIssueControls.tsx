@@ -147,15 +147,15 @@ export function ThreadIssueHeaderPill({
 
   return (
     <HeaderPopoverBoundary>
-    <AgentThreadIssuePill
-      boundIssue={boundIssue ? toIssueSummary(boundIssue) : null}
-      recentIssues={recentIssues.slice(0, 8).map(toIssueSummary)}
-      busy={busy}
-      onCreateIssue={handleCreateIssue}
-      onBindIssue={handleBindIssue}
-      onOpenTracker={() => setRailView('work')}
-      labels={ZH_HEADER_LABELS}
-    />
+      <AgentThreadIssuePill
+        boundIssue={boundIssue ? toIssueSummary(boundIssue) : null}
+        recentIssues={recentIssues.slice(0, 8).map(toIssueSummary)}
+        busy={busy}
+        onCreateIssue={handleCreateIssue}
+        onBindIssue={handleBindIssue}
+        onOpenTracker={() => setRailView('work')}
+        labels={ZH_HEADER_LABELS}
+      />
     </HeaderPopoverBoundary>
   );
 }
@@ -258,18 +258,18 @@ export function ThreadOutputsHeaderControl({
 
   return (
     <HeaderPopoverBoundary>
-    <AgentThreadOutputsPopover
-      items={items}
-      onPreview={(item) => void openFileInRightPane(item.previewUrl || item.path, item.title)}
-      onJumpToTurn={(item) =>
-        onJumpToTurn({
-          turnAnchor: item.messageId || undefined,
-          turnIndex: typeof item.turnIndex === 'number' ? item.turnIndex : undefined,
-        })
-      }
-      onOpenLibrary={() => setRailView('files')}
-      labels={ZH_HEADER_LABELS}
-    />
+      <AgentThreadOutputsPopover
+        items={items}
+        onPreview={(item) => void openFileInRightPane(item.previewUrl || item.path, item.title)}
+        onJumpToTurn={(item) =>
+          onJumpToTurn({
+            turnAnchor: item.messageId || undefined,
+            turnIndex: typeof item.turnIndex === 'number' ? item.turnIndex : undefined,
+          })
+        }
+        onOpenLibrary={() => setRailView('files')}
+        labels={ZH_HEADER_LABELS}
+      />
     </HeaderPopoverBoundary>
   );
 }

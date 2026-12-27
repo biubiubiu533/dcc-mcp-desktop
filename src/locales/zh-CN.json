@@ -107,6 +107,10 @@
     "empty": "暂无匹配的软件",
     "count": "{{count}} 在线"
   },
+  "diagramStatus": {
+    "unsupported": "暂不支持这种图表，可查看下方源码。",
+    "parseError": "无法解析图表，请检查下方源码的语法。"
+  },
   "chatLayout": {
     "standard": "标准",
     "minimal": "极简",

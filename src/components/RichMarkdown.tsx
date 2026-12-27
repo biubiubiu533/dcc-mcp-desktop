@@ -479,6 +479,7 @@ function CodeBlockCard({
   onOpenWebLink?: (url: string, label?: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const { t } = useTranslation();
   const [wrapLines, setWrapLines] = useState(true);
   const mermaidRef = useRef<HTMLDivElement | null>(null);
   const theme = useWorkbenchStore((s) => s.theme);
@@ -528,6 +529,11 @@ function CodeBlockCard({
         data-mermaid-surface={surface}
         data-mermaid-type={mermaidClassification?.diagramType ?? 'unknown'}
       >
+        {(mermaidStatus === 'unsupported' || mermaidStatus === 'parse_error') && (
+          <p role="status" className="mb-2 break-words text-xs leading-5 text-[var(--dcc-secondary)]">
+            {t(mermaidStatus === 'unsupported' ? 'diagramStatus.unsupported' : 'diagramStatus.parseError')}
+          </p>
+        )}
         <AgentDiagramBlock
           code={code}
           language="mermaid"

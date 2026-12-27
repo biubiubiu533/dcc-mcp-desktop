@@ -80,5 +80,8 @@ describe('shared diagram rendering in the transcript and report pane', () => {
     expect(tree!.root.findByProps({ 'data-testid': 'agent-diagram-block' }).props['data-diagram-kind']).toBe(kind);
     expect(card().props['data-mermaid-status']).toBe(status);
     expect(output()).toHaveLength(kind === 'sequence' ? 1 : 0);
+    const notices = card().findAllByProps({ role: 'status' });
+    if (kind === 'sequence') expect(notices).toHaveLength(0);
+    else expect(notices[0].children.join('')).toBeTruthy();
   });
 });

@@ -45,6 +45,7 @@ describe('DCC Buddy dock ownership and presentation', () => {
   it('honors only matching, validated native overrides and different default palettes', () => {
     expect(resolveDockTheme('maya')!.attributes.style).not.toEqual(resolveDockTheme('blender')!.attributes.style);
     expect(resolveDockTheme('excel')!.attributes['data-dcc-theme']).toBe('light');
+    expect(resolveDockTheme('excel', { id: 'Excel', theme: 'dark' })!.attributes['data-dcc-theme']).toBe('dark');
     expect(resolveDockTheme('Maya', { id: 'Nuke', theme: 'light' })).toEqual(resolveDockTheme('maya'));
     const dock = resolveDockTheme('Maya', {
       id: 'Autodesk Maya', theme: 'light', colors: { panel: '#223344', canvas: 'url(invalid)' },
@@ -77,6 +78,9 @@ describe('DCC Buddy dock ownership and presentation', () => {
     const enter = { key: 'Enter', shiftKey: false, altKey: false, ctrlKey: false, metaKey: false,
       isComposing: false, keyCode: 13, repeat: false };
     expect(submitAction(enter)).toBe('send');
+    expect(submitAction({ ...enter, metaKey: true })).toBe('send');
+    expect(submitAction({ ...enter, ctrlKey: true })).toBe('send');
+    expect(submitShortcut()).toBe('Enter');
     expect(submitAction({ key: 'Escape' }, 'enter')).toBeUndefined();
     expect(submitAction(enter, 'enter')).toBe('send');
     expect(submitAction(enter, 'ctrlEnter')).toBeUndefined();

@@ -107,6 +107,10 @@
     "empty": "No matching apps",
     "count": "{{count}} online"
   },
+  "diagramStatus": {
+    "unsupported": "This diagram type is not supported. You can still read the source.",
+    "parseError": "The diagram could not be parsed. Check the syntax in the source."
+  },
   "chatLayout": {
     "standard": "Standard",
     "minimal": "Minimal",

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 
 /** Agent UI owns the open state. Mirror its trigger for native airspace and dismissal. */
@@ -6,6 +6,33 @@ export function HeaderPopoverBoundary({ children }: { children: ReactNode }) {
   const container = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   useOverlayOcclusion(open);
+
+  // The shared panel aligns to the trigger's trailing edge. A wide preview
+  // may move that trigger closer to the window edge than the panel's width.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const panel = container.current?.querySelector<HTMLElement>('[role="dialog"]');
+    if (!panel) return;
+    let shift = 0;
+    const fit = () => {
+      const { left, width } = panel.getBoundingClientRect();
+      const origin = left - shift;
+      const limit = Math.max(12, window.innerWidth - width - 12);
+      shift = Math.max(12, Math.min(origin, limit)) - origin;
+      panel.style.translate = shift ? `${shift}px 0` : '';
+    };
+    panel.style.maxWidth = 'calc(100vw - 24px)';
+    fit();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(fit) : null;
+    observer?.observe(panel);
+    const header = panel.closest('header');
+    if (header) observer?.observe(header);
+    window.addEventListener('resize', fit);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', fit);
+    };
+  }, [open]);
 
   useEffect(() => {
     const host = container.current;

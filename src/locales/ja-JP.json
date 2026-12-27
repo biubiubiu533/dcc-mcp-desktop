@@ -107,6 +107,10 @@
     "empty": "該当するアプリはありません",
     "count": "接続中 {{count}}"
   },
+  "diagramStatus": {
+    "unsupported": "この種類の図には未対応です。以下のソースを確認できます。",
+    "parseError": "図を解析できません。以下のソースの構文を確認してください。"
+  },
   "chatLayout": {
     "standard": "標準",
     "minimal": "ミニマル",

@@ -21,7 +21,7 @@ it('closes a shared popover without losing focus to a native surface or swallowi
   });
   let expanded = true;
   const trigger = { click: vi.fn(() => { expanded = false; observe(); }), focus: vi.fn() };
-  const host = { querySelector: () => expanded ? trigger : null };
+  const host = { querySelector: (selector: string) => selector.startsWith('button') && expanded ? trigger : null };
   let view: ReturnType<typeof create>;
   act(() => {
     view = create(h(HeaderPopoverBoundary, { children: 'menu' }), { createNodeMock: () => host });
@@ -43,6 +43,38 @@ it('closes a shared popover without losing focus to a native surface or swallowi
   act(() => { doc.dispatchEvent(new Event('pointerdown')); });
   expect(trigger.click).toHaveBeenCalledTimes(2);
   expect(trigger.focus).toHaveBeenCalledOnce();
+  act(() => view.unmount());
+  expect(disconnect).toHaveBeenCalledOnce();
+});
+
+it('keeps both popover edges visible across narrow and wide panes without accumulating offsets', () => {
+  const viewport = Object.assign(new EventTarget(), { innerWidth: 380 });
+  vi.stubGlobal('window', viewport);
+  vi.stubGlobal('document', new EventTarget());
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('MutationObserver', class { observe() {} disconnect() {} });
+  const disconnect = vi.fn();
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect = disconnect; });
+  let left = -27;
+  const style = { translate: '', maxWidth: '' };
+  const panel = {
+    style, closest: () => ({}),
+    getBoundingClientRect: () => ({ left: left + (parseFloat(style.translate) || 0), width: 301 }),
+  };
+  const host = { querySelector: (selector: string) => selector.includes('dialog') ? panel : {} };
+  let view: ReturnType<typeof create>;
+  act(() => {
+    view = create(h(HeaderPopoverBoundary, { children: 'menu' }), { createNodeMock: () => host });
+  });
+  expect(panel.getBoundingClientRect().left).toBe(12);
+  viewport.dispatchEvent(new Event('resize'));
+  expect(panel.getBoundingClientRect().left).toBe(12);
+  left = 100;
+  viewport.dispatchEvent(new Event('resize'));
+  expect(panel.getBoundingClientRect().left + 301).toBe(368);
+  viewport.innerWidth = 1440;
+  viewport.dispatchEvent(new Event('resize'));
+  expect(style.translate).toBe('');
   act(() => view.unmount());
   expect(disconnect).toHaveBeenCalledOnce();
 });
