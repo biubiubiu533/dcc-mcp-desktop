@@ -1,8 +1,10 @@
 import { useEffect, useMemo } from 'react';
 import { isLiveCallActive, isLiveCallVisible } from '@dcc-mcp/live-call/types';
 import { resolveCallShortcut } from '@dcc-mcp/live-call/shortcuts';
+import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
 import { resolveAgentDisplayName, useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { bindLiveChatModels, liveCallControls } from './liveCallControls';
 import { LiveCallBar, LiveCallSummaryCard } from './LiveCallBar';
 
 function shortDirName(raw?: string | null): string {
@@ -17,6 +19,9 @@ function shortDirName(raw?: string | null): string {
  * every view, thread, project directory, and DCC context in the desktop shell.
  */
 export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean }) {
+  const workbench = useWorkbenchStore();
+  const call = useLiveCallStore();
+  useEffect(bindLiveChatModels, []);
   const {
     railView,
     workspaceMode,
@@ -28,12 +33,11 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
     personalMemory,
     cuemeshAgents,
     leadAgentId,
-    modelCatalog,
     pendingApprovalsBySession,
     setRailView,
     selectThread,
     openBrowserTab,
-  } = useWorkbenchStore();
+  } = workbench;
 
   const {
     phase,
@@ -50,7 +54,6 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
     expanded,
     provider,
     voiceModel,
-    activeModelLabel,
     heard,
     caption,
     progressLabel,
@@ -66,7 +69,7 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
     cycleRingtone,
     hangUp,
     dismissHangupSummary,
-  } = useLiveCallStore();
+  } = call;
 
   const activeThread = useMemo(
     () => threads.find((th) => th.id === activeThreadId) ?? null,
@@ -91,10 +94,12 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
     return parts.join(' · ') || workspaceMode;
   }, [activeThread?.title, projectDir, onlineDcc?.dccApp, railView, workspaceMode]);
 
+  const callReady = phase === 'live' || phase === 'thinking';
+  useOverlayOcclusion(!embedded && railView !== 'home' && isLiveCallActive(phase) && (speakerMuted || expanded));
   // Continuously sync environment switches (thread / project / DCC / view) to the active call
   // without dropping WebRTC audio or requiring a hang-up.
   useEffect(() => {
-    if (!isLiveCallActive(phase)) return;
+    if (!callReady) return;
     void syncEnvironmentContext({
       sessionId: activeThread?.cuemeshSessionId ?? null,
       environmentLabel: computedEnvLabel,
@@ -104,7 +109,7 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
       context: `Workspace: ${workspaceMode}; View: ${railView}${projectDir ? `; Project: ${projectDir}` : ''}${onlineDcc ? `; DCC: ${onlineDcc.dccApp}` : ''}`,
     });
   }, [
-    phase,
+    callReady,
     activeThread?.cuemeshSessionId,
     computedEnvLabel,
     projectDir,
@@ -147,9 +152,6 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
     cuemeshAgents,
     leadAgentId,
   });
-  const currentModelObj =
-    modelCatalog.models.find((m) => m.value === modelCatalog.currentModel) ??
-    modelCatalog.models[0];
   const targetSession = activeSessionId || activeThread?.cuemeshSessionId || '';
   const pendingApprovalCount = targetSession
     ? (pendingApprovalsBySession[targetSession]?.length ?? 0)
@@ -173,12 +175,7 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
           expanded={expanded}
           provider={provider}
           voiceModelLabel={voiceModel}
-          brainModelLabel={
-            activeModelLabel ||
-            (modelCatalog.currentModel !== 'default'
-              ? currentModelObj?.label ?? modelCatalog.currentModel
-              : null)
-          }
+          {...liveCallControls(workbench, call).props}
           environmentLabel={activeEnvironmentLabel ?? undefined}
           pendingApprovalCount={pendingApprovalCount}
           onFocusApprovals={() => {

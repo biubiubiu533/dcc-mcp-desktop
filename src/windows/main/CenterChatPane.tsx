@@ -48,6 +48,7 @@ import {
 } from 'lucide-react';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
+import { liveChatOptions } from './liveCallControls';
 import { captureCallBinding } from '../../lib/liveCallBinding';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { isDraftThreadId } from '../../lib/threadLifecycle';
@@ -1164,7 +1165,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     layoutOverrides,
     chatSkin,
     reasoningDisplayMode,
-    modelCatalog,
+    voiceListening,
     navHistory,
     navHistoryIndex,
     threads,
@@ -1301,13 +1302,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
       await toggleStoreLiveCall({
         binding,
         agentId: activeThread?.agentId || leadAgentId || 'voxy-lead',
-        sessionId,
-        model: modelCatalog.currentModel || undefined,
-        effort: modelCatalog.currentEffort || undefined,
-        modelLabel:
-          modelCatalog.models.find((m) => m.value === modelCatalog.currentModel)?.label ||
-          modelCatalog.currentModel ||
-          undefined,
+        ...liveChatOptions(sessionId),
         context: `Agent: ${agentDisplayName}`,
       }).catch((err: unknown) => {
         showToast(err instanceof Error ? err.message : String(err));
@@ -1691,7 +1686,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             <SurfaceIconButton
               active={callActive}
               badgeDot={callActive ? 'connected' : null}
-              disabled={livePhase === 'connecting'}
+              disabled={livePhase === 'connecting' || (voiceListening && !callActive)}
               onClick={() => void handleHeaderToggleLiveCall()}
               ariaLabel={callActive ? '结束实时语音通话' : '开启实时语音通话'}
               title={livePhase === 'connecting' ? '实时语音通话连接中…' : callActive ? '实时语音通话中 · 点击挂断' : '开启实时语音通话（支持通话中切换环境）'}

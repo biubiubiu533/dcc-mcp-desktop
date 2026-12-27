@@ -2,7 +2,7 @@
   container: live-call / inline-size;
 }
 
-.dcc-live-actions button:focus-visible {
+.dcc-live-call :is(button, select):focus-visible {
   outline: 2px solid var(--dcc-link);
   outline-offset: 2px;
 }
@@ -39,7 +39,7 @@
 }
 
 @media (pointer: coarse) {
-  .dcc-live-actions button {
+  .dcc-live-call :is(button, select) {
     min-width: 44px;
     min-height: 44px;
   }
@@ -66,5 +66,11 @@
 
   .dcc-live-stop > svg {
     display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dcc-live-call .animate-pulse {
+    animation: none;
   }
 }

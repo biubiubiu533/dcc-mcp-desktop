@@ -34,12 +34,12 @@ test('header live-call toggle uses a pre-await busy guard and finally release', 
     'finally block must clear the busy ref');
 });
 
-test('header live-call button is disabled while connecting', () => {
+test('header live-call button blocks duplicate dials and microphone contention, but permits hang-up', () => {
   const buttonStart = pane.indexOf('active={callActive}', pane.indexOf('handleHeaderToggleLiveCall'));
   assert.notEqual(buttonStart, -1, 'header call button not found');
   const button = pane.slice(buttonStart, buttonStart + 500);
-  assert.ok(button.includes("disabled={livePhase === 'connecting'}"),
-    'header call button must be disabled during a pending dial');
+  assert.ok(button.includes("disabled={livePhase === 'connecting' || (voiceListening && !callActive)}"),
+    'a pending dial or active dictation must prevent a new call without blocking hang-up');
 });
 
 test('image handoff prompt uses only the selected task and target DCC', () => {

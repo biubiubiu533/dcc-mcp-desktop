@@ -58,7 +58,7 @@ export function useComposerDictation(instanceHint: string) {
     if (current.current && !current.current.finishing) return finish(current.current);
     cancel();
     setError(null);
-    const { activeThreadId, activeAgentId, composerText, composerRevision, voiceEngine, locale, openAiApiKey, threads } =
+    const { activeThreadId, activeAgentId, railView, workspaceMode, composerText, composerRevision, voiceEngine, locale, openAiApiKey, threads } =
       useWorkbenchStore.getState();
     const sessionId = threads.find((thread) => thread.id === activeThreadId)?.cuemeshSessionId;
     const record: Recording = {
@@ -67,6 +67,7 @@ export function useComposerDictation(instanceHint: string) {
       // Invalidate synchronously even when A -> B -> A happens between React renders.
       unsubscribe: useWorkbenchStore.subscribe((next, previous) => {
         if (next.activeThreadId !== activeThreadId || next.activeAgentId !== activeAgentId ||
+            next.railView !== railView || next.workspaceMode !== workspaceMode ||
             next.voiceEngine !== voiceEngine || next.openAiApiKey !== openAiApiKey ||
             (next.threads !== previous.threads &&
               next.threads.find((thread) => thread.id === activeThreadId)?.cuemeshSessionId !== sessionId) ||
@@ -96,6 +97,7 @@ export function useComposerDictation(instanceHint: string) {
       record.session = await startVoiceDictation({
         engine: voiceEngine, locale, openAiApiKey, instanceHint, signal: record.controller.signal,
         onStatus: (message) => {
+          if (current.current !== record) return;
           if (/unavailable|error|无法|不可用|no recognizer|no audio|permission/i.test(message)) {
             setError(message);
           }
@@ -106,6 +108,7 @@ export function useComposerDictation(instanceHint: string) {
         onFinal,
       });
     } catch {
+      if (current.current !== record) return;
       setError('语音转文字不可用，请检查麦克风权限或在设置中配置语音引擎。');
       release(record);
     }

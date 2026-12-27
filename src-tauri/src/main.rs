@@ -1483,6 +1483,7 @@ fn run() {
             cuemesh::cuemesh_request,
             cuemesh::cuemesh_discover,
             cuemesh_host::get_cuemesh_host_status,
+            cuemesh_host::verify_live_call_target,
             cuemesh_host::get_local_cuemesh_origin,
             cuemesh_host::set_cuemesh_lan_access,
             lan_diagnostics::diagnose_lan_access,
