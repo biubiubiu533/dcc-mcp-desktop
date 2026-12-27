@@ -19,7 +19,7 @@ use tokio::{net::TcpListener, sync::oneshot};
 use super::{
     composer::{Encoding, TurnContext},
     gateway::{Scope, ScopedListener},
-    presentation::{attempt, EventProjection},
+    presentation::{attempt, failure_code, EventProjection},
     run_input, secret, Failure, AGENT_ID,
 };
 
@@ -1001,6 +1001,12 @@ fn run_receipt(value: &Value) -> Value {
     if let Some(number) = attempt(&value["attempts"]) {
         receipt["attempt"] = json!(number);
     }
+    if value["status"] == "failed" {
+        // CueMesh's /runs/{id} endpoint serializes `task.last_error` as `error`.
+        if let Some(code) = failure_code(&value["error"]) {
+            receipt["errorCode"] = json!(code);
+        }
+    }
     receipt
 }
 
@@ -1097,6 +1103,16 @@ mod tests {
             run["attempts"] = invalid;
             assert!(run_receipt(&run).get("attempt").is_none());
         }
+        run["attempts"] = json!(1);
+        run["error"] = json!("Not logged in · Please run /login C:\\private\\tok");
+        assert!(run_receipt(&run).get("errorCode").is_none());
+        run["status"] = json!("failed");
+        let failed = run_receipt(&run);
+        assert_eq!(
+            failed,
+            json!({"runKey":"run","sessionId":"s","status":"failed","attempt":1,"errorCode":"authentication_failed"})
+        );
+        assert!(!failed.to_string().contains("private"));
     }
 
     #[test]

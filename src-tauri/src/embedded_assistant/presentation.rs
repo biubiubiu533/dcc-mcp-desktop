@@ -21,6 +21,74 @@ pub(super) fn attempt(number: &Value) -> Option<u64> {
     number.as_u64().filter(|n| *n < (1 << 53))
 }
 
+/// Map a raw provider or runner failure message to a closed, privacy-safe code.
+/// Raw error text, paths, URLs, and credentials never cross the native bridge.
+pub(super) fn classify_failure(raw: &str) -> &'static str {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("not logged in")
+        || lower.contains("/login")
+        || lower.contains("authentication")
+        || lower.contains("unauthorized")
+        || lower.contains("invalid api key")
+        || lower.contains("api key")
+        || lower.contains("oauth")
+    {
+        "authentication_failed"
+    } else if lower.contains("rate limit")
+        || lower.contains("usage limit")
+        || lower.contains("quota")
+        || lower.contains("429")
+    {
+        "rate_limited"
+    } else if lower.contains("timed out") || lower.contains("timeout") {
+        "timeout"
+    } else if lower.contains("unrecognized_model")
+        || (lower.contains("model")
+            && (lower.contains("not found")
+                || lower.contains("invalid")
+                || lower.contains("unrecognized")
+                || lower.contains("unavailable")))
+    {
+        "invalid_model"
+    } else if lower.contains("unknown option")
+        || lower.contains("unexpected argument")
+        || lower.contains("batch file arguments are invalid")
+    {
+        "invalid_cli_option"
+    } else if lower.contains("invalid mcp")
+        || (lower.contains("mcp") && (lower.contains("failed") || lower.contains("error")))
+    {
+        "mcp_config_error"
+    } else if lower.contains("permission")
+        || lower.contains("not allowed")
+        || lower.contains("denied")
+    {
+        "permission_denied"
+    } else if lower.contains("closed stdout")
+        || lower.contains("stream closed before result")
+        || lower.contains("response is not json")
+        || lower.contains("request write failed")
+    {
+        "stream_closed"
+    } else if lower.contains("failed to start")
+        || lower.contains("failed to spawn")
+        || lower.contains("no such file")
+    {
+        "spawn_failed"
+    } else if lower.contains("instance is unavailable") || lower.contains("instance is stale") {
+        "instance_unavailable"
+    } else {
+        "provider_error"
+    }
+}
+
+pub(super) fn failure_code(value: &Value) -> Option<&'static str> {
+    value
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .map(classify_failure)
+}
+
 impl EventProjection {
     pub(super) fn project(
         &self,
@@ -42,11 +110,19 @@ impl EventProjection {
             "prompt.delta" => json!({
                 "runKey": data["run_id"], "delta": public_text(data["delta"].as_str()?)
             }),
+            "prompt.failed" => {
+                let mut payload = json!({
+                    "runKey": data["run_id"], "status": data["status"],
+                });
+                if let Some(code) = failure_code(&data["error"]) {
+                    payload["errorCode"] = json!(code);
+                }
+                payload
+            }
             "session.created"
             | "prompt.queued"
             | "prompt.started"
             | "prompt.completed"
-            | "prompt.failed"
             | "prompt.cancelled"
             | "prompt.cancel_requested"
             | "prompt.retry_wait" => json!({
@@ -249,5 +325,54 @@ mod tests {
             text["data"],
             json!({"runKey":"r","delta":"[redacted]","attempt":2})
         );
+    }
+
+    #[test]
+    fn prompt_failed_projects_only_closed_error_codes() {
+        let view = EventProjection::default();
+        let cases = [
+            ("Not logged in · Please run /login", "authentication_failed"),
+            ("Rate limit reached for workspace", "rate_limited"),
+            ("Claude CLI request timed out", "timeout"),
+            ("Model foo is unavailable for this agent", "invalid_model"),
+            ("error: unknown option '--bad'", "invalid_cli_option"),
+            ("Invalid MCP configuration", "mcp_config_error"),
+            ("Permission denied reading tool", "permission_denied"),
+            ("runtime stream closed before result", "stream_closed"),
+            ("ACP command failed to start: os error 2", "spawn_failed"),
+            (
+                "The selected DCC instance is unavailable",
+                "instance_unavailable",
+            ),
+            (
+                "C:\\secret\\token=sk-12345 unexpected failure",
+                "provider_error",
+            ),
+        ];
+        for (raw, expected) in cases {
+            let event = json!({"seq": 7, "session_id": "s", "event_type": "prompt.failed",
+                "data": {"run_id": "r", "status": "failed", "attempt": 1, "error": raw}});
+            let projected = get(&view, &event);
+            assert_eq!(
+                projected["data"],
+                json!({"runKey": "r", "status": "failed", "attempt": 1, "errorCode": expected})
+            );
+            assert!(!projected.to_string().contains("sk-12345"));
+            assert!(!projected.to_string().contains("secret"));
+        }
+
+        let blank = json!({"seq": 7, "session_id": "s", "event_type": "prompt.failed",
+            "data": {"run_id": "r", "status": "failed", "attempt": 1, "error": "   "}});
+        assert!(get(&view, &blank)["data"].get("errorCode").is_none());
+
+        let completed = json!({"seq": 8, "session_id": "s", "event_type": "prompt.completed",
+            "data": {"run_id": "r", "status": "completed", "attempt": 1, "error": "Not logged in"}});
+        assert!(get(&view, &completed)["data"].get("errorCode").is_none());
+
+        let provider_event = json!({"seq": 6, "session_id": "s", "event_type": "prompt.provider_failed",
+            "data": {"run_id": "r", "status": "failed", "error": "Not logged in"}});
+        assert!(view
+            .project("s", Some("r"), &provider_event, |s| s.to_owned())
+            .is_none());
     }
 }
