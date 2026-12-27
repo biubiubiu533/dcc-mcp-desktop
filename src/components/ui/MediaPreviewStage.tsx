@@ -6,9 +6,9 @@
  * never renders as a silent broken icon.
  */
 
-import { memo, useEffect, useState, type RefObject } from 'react';
+import { memo, useEffect, useRef, useState, type RefObject } from 'react';
 import { AlertCircle, Copy, ExternalLink, RotateCw, ZoomIn, ZoomOut } from 'lucide-react';
-import { openExternalUrl } from '../../api/workbenchCommands';
+import { openExternalUrl, openPathInOs } from '../../api/workbenchCommands';
 import { classifyVideoMediaError, type ClassifiedMediaError } from '../../lib/mediaPreview';
 import { mediaFrameAt, type VideoFrameReport } from './videoFrame';
 
@@ -46,13 +46,45 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
   const [failed, setFailed] = useState(false);
   const [videoError, setVideoError] = useState<ClassifiedMediaError | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
+  const errorProbeAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    errorProbeAbortRef.current?.abort();
+    errorProbeAbortRef.current = null;
     setZoom(1);
     setFailed(false);
     setVideoError(null);
     setRetryNonce(0);
+    return () => {
+      errorProbeAbortRef.current?.abort();
+      errorProbeAbortRef.current = null;
+    };
   }, [url]);
+
+  const handleOpenExternally = () => {
+    const target = filePath || url;
+    if (!target) return;
+    if (/^https?:\/\//i.test(target)) {
+      void openExternalUrl(target);
+      return;
+    }
+    void openPathInOs(target);
+  };
+
+  const probeVideoErrorStatus = (sourceUrl: string, code: number | null) => {
+    if (!/^(?:https?:\/\/|\/)/i.test(sourceUrl)) return;
+    errorProbeAbortRef.current?.abort();
+    const ac = new AbortController();
+    errorProbeAbortRef.current = ac;
+    void fetch(sourceUrl, { method: 'HEAD', signal: ac.signal })
+      .then((res) => {
+        if (ac.signal.aborted) return;
+        if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 410) {
+          setVideoError(classifyVideoMediaError(code, res.status));
+        }
+      })
+      .catch(() => undefined);
+  };
 
   // Retry reloads the exact source (or asks the host to do so); never mutate opaque/signed URIs.
   const effectiveUrl = url;
@@ -130,6 +162,8 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
             <button
               type="button"
               onClick={() => {
+                errorProbeAbortRef.current?.abort();
+                errorProbeAbortRef.current = null;
                 setFailed(false);
                 setVideoError(null);
                 if (onReload?.(effectiveUrl)) return;
@@ -155,7 +189,7 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
             {(filePath || /^https?:\/\//i.test(url)) && (
               <button
                 type="button"
-                onClick={() => void openExternalUrl(filePath || url)}
+                onClick={handleOpenExternally}
                 className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
               >
                 <ExternalLink size={11.5} />
@@ -177,6 +211,7 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
             const code = e.currentTarget.error?.code ?? null;
             setVideoError(classifyVideoMediaError(code));
             setFailed(true);
+            probeVideoErrorStatus(effectiveUrl, code);
           }}
           onTimeUpdate={(e) => {
             if (!onVideoFrameChange) return;

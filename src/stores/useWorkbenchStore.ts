@@ -100,6 +100,7 @@ import { createApprovalToolContext, mergeApprovalSnapshotDescriptions, resolveAp
 import { deferToIdle, runStages } from '../lib/stagedRefresh';
 import { endSpan, logTelemetry, startSpan } from '../lib/telemetryLogger';
 import { normalizeWorkspaceFileRequest } from '../lib/fileUri';
+import { isRelativeMediaPath, resolveRelativeMediaPath } from '../lib/mediaPreview';
 import {
   classifyBuddyToolDispatch,
   emitBuddyToolEnd,
@@ -6095,21 +6096,53 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       let trimmed = normalizedReq.path;
       if (!trimmed) return;
 
-      // Resolve ellipsis-truncated paths (`.../workspace/report.md:1`) against active workspace files or bound projectDir
+      // Resolve relative and ellipsis-truncated paths against the originating workspace root or exact workspace files.
       if (normalizedReq.isEllipsisTruncated || !/^(?:[a-zA-Z]:\/|\/)/.test(trimmed)) {
         const state = get();
-        const suffixLower = trimmed.toLowerCase();
-        const matchedWsFile = state.workspaceFiles.find((f) => {
-          const rel = f.relativePath.replace(/\\/g, '/').toLowerCase();
-          const full = f.path.replace(/\\/g, '/').toLowerCase();
-          return (
-            rel === suffixLower ||
-            rel.endsWith(`/${suffixLower}`) ||
-            full.endsWith(`/${suffixLower}`)
+        const activeThread = state.threads.find((t) => t.id === state.activeThreadId);
+        const workspaceRoot = activeThread?.projectDir || state.draftProjectDir || undefined;
+        const normalizedRel = trimmed.replace(/\\/g, '/');
+
+        if (!normalizedReq.isEllipsisTruncated && isRelativeMediaPath(normalizedRel)) {
+          const resolvedMedia = resolveRelativeMediaPath(normalizedRel, workspaceRoot);
+          if (!resolvedMedia) {
+            state.showToast('无效的媒体路径或超出工作区范围');
+            return;
+          }
+          const resolvedLower = resolvedMedia.replace(/\\/g, '/').toLowerCase();
+          const suffixLower = normalizedRel.replace(/^\.\//, '').toLowerCase();
+          const exactMediaMatch = state.workspaceFiles.find((f) => {
+            const rel = f.relativePath.replace(/\\/g, '/').toLowerCase();
+            const full = f.path.replace(/\\/g, '/').toLowerCase();
+            return workspaceRoot ? full === resolvedLower : rel === suffixLower;
+          });
+          if (exactMediaMatch) {
+            trimmed = exactMediaMatch.path;
+          } else if (workspaceRoot) {
+            trimmed = resolvedMedia;
+          } else {
+            const suffixMatch = state.workspaceFiles.find((f) => {
+              const rel = f.relativePath.replace(/\\/g, '/').toLowerCase();
+              const full = f.path.replace(/\\/g, '/').toLowerCase();
+              return rel.endsWith(`/${suffixLower}`) || full.endsWith(`/${suffixLower}`);
+            });
+            trimmed = suffixMatch ? suffixMatch.path : resolvedMedia;
+          }
+        } else {
+          const suffixLower = normalizedRel.replace(/^\.\//, '').toLowerCase();
+          const exactMatch = state.workspaceFiles.find(
+            (f) => f.relativePath.replace(/\\/g, '/').toLowerCase() === suffixLower,
           );
-        });
-        if (matchedWsFile) {
-          trimmed = matchedWsFile.path;
+          const matchedWsFile =
+            exactMatch ??
+            state.workspaceFiles.find((f) => {
+              const rel = f.relativePath.replace(/\\/g, '/').toLowerCase();
+              const full = f.path.replace(/\\/g, '/').toLowerCase();
+              return rel.endsWith(`/${suffixLower}`) || full.endsWith(`/${suffixLower}`);
+            });
+          if (matchedWsFile) {
+            trimmed = matchedWsFile.path;
+          }
         }
       }
 

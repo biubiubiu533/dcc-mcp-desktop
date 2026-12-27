@@ -1,14 +1,12 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  AlertTriangle,
   Camera,
   Check,
   ChevronLeft,
   ChevronRight,
   Copy,
   Download,
-  ExternalLink,
   FileCode2,
   FileText,
   Film,
@@ -22,7 +20,6 @@ import {
   Presentation,
   RefreshCw,
   Repeat,
-  RotateCcw,
   Search,
   SkipBack,
   SkipForward,

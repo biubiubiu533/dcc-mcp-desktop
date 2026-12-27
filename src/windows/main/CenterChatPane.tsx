@@ -791,6 +791,7 @@ const TurnItem = memo(function TurnItem({
                       media.url,
                       filePath.split(/[/\\]/).pop() || 'Media',
                       media.kind,
+                      filePath,
                     );
                     return;
                   }

@@ -4,7 +4,7 @@ import {
   detectMediaKind,
   isRelativeMediaPath,
   resolveRelativeMediaPath,
-} from '../src/lib/mediaPreview';
+} from './mediaPreview';
 
 describe('mediaPreview helpers', () => {
   it('detects video and image media kinds', () => {
