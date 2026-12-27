@@ -903,6 +903,26 @@ test('Slice 2a: validatePreviewAccessPolicy enforces review binding, auth policy
     validatePreviewAccessPolicy({ ...basePreview, fallback_channel: 'nightly' }).valid,
     false,
   );
+  // Fail closed on invalid `now`, missing review/auth_policy, and anonymous scheme.
+  assert.equal(
+    validatePreviewAccessPolicy(basePreview, { now: 'not-a-date' }).valid,
+    false,
+  );
+  assert.equal(
+    validatePreviewAccessPolicy({ ...basePreview, review: undefined }).valid,
+    false,
+  );
+  assert.equal(
+    validatePreviewAccessPolicy({ ...basePreview, auth_policy: undefined }).valid,
+    false,
+  );
+  assert.equal(
+    validatePreviewAccessPolicy({
+      ...basePreview,
+      auth_policy: { allow_anonymous: false, scheme: 'anonymous' },
+    }).valid,
+    false,
+  );
 });
 
 test('Slice 2a: buildFrozenCandidate round-trips through validateFrozenCandidate and evaluateStablePromotion', () => {
@@ -972,6 +992,37 @@ test('Slice 2a: buildFrozenCandidate round-trips through validateFrozenCandidate
   assert.equal(promoted.promoted, true, promoted.reasons.join('; '));
   assert.equal(promoted.invariants.rebuilt, false);
   assert.equal(promoted.invariants.resigned, false);
+
+  // Reject missing preparedNotes, cross-input identity mismatch, and signature conflict.
+  const baseArgs = {
+    channel: 'beta',
+    tag,
+    version,
+    source_commit: commit,
+    artifacts: assets.map((a) => ({ asset_id: a.asset_id, name: a.name, size: a.size, url: a.url })),
+    sha256sums,
+    preparedNotes,
+    updaterManifest,
+    sidecars,
+    provenance: { workflow: 'release.yml', run_id: 987654, builder_ref: 'refs/heads/main', built_at: '2026-12-27T00:00:00Z' },
+    schema_compatibility: { disk_schema_version: 3, min_reader_schema_version: 1, min_writer_schema_version: 1 },
+  };
+  assert.throws(() => buildFrozenCandidate({ ...baseArgs, preparedNotes: undefined }), /requires preparedNotes/);
+  assert.throws(
+    () => buildFrozenCandidate({ ...baseArgs, source_commit: 'e'.repeat(40) }),
+    /preparedNotes\.source\.commit mismatch/,
+  );
+  assert.throws(
+    () => buildFrozenCandidate({ ...baseArgs, updaterManifest: { ...updaterManifest, channel: 'stable' } }),
+    /updaterManifest\.channel mismatch/,
+  );
+  assert.throws(
+    () => buildFrozenCandidate({
+      ...baseArgs,
+      artifacts: baseArgs.artifacts.map((a, i) => (i === 0 ? { ...a, signature: 'conflicting-sig' } : a)),
+    }),
+    /Signature mismatch/,
+  );
 });
 
 test('Slice 2a: verifyBetaPromotionPreconditions requires exact asset IDs, digests, and signatures', () => {
@@ -1019,14 +1070,58 @@ test('Slice 2a: verifyBetaPromotionPreconditions requires exact asset IDs, diges
     commit,
     hashes,
     expectedAssetIds: { ...expectedAssetIds, [assets[0].name]: '999999' },
+    expectedSignatures,
   });
   assert.equal(badId.eligible, false);
+
+  const missingMaps = verifyBetaPromotionPreconditions({
+    betaRelease,
+    tag,
+    commit,
+    hashes,
+  });
+  assert.equal(missingMaps.eligible, false);
+
+  const badTag = verifyBetaPromotionPreconditions({
+    betaRelease: { ...betaRelease, tag_name: 'nightly' },
+    tag: 'nightly',
+    commit,
+    hashes,
+    expectedAssetIds,
+    expectedSignatures,
+  });
+  assert.equal(badTag.eligible, false);
+
+  const badReleaseId = verifyBetaPromotionPreconditions({
+    betaRelease: { ...betaRelease, id: 0 },
+    tag,
+    commit,
+    hashes,
+    expectedAssetIds,
+    expectedSignatures,
+  });
+  assert.equal(badReleaseId.eligible, false);
+
+  const emptySig = verifyBetaPromotionPreconditions({
+    betaRelease: {
+      ...betaRelease,
+      assets: betaRelease.assets.map((a, i) => (i === 0 ? { ...a, signature: '' } : a)),
+    },
+    tag,
+    commit,
+    hashes,
+    expectedAssetIds,
+    expectedSignatures: { ...expectedSignatures, [assets[0].name]: '' },
+  });
+  assert.equal(emptySig.eligible, false);
 
   const notBeta = verifyBetaPromotionPreconditions({
     betaRelease: { ...betaRelease, draft: false, prerelease: false },
     tag,
     commit,
     hashes,
+    expectedAssetIds,
+    expectedSignatures,
   });
   assert.equal(notBeta.eligible, false);
 });

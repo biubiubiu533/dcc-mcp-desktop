@@ -39,6 +39,15 @@ export function verifyPublicFeed(bytes, options) {
   if (sha256 !== digest) throw new Error(`Public ${channel} feed differs from verified release bytes (expected ${digest}, got ${sha256}). Check which release is current and whether the CDN has propagated. Do not republish to retry this check.`);
   const manifest = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
   if (manifest?.version !== version || typeof manifest.notes !== 'string') throw new Error('Unexpected release version or missing default notes');
+  if (channel === 'beta') {
+    if (manifest.channel !== 'beta') throw new Error('Beta manifest must declare channel "beta"');
+    if (manifest.tag !== `v${version}`) throw new Error(`Beta manifest tag must be v${version}`);
+    if (typeof manifest.commit !== 'string' || !/^[0-9a-f]{40}$/.test(manifest.commit)) {
+      throw new Error('Beta manifest must declare a 40-character lowercase hex commit');
+    }
+  } else if (channel === 'stable' && manifest.channel !== undefined && manifest.channel !== 'stable') {
+    throw new Error(`Stable manifest must not declare channel "${String(manifest.channel)}"`);
+  }
   const map = manifest.notes_i18n;
   const locales = map === undefined ? [] : Object.keys(map ?? {});
   if (map !== undefined && (!map || typeof map !== 'object' || Array.isArray(map) || !locales.length || locales.some(code =>

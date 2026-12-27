@@ -22,12 +22,12 @@ for (let i = 0; i < args.length; i += 1) {
     outputName = args[i + 1];
     outputExplicit = true;
     i += 1;
-  } else if (args[i] === '--channel' && args[i + 1]) {
-    channelOverride = args[i + 1];
-    i += 1;
-  } else if (args[i] === '--commit' && args[i + 1]) {
-    commitOverride = args[i + 1];
-    i += 1;
+  } else if (args[i] === '--channel') {
+    channelOverride = args[++i];
+    if (!channelOverride || channelOverride.startsWith('--')) throw new Error('--channel requires a value');
+  } else if (args[i] === '--commit') {
+    commitOverride = args[++i];
+    if (!commitOverride || commitOverride.startsWith('--')) throw new Error('--commit requires a value');
   } else if (args[i] === '--prepared') {
     preparedPath = args[++i];
     if (!preparedPath || preparedPath.startsWith('--')) throw new Error('--prepared requires a prepared notes file');
@@ -122,14 +122,31 @@ const version = releaseVersion(tag === 'nightly'
   ? JSON.parse(await readFile('package.json', 'utf8')).version
   : tag);
 if (preparedPath && changelogPath) throw new Error('Cannot override prepared release notes with --changelog');
+const preparedRaw = preparedPath ? JSON.parse(await readFile(preparedPath, 'utf8')) : undefined;
 const fields = preparedPath
   ? await readPreparedNotes(preparedPath, channel, tag)
   : await resolveReleaseNotes(version, { changelog: changelogPath }); // Legacy/offline callers.
-const betaCommit = channel === 'beta'
-  ? commitOverride ?? (preparedPath ? JSON.parse(await readFile(preparedPath, 'utf8')).source?.commit : undefined)
-  : undefined;
+const hexCommit = /^[0-9a-f]{40}$/;
+const canonicalStableTag = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+let betaCommit;
+if (channel === 'beta') {
+  if (!canonicalStableTag.test(tag)) {
+    throw new Error(`Beta updater manifest tag must be a canonical SemVer tag (vX.Y.Z), got ${tag}`);
+  }
+  const preparedCommit = preparedRaw?.source?.commit;
+  if (commitOverride !== undefined && !hexCommit.test(commitOverride)) {
+    throw new Error('--commit must be a 40-character lowercase hex SHA');
+  }
+  if (preparedCommit !== undefined && commitOverride !== undefined && commitOverride !== preparedCommit) {
+    throw new Error('--commit does not match prepared release notes source.commit');
+  }
+  betaCommit = commitOverride ?? preparedCommit;
+  if (!betaCommit || !hexCommit.test(betaCommit)) {
+    throw new Error('Beta updater manifest requires a 40-character lowercase hex commit via --commit or --prepared');
+  }
+}
 const manifest = {
-  ...(channel === 'beta' ? { channel: 'beta', tag, ...(betaCommit ? { commit: betaCommit } : {}) } : {}),
+  ...(channel === 'beta' ? { channel: 'beta', tag, commit: betaCommit } : {}),
   version,
   ...fields,
   pub_date: new Date().toISOString(),

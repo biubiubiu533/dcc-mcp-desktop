@@ -15,9 +15,11 @@ const locales = { 'en-US': 'Release highlights.', 'zh-CN': '更新亮点。', 'j
 const windows = 'windows-x86_64';
 const linux = 'linux-x86_64';
 
+const betaCommit = 'a'.repeat(40);
 function manifest(channel = 'stable') {
   const base = `${releases}/download/${channel === 'nightly' ? 'nightly' : `v${version}`}`;
   return {
+    ...(channel === 'beta' ? { channel: 'beta', tag: `v${version}`, commit: betaCommit } : {}),
     version, notes: locales['en-US'], notes_i18n: { ...locales }, pub_date: '2026-01-01T00:00:00Z',
     platforms: {
       [windows]: { url: `${base}/DCC.Buddy_${version}_x64-setup.exe`, signature: 'test-signature-windows' },
@@ -142,6 +144,21 @@ test('beta public feed URL requires exact version and preview is always rejected
   const receipt = verifyPublicFeed(bytes, trusted);
   assert.equal(receipt.channel, 'beta');
   assert.equal(receipt.endpoint, betaUrl);
+
+  // Reject cross-channel confusion between stable and beta.
+  const stableBytes = encode(manifest('stable'));
+  assert.throws(() => verifyPublicFeed(stableBytes, expectation(stableBytes, 'beta')), /channel "beta"/);
+  assert.throws(() => verifyPublicFeed(bytes, expectation(bytes, 'stable')), /must not declare channel/);
+
+  // Reject missing or malformed beta tag/commit.
+  for (const bad of [
+    { ...manifest('beta'), tag: 'nightly' },
+    { ...manifest('beta'), commit: 'not-a-sha' },
+  ]) {
+    const badBytes = encode(bad);
+    assert.throws(() => verifyPublicFeed(badBytes, expectation(badBytes, 'beta')));
+  }
+
   assert.throws(() => publicFeedUrl('preview'), /team-private/);
   assert.throws(() => publicFeedUrl('preview', version), /team-private/);
 });

@@ -657,7 +657,12 @@ export function validateE2EReceipts(candidate, receipts) {
  */
 export function validatePreviewAccessPolicy(candidate, options = {}) {
   const errors = [];
-  const { simulatedStatus, now } = options;
+  const {
+    simulatedStatus,
+    now,
+    requireReview = true,
+    requireAuthPolicy = true,
+  } = options;
 
   if (!isRecord(candidate)) {
     return { valid: false, errors: ['Preview candidate must be an object'] };
@@ -676,8 +681,10 @@ export function validatePreviewAccessPolicy(candidate, options = {}) {
   }
   if (candidate.expires_at !== undefined) {
     const expiresMs = Date.parse(candidate.expires_at);
-    const nowMs = now ? Date.parse(now) : Date.now();
-    if (Number.isNaN(expiresMs)) {
+    const nowMs = now !== undefined ? Date.parse(now) : Date.now();
+    if (Number.isNaN(nowMs)) {
+      errors.push('preview validation now timestamp must be a valid ISO timestamp');
+    } else if (Number.isNaN(expiresMs)) {
       errors.push('preview candidate expires_at must be a valid ISO timestamp');
     } else if (expiresMs <= nowMs) {
       errors.push('preview candidate retention has expired');
@@ -705,7 +712,7 @@ export function validatePreviewAccessPolicy(candidate, options = {}) {
         errors.push('preview candidate review.approved_at must be a valid ISO timestamp');
       }
     }
-  } else if (options.requireReview === true) {
+  } else if (requireReview === true) {
     errors.push('preview candidate requires explicit review metadata binding source_commit');
   }
 
@@ -718,11 +725,12 @@ export function validatePreviewAccessPolicy(candidate, options = {}) {
       if (authPolicy.allow_anonymous !== false) {
         errors.push('preview candidate auth_policy.allow_anonymous must be false');
       }
-      if (typeof authPolicy.scheme !== 'string' || !authPolicy.scheme.trim() || authPolicy.scheme.toLowerCase() === 'none' || authPolicy.scheme.toLowerCase() === 'public') {
+      const scheme = typeof authPolicy.scheme === 'string' ? authPolicy.scheme.trim().toLowerCase() : '';
+      if (!scheme || ['none', 'public', 'anonymous'].includes(scheme)) {
         errors.push('preview candidate auth_policy.scheme must declare a non-public auth mechanism');
       }
     }
-  } else if (options.requireAuthPolicy === true) {
+  } else if (requireAuthPolicy === true) {
     errors.push('preview candidate requires an explicit non-public auth_policy descriptor');
   }
 
@@ -800,11 +808,56 @@ export function buildFrozenCandidate({
     throw new Error('buildFrozenCandidate requires non-empty sha256sums');
   }
 
+  if (preparedNotes === undefined || preparedNotes === null || (typeof preparedNotes === 'string' && !preparedNotes.trim())) {
+    throw new Error('buildFrozenCandidate requires preparedNotes');
+  }
   const preparedObj = typeof preparedNotes === 'string' ? JSON.parse(preparedNotes) : preparedNotes;
+  if (!isRecord(preparedObj)) {
+    throw new Error('buildFrozenCandidate requires preparedNotes to be an object or JSON object string');
+  }
   const preparedBytes = typeof preparedNotes === 'string'
     ? Buffer.from(preparedNotes, 'utf8')
     : Buffer.from(`${JSON.stringify(preparedObj, null, 2)}\n`, 'utf8');
   const prepared_notes_sha256 = createHash('sha256').update(preparedBytes).digest('hex');
+
+  const resolvedVersion = version ?? preparedObj?.source?.version ?? updaterManifest?.version;
+  const resolvedTag = tag ?? preparedObj?.source?.tag;
+  const resolvedCommit = source_commit ?? preparedObj?.source?.commit;
+
+  if (preparedObj?.source !== undefined) {
+    if (!isRecord(preparedObj.source)) {
+      throw new Error('buildFrozenCandidate preparedNotes.source must be an object');
+    }
+    if (preparedObj.source.channel !== undefined && preparedObj.source.channel !== channel) {
+      throw new Error(`preparedNotes.source.channel mismatch (expected ${channel}, got ${String(preparedObj.source.channel)})`);
+    }
+    if (preparedObj.source.tag !== undefined && preparedObj.source.tag !== resolvedTag) {
+      throw new Error(`preparedNotes.source.tag mismatch (expected ${String(resolvedTag)}, got ${String(preparedObj.source.tag)})`);
+    }
+    if (preparedObj.source.version !== undefined && preparedObj.source.version !== resolvedVersion) {
+      throw new Error(`preparedNotes.source.version mismatch (expected ${String(resolvedVersion)}, got ${String(preparedObj.source.version)})`);
+    }
+    if (preparedObj.source.commit !== undefined && preparedObj.source.commit !== resolvedCommit) {
+      throw new Error(`preparedNotes.source.commit mismatch (expected ${String(resolvedCommit)}, got ${String(preparedObj.source.commit)})`);
+    }
+  }
+  if (updaterManifest !== undefined) {
+    if (!isRecord(updaterManifest)) {
+      throw new Error('buildFrozenCandidate updaterManifest must be an object');
+    }
+    if (updaterManifest.channel !== undefined && updaterManifest.channel !== channel) {
+      throw new Error(`updaterManifest.channel mismatch (expected ${channel}, got ${String(updaterManifest.channel)})`);
+    }
+    if (updaterManifest.tag !== undefined && updaterManifest.tag !== resolvedTag) {
+      throw new Error(`updaterManifest.tag mismatch (expected ${String(resolvedTag)}, got ${String(updaterManifest.tag)})`);
+    }
+    if (updaterManifest.version !== undefined && updaterManifest.version !== resolvedVersion) {
+      throw new Error(`updaterManifest.version mismatch (expected ${String(resolvedVersion)}, got ${String(updaterManifest.version)})`);
+    }
+    if (updaterManifest.commit !== undefined && updaterManifest.commit !== resolvedCommit) {
+      throw new Error(`updaterManifest.commit mismatch (expected ${String(resolvedCommit)}, got ${String(updaterManifest.commit)})`);
+    }
+  }
 
   const sidecarVersions = (() => {
     if (!sidecars) return loadExpectedSidecarVersions();
@@ -840,6 +893,9 @@ export function buildFrozenCandidate({
     }
     const manifestEntry = urlToTarget.get(artifact.url);
     const target = artifact.target ?? manifestEntry?.target;
+    if (artifact.signature !== undefined && manifestEntry?.signature !== undefined && artifact.signature !== manifestEntry.signature) {
+      throw new Error(`Signature mismatch for ${artifact.name} between artifact and updater manifest`);
+    }
     const signature = artifact.signature ?? manifestEntry?.signature;
     const native_target = artifact.native_target ?? (target ? UPDATER_NATIVE_TARGET[target] : undefined);
     return {
@@ -859,9 +915,9 @@ export function buildFrozenCandidate({
   return {
     schemaVersion: FROZEN_MANIFEST_SCHEMA_VERSION,
     channel,
-    version: version ?? preparedObj?.source?.version ?? updaterManifest?.version,
-    tag: tag ?? preparedObj?.source?.tag,
-    source_commit: source_commit ?? preparedObj?.source?.commit,
+    version: resolvedVersion,
+    tag: resolvedTag,
+    source_commit: resolvedCommit,
     access_scope: resolvedScope,
     ...(retention_days !== undefined ? { retention_days } : {}),
     ...(expires_at !== undefined ? { expires_at } : {}),

@@ -73,10 +73,16 @@ async function prepare(channel, tag, output) {
 
 async function verify(channel, tag, input, manifestPath, repo) {
   const expected = await readPreparedNotes(input, channel, tag);
+  const prepared = await readJson(input);
   const manifest = await readJson(manifestPath);
   const { version } = await readJson('package.json');
   if (manifest?.version !== version || !isDeepStrictEqual(notesFields(manifest), expected)) {
     throw new Error('Updater manifest version, default notes, or exact localized notes differ from the prepared release');
+  }
+  if (channel === 'beta') {
+    if (manifest.channel !== 'beta' || manifest.tag !== tag || manifest.commit !== prepared.source?.commit) {
+      throw new Error('Beta updater manifest channel, tag, or commit differs from the prepared release');
+    }
   }
   // The same SemVer and text can legitimately appear on both channels. Asset URLs
   // must still target this release, not signed assets from another tag/channel.

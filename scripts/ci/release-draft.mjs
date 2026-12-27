@@ -183,6 +183,14 @@ export function verifyBetaPromotionPreconditions({
       resign_required: false,
     };
   }
+  const canonicalStableTag = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+  const hexSha256 = /^[0-9a-f]{64}$/;
+  if (!canonicalStableTag.test(String(tag ?? ''))) {
+    reasons.push(`Promotion tag must be a canonical stable SemVer tag (vX.Y.Z), got ${String(tag)}`);
+  }
+  if (!positiveId.test(String(betaRelease.id ?? ''))) {
+    reasons.push(`Beta release ID must be a positive integer, got ${String(betaRelease.id)}`);
+  }
   if (!betaRelease.prerelease && !betaRelease.draft) {
     reasons.push('Source Beta release must be a prerelease or draft before promoting to Stable');
   }
@@ -199,9 +207,15 @@ export function verifyBetaPromotionPreconditions({
   if (!verified.size) {
     reasons.push('Verified SHA-256 hashes map must be non-empty');
   }
+  for (const [name, digest] of verified) {
+    if (!hexSha256.test(digest)) {
+      reasons.push(`Verified hash for ${name} must be a 64-character lowercase hex SHA-256 digest`);
+    }
+  }
   if (assets.length !== verified.size || new Set(assets.map(a => a.name)).size !== verified.size) {
     reasons.push('Beta release asset set does not match the verified manifest set');
   }
+  const seenAssetIds = new Set();
   const reusedAssetIds = [];
   for (const asset of assets) {
     const id = String(asset?.id ?? '');
@@ -209,6 +223,11 @@ export function verifyBetaPromotionPreconditions({
       reasons.push(`Beta asset ${String(asset?.name)} has invalid asset ID`);
       continue;
     }
+    if (seenAssetIds.has(id)) {
+      reasons.push(`Duplicate Beta asset ID detected: ${id}`);
+      continue;
+    }
+    seenAssetIds.add(id);
     if (!verified.has(asset.name)) {
       reasons.push(`Unexpected Beta asset not in verified hashes: ${asset.name}`);
       continue;
@@ -222,11 +241,22 @@ export function verifyBetaPromotionPreconditions({
       reasons.push(`Beta asset ${asset.name} digest mismatch (expected ${expectedDigest}, got ${String(asset.digest)})`);
       continue;
     }
-    if (Object.hasOwn(expectedAssetIds, asset.name) && String(expectedAssetIds[asset.name]) !== id) {
+    if (!expectedAssetIds || typeof expectedAssetIds !== 'object' || !Object.hasOwn(expectedAssetIds, asset.name) || !positiveId.test(String(expectedAssetIds[asset.name] ?? ''))) {
+      reasons.push(`Beta asset ${asset.name} is missing a valid expected asset ID`);
+      continue;
+    }
+    if (String(expectedAssetIds[asset.name]) !== id) {
       reasons.push(`Beta asset ${asset.name} ID mismatch (expected ${String(expectedAssetIds[asset.name])}, got ${id})`);
       continue;
     }
-    if (Object.hasOwn(expectedSignatures, asset.name) && asset.signature !== expectedSignatures[asset.name]) {
+    const expectedSig = expectedSignatures && typeof expectedSignatures === 'object' && Object.hasOwn(expectedSignatures, asset.name)
+      ? expectedSignatures[asset.name]
+      : undefined;
+    if (typeof expectedSig !== 'string' || !expectedSig.trim()) {
+      reasons.push(`Beta asset ${asset.name} is missing a non-empty expected signature`);
+      continue;
+    }
+    if (asset.signature !== expectedSig) {
       reasons.push(`Beta asset ${asset.name} signature mismatch`);
       continue;
     }
