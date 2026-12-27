@@ -20,7 +20,7 @@ import remarkGfm from 'remark-gfm';
 import { ImageDownload } from './chat/ChatAttachments';
 import remarkMath from 'remark-math';
 import { AgentActivityList, AgentAttachmentCard, AgentDiffPreview, parseAgentActivityFences } from '@auroraview/agent-ui';
-import { attachmentName, canOpenChatPathExternally, canPreviewChatPath } from '../lib/chatAttachments';
+import { attachmentName, canOpenChatPathExternally, canPreviewChatHref, canPreviewChatPath } from '../lib/chatAttachments';
 import { publicActivityText } from '../lib/chatActivity';
 import { MathExpression, markOpenBlocks, safeWidget } from './chat/TranscriptBlocks';
 import {
@@ -1257,7 +1257,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
 
         // Fallback relative links not matched by known extensions
         if (cleanHref && !/^(https?:|mailto:|dcc:|#|javascript:)/i.test(cleanHref)) {
-          if (!canPreviewChatPath(cleanHref)) return <span>{attachmentName(textLabel || cleanHref)}</span>;
+          if (!canPreviewChatHref(cleanHref)) return <span>{attachmentName(textLabel || cleanHref)}</span>;
           return (
             <button
               type="button"

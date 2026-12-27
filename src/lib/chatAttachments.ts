@@ -179,6 +179,21 @@ export function canPreviewChatPath(path: string) {
   return classifyFileExtension(local).isKnownFile || /\.(?:diff|patch)$/i.test(local);
 }
 
+/** Validate the local destination separately from a Markdown media time fragment. */
+export function canPreviewChatHref(href: string) {
+  if (canPreviewChatPath(href)) return true;
+  const marker = href.indexOf('#');
+  if (marker < 1 || !/^#t=\d+(?:\.\d+)?(?:,\d+(?:\.\d+)?)?$/.test(href.slice(marker))) return false;
+  const raw = href.slice(0, marker);
+  if (/^(?:[\\/]|[a-z]+:)|%(?:2f|5c)/i.test(raw)) return false;
+  try {
+    const path = decodeURIComponent(raw);
+    return /\.(?:mp4|webm|mov|m4v)$/i.test(path) && canPreviewChatPath(path);
+  } catch {
+    return false;
+  }
+}
+
 /** OS file associations can execute scripts. Keep code and project files in the host preview. */
 export function canOpenChatPathExternally(path: string) {
   return canPreviewChatPath(path) && /\.(?:png|jpe?g|webp|gif|bmp|txt|log|pdf|mp3|wav|flac|ogg|m4a|aac|mp4|webm|mov|m4v)$/i.test(path);

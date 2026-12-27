@@ -236,6 +236,19 @@ describe('RichMarkdown stream', () => {
     expect(tree.root.findAllByType('img')).toHaveLength(0);
   });
 
+  it('keeps a relative video time fragment without making other destinations actionable', () => {
+    const onOpenFile = vi.fn();
+    const href = 'renders/review%20clip.mp4#t=5.25,9';
+    render('[Review](' + href + ')', { onOpenFile });
+    act(() => { tree.root.findByProps({ title: '点击在右侧内置容器中打开文件' }).props.onClick(); });
+    expect(onOpenFile.mock.calls[0][0]).toBe(href);
+    for (const denied of ['../clip.mp4#t=5', 'bad.exe#t=5', 'clip.mp4#t=5.exe', 'other%2fclip.mp4#t=3']) {
+      render('[Invalid](' + denied + ')', { onOpenFile });
+      expect(tree.root.findAllByProps({ title: '点击在右侧内置容器中打开文件' })).toHaveLength(0);
+    }
+    expect(onOpenFile).toHaveBeenCalledOnce();
+  });
+
   it('does not create media fetches or active links from rejected paths', () => {
     const text = prefix + '![pic](file:///folder/p.png) ![remote](https://example.org/p.png)\n\n' +
       '[bad](javascript:alert) [no](data:text/html,foo) ![vector](https://example.org/x.svg)';
