@@ -445,14 +445,6 @@ impl Grants {
         }
         sender.scope.authorize()?;
         recipient.scope.authorize()?;
-        // Transition the durable ledger from `delivered_to_inbox` to `running` once
-        // the recipient explicitly reads the snapshot; never mark it completed here.
-        let _ = self.ledger.transition(
-            &id.to_string(),
-            HandoffStatus::Running,
-            "recipient_referenced_snapshot",
-            None,
-        );
         Ok(json!({"snapshot":data,"sha256":reference.digest}))
     }
 
@@ -489,12 +481,14 @@ impl Grants {
                 .deliver(current, runtime, &message, target, request)
                 .await;
         }
+        let mut referenced_handoff = None;
         if let Some(turn) = &mut message.context {
             if let Some(id) = turn.handoff_id {
                 turn.reference = Some(self.resolve_reference(current, id).await?);
+                referenced_handoff = Some(id);
             }
         }
-        runtime
+        let outcome = runtime
             .send_with_context(
                 &current.scope,
                 &message.session_id,
@@ -502,6 +496,30 @@ impl Grants {
                 &message.request_id,
                 message.context.as_ref(),
             )
-            .await
+            .await;
+        if let Some(id) = referenced_handoff {
+            let should_mark_running = match &outcome {
+                Ok(_) => true,
+                Err(failure) => {
+                    Runtime::ambiguous_post_failure(*failure)
+                        && runtime.has_pending_request(&message.session_id, &message.request_id)
+                }
+            };
+            if should_mark_running {
+                // Transition the durable ledger from `delivered_to_inbox` to `running`
+                // after the turn is accepted, or when admission is ambiguous
+                // (`Unavailable` / `RuntimeIncompatible`). Deterministic rejections
+                // stay in `delivered_to_inbox`. Never mark it completed here.
+                let reason = if outcome.is_ok() {
+                    "recipient_referenced_snapshot"
+                } else {
+                    "recipient_referenced_snapshot_ambiguous"
+                };
+                let _ =
+                    self.ledger
+                        .transition(&id.to_string(), HandoffStatus::Running, reason, None);
+            }
+        }
+        outcome
     }
 }
