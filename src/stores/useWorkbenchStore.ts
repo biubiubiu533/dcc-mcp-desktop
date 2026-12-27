@@ -2924,8 +2924,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
 
     // 1. Connect to REAL CueMesh server (http://127.0.0.1:7474)
+    let rosterRevision: number | null = null;
     try {
-      const rosterRevision = cuemeshClient.getConnectionRevision();
+      rosterRevision = cuemeshClient.getConnectionRevision();
       const runtime = await cuemeshClient.getRuntime();
       if (cuemeshClient.getConnectionRevision() !== rosterRevision) return;
       set({ runCapabilities: resolveRunCapabilities(runtime) });
@@ -3055,10 +3056,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       set({ bootstrapPhase: 'ready' });
       if (selectedSession) void get().refreshSessionApprovals(selectedSession.cuemeshSessionId);
     } catch (err) {
+      const isCurrentConnection =
+        rosterRevision === null || cuemeshClient.getConnectionRevision() === rosterRevision;
       set({
         cuemeshOnline: false,
         cuemeshError: err instanceof Error ? err.message : String(err),
-        runCapabilities: { persistent: false },
+        ...(isCurrentConnection ? { runCapabilities: { persistent: false } } : {}),
         bootstrapPhase: 'ready',
       });
     }

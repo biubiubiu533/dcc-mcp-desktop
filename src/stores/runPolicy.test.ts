@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../api/cuemeshClient';
-import { i18n } from '../i18n';
+import i18n from '../i18n';
 import { useWorkbenchStore as store } from './useWorkbenchStore';
 import type { WorkbenchThread } from '../types/workbench';
 
