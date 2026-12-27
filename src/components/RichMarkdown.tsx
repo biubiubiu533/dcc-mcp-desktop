@@ -66,6 +66,12 @@ import {
   type ParsedAgentActionLink,
 } from '@auroraview/agent-ui/link-protocol';
 import { AgentDiagramBlock } from '@auroraview/agent-ui/diagrams';
+import {
+  classifyMermaidSource,
+  verifyRenderedMermaidBlock,
+  type MermaidRenderStatus,
+  type MermaidSurface,
+} from '../lib/mermaidVerification';
 import { AgentFileArtifactCard } from '@auroraview/agent-ui/message-rich';
 import { parseRichRefUri } from '../lib/richRefs';
 import { parseFileReference, safeMarkdownUrlTransform } from '../lib/fileUri';
@@ -96,6 +102,7 @@ export interface RichMarkdownProps {
   /** Only host-projected raster previews belong here. */
   pictures?: readonly Picture[];
   variant?: 'assistant' | 'user';
+  surface?: MermaidSurface;
   streaming?: boolean;
   onOpenFile?: (filePath: string, options?: { isDecodedPath?: boolean }) => void;
   onOpenWebLink?: (url: string, label?: string) => void;
@@ -499,6 +506,7 @@ function CodeBlockCard({
   lang,
   code,
   incomplete,
+  surface = 'chat',
   onSelectAgUiChoice,
   onOpenFile,
   onOpenWebLink,
@@ -506,6 +514,7 @@ function CodeBlockCard({
   lang: string;
   code: string;
   incomplete: boolean;
+  surface?: MermaidSurface;
   onSelectAgUiChoice?: (value: string, mode?: 'send' | 'draft') => void;
   onOpenFile?: (filePath: string, options?: { isDecodedPath?: boolean }) => void;
   onOpenWebLink?: (url: string, label?: string) => void;
@@ -513,9 +522,34 @@ function CodeBlockCard({
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const [wrapLines, setWrapLines] = useState(true);
+  const mermaidRef = useRef<HTMLDivElement | null>(null);
+  const theme = useWorkbenchStore((s) => s.theme);
   const lowLang = lang.toLowerCase();
   const lines = useMemo(() => code.split('\n'), [code]);
   const showLineNumbers = lines.length >= 4;
+  const mermaidClassification = useMemo(
+    () => (lowLang === 'mermaid' ? classifyMermaidSource(code) : null),
+    [lowLang, code],
+  );
+  const [mermaidStatus, setMermaidStatus] = useState<MermaidRenderStatus>(() => {
+    if (!mermaidClassification) return 'pending';
+    return mermaidClassification.status === 'ok' ? 'pending' : mermaidClassification.status;
+  });
+
+  useEffect(() => {
+    if (lowLang !== 'mermaid' || !mermaidClassification) return undefined;
+    if (mermaidClassification.status !== 'ok') {
+      setMermaidStatus(mermaidClassification.status);
+      return undefined;
+    }
+    const check = () => {
+      const result = verifyRenderedMermaidBlock(mermaidRef.current, code, theme, surface);
+      setMermaidStatus(result.status);
+    };
+    check();
+    const timer = window.setTimeout(check, 250);
+    return () => window.clearTimeout(timer);
+  }, [lowLang, code, theme, surface, mermaidClassification]);
 
   if (lowLang === 'mcp-app' || lowLang === 'mcp_app') {
     // A Markdown fence is not a trusted resource or an authorized sandbox.
@@ -545,14 +579,23 @@ function CodeBlockCard({
 
   if (!incomplete && lowLang === 'mermaid' && code.trim().length > 0) {
     return (
-      <AgentDiagramBlock
-        code={code}
-        language="mermaid"
-        onCopySource={(src) => {
-          void navigator.clipboard.writeText(src).catch(() => undefined);
-          useWorkbenchStore.getState().showToast('已复制流程图代码');
-        }}
-      />
+      <div
+        ref={mermaidRef}
+        data-mermaid-block=""
+        data-mermaid-status={mermaidStatus}
+        data-mermaid-theme={theme}
+        data-mermaid-surface={surface}
+        data-mermaid-type={mermaidClassification?.diagramType ?? 'unknown'}
+      >
+        <AgentDiagramBlock
+          code={code}
+          language="mermaid"
+          onCopySource={(src) => {
+            void navigator.clipboard.writeText(src).catch(() => undefined);
+            useWorkbenchStore.getState().showToast('已复制流程图代码');
+          }}
+        />
+      </div>
     );
   }
 
@@ -998,6 +1041,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
               lang={lang}
               code={rawCode}
               incomplete={incomplete}
+              surface={cbRef.current.surface ?? 'chat'}
               onSelectAgUiChoice={(v, m) => cbRef.current.onSelectAgUiChoice?.(v, m)}
               onOpenFile={(fp) => cbRef.current.onOpenFile?.(fp)}
               onOpenWebLink={(u, l) => cbRef.current.onOpenWebLink?.(u, l)}

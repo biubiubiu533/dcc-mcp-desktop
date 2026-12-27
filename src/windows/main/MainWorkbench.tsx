@@ -5,6 +5,7 @@ import { installEmbeddedBrowserAgentGlobal } from '../../lib/embeddedBrowserAgen
 
 installEmbeddedBrowserAgentGlobal();
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
+import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { useBuddyStore } from '../../stores/useBuddyStore';
 import { configureBuddyBridgeEndpoint } from '../../lib/buddyDispatchBridge';
 import { cuemeshClient } from '../../api/cuemeshClient';
@@ -27,10 +28,17 @@ import {
 } from 'lucide-react';
 import { subscribeArtifactWorkspaceEvents } from '../../api/artifactsClient';
 import {
+  pushClientSurfaceActionResult,
   pushClientSurfaceState,
   subscribeClientSurfaceActions,
   type ClientSurfaceSnapshotPayload,
 } from '../../api/surfaceBridgeClient';
+import {
+  getCallableInterfaceActionIds,
+  INTERFACE_ACTION_CATALOG_VERSION,
+  resolveInterfaceActionCatalog,
+} from '../../lib/interfaceActionCatalog';
+import { isThemePreference } from '../../stores/useWorkbenchStore';
 import {
   emitBuddyEvent,
   isTauriRuntime,
@@ -137,6 +145,7 @@ export default function MainWorkbench() {
   const {
     chatFont,
     theme,
+    themePreference,
     reasoningDisplayMode,
     locale,
     railView,
@@ -294,6 +303,25 @@ export default function MainWorkbench() {
   const surfaceSidebarCollapsed = isMobileHttpLayout ? !(mobileConversation && mobileThreads) : sidebarCollapsed;
   const surfaceRightCollapsed = isMobileHttpLayout ? mobileTab !== 'artifacts' || !rightTabs.length : rightPaneCollapsed;
 
+  const supportsRightPaneInView =
+    railView === 'home' ||
+    railView === 'feed' ||
+    railView === 'memory' ||
+    railView === 'files';
+  const liveCallActive = useLiveCallStore((s) => isLiveCallActive(s.phase));
+
+  const resolvedActionCatalog = useMemo(
+    () =>
+      resolveInterfaceActionCatalog({
+        cuemeshOnline,
+        isMobile: isMobileHttpLayout,
+        supportsRightPane: supportsRightPaneInView,
+        activeCall: liveCallActive,
+      }),
+    [cuemeshOnline, isMobileHttpLayout, supportsRightPaneInView, liveCallActive],
+  );
+  const callableActionIds = useMemo(() => getCallableInterfaceActionIds(), []);
+
   const surfaceSnapshotPayload = useMemo<ClientSurfaceSnapshotPayload>(
     () => ({
       clientId: 'dcc-mcp-desktop',
@@ -305,6 +333,8 @@ export default function MainWorkbench() {
       activeAgentId: activeAgentId || leadAgentId || null,
       sidebarCollapsed: surfaceSidebarCollapsed,
       rightPaneCollapsed: surfaceRightCollapsed,
+      themePreference,
+      effectiveTheme: theme,
       openTabs: rightTabs.slice(0, 20).map((tab) => ({
         id: tab.id,
         kind: tab.kind,
@@ -335,18 +365,9 @@ export default function MainWorkbench() {
         publishedAt: item.publishedAt,
         liked: Boolean(item.liked),
       })),
-      supportedActions: [
-        'open_url',
-        'open_file',
-        'open_report',
-        'open_artifact',
-        'open_session_tab',
-        'navigate_view',
-        'toggle_right_pane',
-        'toggle_sidebar',
-        'switch_workspace_mode',
-        'refresh_feed',
-      ],
+      supportedActions: callableActionIds,
+      actionCatalogVersion: INTERFACE_ACTION_CATALOG_VERSION,
+      actionCatalog: resolvedActionCatalog,
     }),
     [
       workspaceMode,
@@ -356,9 +377,13 @@ export default function MainWorkbench() {
       leadAgentId,
       surfaceSidebarCollapsed,
       surfaceRightCollapsed,
+      themePreference,
+      theme,
       rightTabs,
       instances,
       feedItems,
+      callableActionIds,
+      resolvedActionCatalog,
     ],
   );
 
@@ -440,9 +465,26 @@ export default function MainWorkbench() {
     return () => window.clearTimeout(timer);
   }, [cuemeshOnline, surfaceSnapshotPayload, flushSurfaceSnapshot]);
 
+  // Keep effective theme synchronized with OS color scheme changes when preference is `system`.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const media = window.matchMedia('(prefers-color-scheme: light)');
+    if (!media) return undefined;
+    const onChange = (event: MediaQueryListEvent) => {
+      useWorkbenchStore.getState().syncSystemTheme(event.matches);
+    };
+    media.addEventListener?.('change', onChange);
+    return () => {
+      media.removeEventListener?.('change', onChange);
+    };
+  }, []);
+
   // Execute agent-dispatched UI actions & schedule refresh notifications from CueMesh in real time.
+  const actionEpochRef = useRef(0);
   useEffect(() => {
     if (!cuemeshOnline) return undefined;
+    const epoch = ++actionEpochRef.current;
+    let lastHandledSeq = 0;
     const ensureRightPaneVisible = (st: ReturnType<typeof useWorkbenchStore.getState>) => {
       const supportsRightPane =
         st.railView === 'home' ||
@@ -457,8 +499,37 @@ export default function MainWorkbench() {
       }
       setMobileTab('artifacts');
     };
+    const reportResult = (
+      ev: { id: string; seq: number; action: string },
+      ok: boolean,
+      result?: Record<string, unknown>,
+      error?: string,
+    ) => {
+      if (epoch !== actionEpochRef.current || !useWorkbenchStore.getState().cuemeshOnline) {
+        return;
+      }
+      if (typeof pushClientSurfaceActionResult === 'function') {
+        void pushClientSurfaceActionResult({
+          actionId: ev.id,
+          seq: ev.seq,
+          action: ev.action,
+          ok,
+          result,
+          error,
+        });
+      }
+    };
     const stop = subscribeClientSurfaceActions(
       (ev) => {
+        if (epoch !== actionEpochRef.current || !useWorkbenchStore.getState().cuemeshOnline) {
+          return;
+        }
+        if (typeof ev.seq === 'number') {
+          if (ev.seq <= lastHandledSeq) {
+            return;
+          }
+          lastHandledSeq = ev.seq;
+        }
         const st = useWorkbenchStore.getState();
         const params = ev.params || {};
         switch (ev.action) {
@@ -578,6 +649,90 @@ export default function MainWorkbench() {
             }
             break;
           }
+          case 'collapse_side_panels': {
+            const wantLeftCollapsed = typeof params.left === 'boolean' ? params.left : true;
+            const wantRightCollapsed = typeof params.right === 'boolean' ? params.right : true;
+            const tabsBefore = st.rightTabs.map((tab) => tab.id);
+            const callPhaseBefore = useLiveCallStore.getState().phase;
+            const errors: string[] = [];
+
+            if (detectPlatformCapabilities(window.innerWidth).isMobileWeb) {
+              if (wantLeftCollapsed) {
+                setMobileThreads(false);
+              }
+              if (wantRightCollapsed) {
+                setMobileTab('chat');
+              }
+              reportResult(ev, true, {
+                leftCollapsed: wantLeftCollapsed,
+                rightCollapsed: wantRightCollapsed,
+                partialFailure: false,
+                tabsPreserved: true,
+                liveCallPreserved: true,
+                mobile: true,
+              });
+              break;
+            }
+
+            try {
+              if (wantLeftCollapsed) {
+                st.setSidebarCollapsed(true);
+              }
+            } catch (err) {
+              errors.push(`left:${err instanceof Error ? err.message : String(err)}`);
+            }
+            try {
+              if (wantRightCollapsed) {
+                st.setRightPaneCollapsed(true);
+              }
+            } catch (err) {
+              errors.push(`right:${err instanceof Error ? err.message : String(err)}`);
+            }
+
+            const after = useWorkbenchStore.getState();
+            const leftOk = !wantLeftCollapsed || after.sidebarCollapsed;
+            const rightOk = !wantRightCollapsed || after.rightPaneCollapsed;
+            if (!leftOk) errors.push('left:verification_failed');
+            if (!rightOk) errors.push('right:verification_failed');
+            const tabsAfter = after.rightTabs.map((tab) => tab.id);
+            const tabsPreserved =
+              tabsBefore.length === tabsAfter.length &&
+              tabsBefore.every((id, idx) => tabsAfter[idx] === id);
+            const liveCallPreserved = useLiveCallStore.getState().phase === callPhaseBefore;
+            const partialFailure = (leftOk !== rightOk) || (!leftOk || !rightOk) && (leftOk || rightOk);
+            reportResult(
+              ev,
+              leftOk && rightOk && tabsPreserved && liveCallPreserved,
+              {
+                leftCollapsed: after.sidebarCollapsed,
+                rightCollapsed: after.rightPaneCollapsed,
+                leftOk,
+                rightOk,
+                partialFailure,
+                tabsCount: after.rightTabs.length,
+                tabsPreserved,
+                liveCallPreserved,
+                errors,
+              },
+              errors.length > 0 ? errors.join('; ') : undefined,
+            );
+            break;
+          }
+          case 'get_appearance': {
+            const appearance = st.getAppearanceState();
+            reportResult(ev, true, { ...appearance });
+            break;
+          }
+          case 'set_appearance': {
+            const desired = params.theme;
+            if (!isThemePreference(desired)) {
+              reportResult(ev, false, undefined, 'invalid_theme_preference');
+              break;
+            }
+            const applied = st.setThemePreference(desired);
+            reportResult(ev, true, { ...applied });
+            break;
+          }
           case 'switch_workspace_mode': {
             const normalized = normalizeWorkspaceModeId(params.mode);
             if (normalized) {
@@ -691,7 +846,10 @@ export default function MainWorkbench() {
         },
       },
     );
-    return () => stop();
+    return () => {
+      actionEpochRef.current += 1;
+      stop();
+    };
   }, [cuemeshOnline, flushSurfaceSnapshot, returnToChat]);
 
   const effectiveLayout = useMemo(

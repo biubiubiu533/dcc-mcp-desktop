@@ -1,0 +1,332 @@
+import { act, createElement } from 'react';
+import { create } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { useLiveCallStore } from '../../stores/useLiveCallStore';
+import {
+  pushClientSurfaceActionResult,
+  pushClientSurfaceState,
+  subscribeClientSurfaceActions,
+} from '../../api/surfaceBridgeClient';
+import {
+  getCallableInterfaceActionIds,
+  INTERFACE_ACTION_CATALOG_VERSION,
+} from '../../lib/interfaceActionCatalog';
+import MainWorkbench from './MainWorkbench';
+
+vi.mock('../../api/surfaceBridgeClient', () => ({
+  pushClientSurfaceState: vi.fn(async () => true),
+  pushClientSurfaceActionResult: vi.fn(async () => true),
+  subscribeClientSurfaceActions: vi.fn(() => () => {}),
+}));
+vi.mock('../../api/cuemeshNextClient', () => ({
+  getNeedsYouInbox: vi.fn(async () => ({
+    total: 0,
+    counts: { approvals: 0, tracker_attention: 0, failed_runs: 0 },
+    items: [],
+  })),
+}));
+vi.mock('../../api/workbenchCommands', () => ({
+  emitBuddyEvent: async () => {},
+  isTauriRuntime: () => false,
+  subscribeBuddyEvents: async () => () => {},
+  subscribeCloseRequestedEvents: async () => () => {},
+  subscribeMainRouteEvents: async () => () => {},
+}));
+vi.mock('../../api/artifactsClient', () => ({ subscribeArtifactWorkspaceEvents: () => () => {} }));
+vi.mock('../../services/desktopUpdater', () => ({
+  startDesktopAutoUpdateDaemon: () => {},
+  consumePostUpdateHandoff: async () => null,
+  useDesktopUpdaterStore: {
+    getState: () => ({ updateModalOpen: false }),
+  },
+}));
+vi.mock('../../components/shell/DesktopExitPrompt', () => ({
+  useDesktopExitModalOpen: () => false,
+  DesktopExitPromptModal: () => null,
+}));
+vi.mock('../../components/shell/AppLifecycleOverlay', () => ({ AppLifecycleOverlay: () => null }));
+vi.mock('../../components/updater/UpdateReleaseModal', () => ({ UpdateReleaseModal: () => null }));
+vi.mock('./CenterChatPane', () => ({ CenterChatPane: () => null }));
+vi.mock('./RightMultiTabPane', () => ({ RightMultiTabPane: () => null }));
+vi.mock('./FeedView', () => ({ FeedView: () => null }));
+vi.mock('./WorkTrackersAndInboxView', () => ({ WorkTrackersAndInboxView: () => null }));
+vi.mock('./InstanceSidebar', () => ({ InstanceSidebar: () => null }));
+vi.mock('./MuseGoalsDrawer', () => ({ MuseGoalsDrawer: () => null }));
+vi.mock('./PersonalMemoryView', () => ({ PersonalMemoryView: () => null }));
+vi.mock('./RailSecondaryViews', () => ({ RailSecondaryView: () => null }));
+vi.mock('./SpecialistAgentModals', () => ({
+  AgentBotBindingDrawer: () => null,
+  CreateSpecialistAgentModal: () => null,
+}));
+vi.mock('./TitlebarAndRail', () => ({ ActivityRail: () => null, CustomTitlebar: () => null }));
+vi.mock('./WorkspaceFilePickerModal', () => ({ WorkspaceFilePickerModal: () => null }));
+vi.mock('./WorkspaceModeSidebar', () => ({ WorkspaceModeSidebar: () => null }));
+vi.mock('../pet/PetApp', () => ({ default: () => null }));
+
+const initial = useWorkbenchStore.getState();
+const initialCallState = useLiveCallStore.getState();
+let view: ReturnType<typeof create>;
+let storage: Map<string, string>;
+let mediaListeners: Set<(ev: MediaQueryListEvent) => void>;
+let prefersLight = false;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  storage = new Map();
+  mediaListeners = new Set();
+  prefersLight = false;
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => storage.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      storage.set(k, v);
+    },
+    removeItem: (k: string) => {
+      storage.delete(k);
+    },
+  });
+  vi.stubGlobal(
+    'window',
+    Object.assign(new EventTarget(), {
+      innerWidth: 1360,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      navigator: { userAgent: 'test' },
+      location: { search: '', hostname: 'localhost', pathname: '/' },
+      matchMedia: () => ({
+        get matches() {
+          return prefersLight;
+        },
+        addEventListener: (_type: string, cb: (ev: MediaQueryListEvent) => void) => {
+          mediaListeners.add(cb);
+        },
+        removeEventListener: (_type: string, cb: (ev: MediaQueryListEvent) => void) => {
+          mediaListeners.delete(cb);
+        },
+      }),
+    }),
+  );
+});
+
+afterEach(() => {
+  act(() => {
+    view?.unmount();
+  });
+  useWorkbenchStore.setState(initial, true);
+  useLiveCallStore.setState(initialCallState, true);
+  vi.clearAllMocks();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe('MainWorkbench interface actions', () => {
+  it('publishes versioned action catalog and handles appearance read/set/system changes', async () => {
+    useWorkbenchStore.setState({
+      cuemeshOnline: true,
+      railView: 'home',
+      bootstrapEcosystem: vi.fn(),
+      refreshNeedsYouCount: vi.fn(async () => {}),
+    });
+
+    act(() => {
+      view = create(createElement(MainWorkbench));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(360);
+    });
+
+    const snapshot = vi.mocked(pushClientSurfaceState).mock.calls.at(-1)?.[0];
+    expect(snapshot?.actionCatalogVersion).toBe(INTERFACE_ACTION_CATALOG_VERSION);
+    expect(snapshot?.supportedActions).toEqual(getCallableInterfaceActionIds());
+    expect(snapshot?.actionCatalog?.length).toBeGreaterThan(0);
+
+    const onAction = vi.mocked(subscribeClientSurfaceActions).mock.calls[0]?.[0];
+    expect(onAction).toBeTypeOf('function');
+
+    // Invalid theme rejected cleanly without mutating state.
+    act(() => {
+      onAction!({
+        seq: 1,
+        id: 'act_bad_theme',
+        action: 'set_appearance',
+        createdAt: new Date().toISOString(),
+        params: { theme: 'neon' },
+      });
+    });
+    expect(vi.mocked(pushClientSurfaceActionResult).mock.calls.at(-1)?.[0]).toMatchObject({
+      actionId: 'act_bad_theme',
+      ok: false,
+      error: 'invalid_theme_preference',
+    });
+
+    // Switch to system while OS prefers light.
+    prefersLight = true;
+    act(() => {
+      onAction!({
+        seq: 2,
+        id: 'act_sys_theme',
+        action: 'set_appearance',
+        createdAt: new Date().toISOString(),
+        params: { theme: 'system' },
+      });
+    });
+    expect(vi.mocked(pushClientSurfaceActionResult).mock.calls.at(-1)?.[0]).toMatchObject({
+      actionId: 'act_sys_theme',
+      ok: true,
+      result: { preference: 'system', effectiveTheme: 'light', source: 'system' },
+    });
+
+    // OS changes to dark while preference remains system.
+    act(() => {
+      for (const listener of mediaListeners) {
+        listener({ matches: false } as MediaQueryListEvent);
+      }
+    });
+    expect(useWorkbenchStore.getState().themePreference).toBe('system');
+    expect(useWorkbenchStore.getState().theme).toBe('dark');
+
+    // Readback reports persisted preference and updated effective theme.
+    act(() => {
+      onAction!({
+        seq: 3,
+        id: 'act_get_theme',
+        action: 'get_appearance',
+        createdAt: new Date().toISOString(),
+        params: {},
+      });
+    });
+    expect(vi.mocked(pushClientSurfaceActionResult).mock.calls.at(-1)?.[0]).toMatchObject({
+      actionId: 'act_get_theme',
+      ok: true,
+      result: { preference: 'system', effectiveTheme: 'dark', source: 'system' },
+    });
+
+    // Stale seq must be ignored.
+    act(() => {
+      onAction!({
+        seq: 2,
+        id: 'act_stale',
+        action: 'set_appearance',
+        createdAt: new Date().toISOString(),
+        params: { theme: 'light' },
+      });
+    });
+    expect(useWorkbenchStore.getState().theme).toBe('dark');
+  });
+
+  it('collapses both side panels idempotently without closing tabs or interrupting a live call', async () => {
+    useLiveCallStore.setState({ phase: 'live' });
+    useWorkbenchStore.setState({
+      cuemeshOnline: true,
+      railView: 'home',
+      sidebarCollapsed: false,
+      rightPaneCollapsed: false,
+      rightTabs: [
+        { id: 'tab-report-1', fav: 'R', favBg: '#222', title: 'Report', kind: 'report', markdown: '# Hi' },
+      ],
+      activeRightTabId: 'tab-report-1',
+      bootstrapEcosystem: vi.fn(),
+      refreshNeedsYouCount: vi.fn(async () => {}),
+    });
+
+    act(() => {
+      view = create(createElement(MainWorkbench));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(360);
+    });
+
+    const onAction = vi.mocked(subscribeClientSurfaceActions).mock.calls[0]?.[0];
+
+    for (const seq of [1, 2]) {
+      act(() => {
+        onAction!({
+          seq,
+          id: `act_collapse_${seq}`,
+          action: 'collapse_side_panels',
+          createdAt: new Date().toISOString(),
+          params: {},
+        });
+      });
+      const st = useWorkbenchStore.getState();
+      expect(st.sidebarCollapsed).toBe(true);
+      expect(st.rightPaneCollapsed).toBe(true);
+      expect(st.rightTabs).toHaveLength(1);
+      expect(st.rightTabs[0]?.id).toBe('tab-report-1');
+      expect(useLiveCallStore.getState().phase).toBe('live');
+      expect(vi.mocked(pushClientSurfaceActionResult).mock.calls.at(-1)?.[0]).toMatchObject({
+        actionId: `act_collapse_${seq}`,
+        ok: true,
+        result: {
+          leftCollapsed: true,
+          rightCollapsed: true,
+          partialFailure: false,
+          tabsPreserved: true,
+          liveCallPreserved: true,
+        },
+      });
+    }
+
+    // Disconnected client ignores actions.
+    useWorkbenchStore.setState({ cuemeshOnline: false, sidebarCollapsed: false });
+    act(() => {
+      onAction!({
+        seq: 3,
+        id: 'act_offline',
+        action: 'collapse_side_panels',
+        createdAt: new Date().toISOString(),
+        params: {},
+      });
+    });
+    expect(useWorkbenchStore.getState().sidebarCollapsed).toBe(false);
+  });
+
+  it('reports partial failure when one side panel fails to collapse', async () => {
+    const origSetRight = useWorkbenchStore.getState().setRightPaneCollapsed;
+    useWorkbenchStore.setState({
+      cuemeshOnline: true,
+      railView: 'home',
+      sidebarCollapsed: false,
+      rightPaneCollapsed: false,
+      setRightPaneCollapsed: () => {
+        throw new Error('right_locked');
+      },
+      bootstrapEcosystem: vi.fn(),
+      refreshNeedsYouCount: vi.fn(async () => {}),
+    });
+
+    act(() => {
+      view = create(createElement(MainWorkbench));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(360);
+    });
+
+    const onAction = vi.mocked(subscribeClientSurfaceActions).mock.calls[0]?.[0];
+    act(() => {
+      onAction!({
+        seq: 1,
+        id: 'act_partial',
+        action: 'collapse_side_panels',
+        createdAt: new Date().toISOString(),
+        params: {},
+      });
+    });
+
+    expect(vi.mocked(pushClientSurfaceActionResult).mock.calls.at(-1)?.[0]).toMatchObject({
+      actionId: 'act_partial',
+      ok: false,
+      result: {
+        leftCollapsed: true,
+        rightCollapsed: false,
+        leftOk: true,
+        rightOk: false,
+        partialFailure: true,
+      },
+    });
+    useWorkbenchStore.setState({ setRightPaneCollapsed: origSetRight });
+  });
+});
