@@ -370,17 +370,14 @@ impl Scope {
 
     pub(super) async fn handoff_snapshot(&self) -> Result<Value, Failure> {
         // Only the sending scope chooses the read. call_scene_info resolves
-        // again after loading the skill, then call_exact checks the full UUID
-        // receipt and projects the Studio envelope before we see the reply.
+        // again after loading the skill, then call_with_id verifies the exact
+        // launch and full UUID receipt before returning the reply.
         self.resolve().await?;
         let (status, reply) = self.call_scene_info().await?;
         if !status.is_success() {
             return Err(Failure::InstanceUnavailable);
         }
-        let summary = handoff_projection::snapshot(&self.instance, &reply)?;
-        // Discard a late result if the process, launch or grant has changed.
-        self.resolve().await?;
-        Ok(summary)
+        handoff_projection::snapshot(&self.instance, &reply)
     }
 }
 
