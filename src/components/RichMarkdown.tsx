@@ -506,7 +506,16 @@ function CodeBlockCard({
     };
     check();
     const timer = window.setTimeout(check, 250);
-    return () => window.clearTimeout(timer);
+    const node = mermaidRef.current;
+    const observer =
+      node && typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => check())
+        : null;
+    observer?.observe(node, { childList: true, subtree: true, attributes: true });
+    return () => {
+      window.clearTimeout(timer);
+      observer?.disconnect();
+    };
   }, [lowLang, code, theme, surface, mermaidClassification]);
 
   if (lowLang === 'mermaid' && code.trim().length > 0) {

@@ -375,13 +375,31 @@ function loadPrefs(): PersistedPrefs {
   }
 }
 
-function savePrefs(prefs: PersistedPrefs): void {
+function savePrefs(prefs: PersistedPrefs): boolean {
   try {
     const current = loadPrefs();
     localStorage.setItem(WORKBENCH_PREFS, JSON.stringify({ ...current, ...prefs }));
+    return true;
   } catch {
-    // Ignore storage quota errors
+    // Report storage failure to callers that verify durable persistence.
+    return false;
   }
+}
+
+let pendingThemeRafId: number | null = null;
+let themeMutationSeq = 0;
+
+function cancelPendingThemeUpdate(): number {
+  themeMutationSeq += 1;
+  if (
+    pendingThemeRafId !== null &&
+    typeof window !== 'undefined' &&
+    typeof window.cancelAnimationFrame === 'function'
+  ) {
+    window.cancelAnimationFrame(pendingThemeRafId);
+  }
+  pendingThemeRafId = null;
+  return themeMutationSeq;
 }
 
 const rememberedBrowsedUrls = new Set<string>();
@@ -1326,6 +1344,7 @@ export interface WorkbenchState {
     preference: ThemePreference;
     effectiveTheme: EffectiveTheme;
     source: 'user' | 'system';
+    saved: boolean;
   };
   syncSystemTheme: (prefersLight: boolean) => EffectiveTheme;
   getAppearanceState: () => {
@@ -2834,6 +2853,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   setTheme: (theme) => {
+    const mutationSeq = cancelPendingThemeUpdate();
     savePrefs({ theme, themePreference: theme });
     applyDocumentAppearance(
       theme,
@@ -2843,15 +2863,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       get().workspaceMode,
     );
     if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-      window.requestAnimationFrame(() => set({ theme, themePreference: theme }));
+      pendingThemeRafId = window.requestAnimationFrame(() => {
+        pendingThemeRafId = null;
+        if (mutationSeq !== themeMutationSeq) return;
+        set({ theme, themePreference: theme });
+      });
     } else {
       set({ theme, themePreference: theme });
     }
   },
 
   setThemePreference: (preference) => {
+    cancelPendingThemeUpdate();
     const effectiveTheme = resolveEffectiveTheme(preference);
-    savePrefs({ themePreference: preference, theme: effectiveTheme });
+    const saved = savePrefs({ themePreference: preference, theme: effectiveTheme });
     applyDocumentAppearance(
       effectiveTheme,
       get().brightness,
@@ -2864,6 +2889,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       preference,
       effectiveTheme,
       source: preference === 'system' ? 'system' : 'user',
+      saved,
     };
   },
 
@@ -2872,6 +2898,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (current.themePreference !== 'system') {
       return current.theme;
     }
+    cancelPendingThemeUpdate();
     const effectiveTheme = resolveEffectiveTheme('system', prefersLight);
     savePrefs({ themePreference: 'system', theme: effectiveTheme });
     applyDocumentAppearance(

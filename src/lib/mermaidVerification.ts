@@ -24,12 +24,33 @@ export interface MermaidVerificationResult {
   message?: string;
 }
 
-const FLOWCHART_HEADER_RE = /^(?:flowchart|graph)(?:\s+(TD|TB|BT|RL|LR))?\s*$/i;
+const FLOWCHART_HEADER_RE = /^(?:flowchart|graph)(?:\s+(TD|TB|BT|RL|LR))?\s*;?\s*$/i;
 const KNOWN_NON_FLOWCHART_RE =
   /^(sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|journey|gantt|pie|quadrantChart|requirementDiagram|gitGraph|C4Context|C4Container|C4Component|C4Dynamic|C4Deployment|mindmap|timeline|zenuml|sankey-beta|xychart-beta|block-beta|packet-beta|kanban|architecture-beta)\b/i;
 
+function stripInitDirectives(source: string): string {
+  let result = '';
+  let cursor = 0;
+  while (cursor < source.length) {
+    const start = source.indexOf('%%{', cursor);
+    if (start === -1) {
+      result += source.slice(cursor);
+      break;
+    }
+    const end = source.indexOf('}%%', start + 3);
+    if (end === -1) {
+      // Unfinished directive opener: preserve remainder without rescanning suffixes.
+      result += source.slice(cursor);
+      break;
+    }
+    result += source.slice(cursor, start);
+    cursor = end + 3;
+  }
+  return result;
+}
+
 function stripDirectivesAndComments(source: string): string[] {
-  const withoutInit = source.replace(/%%\{[\s\S]*?\}%%/g, '');
+  const withoutInit = stripInitDirectives(source);
   return withoutInit
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -112,7 +133,7 @@ export function classifyMermaidSource(source: string): MermaidClassification {
       subgraphDepth += 1;
       continue;
     }
-    if (/^end\s*$/i.test(line)) {
+    if (/^end\s*;?\s*$/i.test(line)) {
       subgraphDepth -= 1;
       if (subgraphDepth < 0) {
         return {
@@ -234,18 +255,6 @@ export function verifyRenderedMermaidBlock(
       surface,
       hasSvg: false,
       message: errorNode.textContent?.trim() || 'Mermaid renderer reported a syntax error.',
-    };
-  }
-
-  const text = container.textContent ?? '';
-  if (/syntax error|parse error/i.test(text)) {
-    return {
-      status: 'parse_error',
-      diagramType: classification.diagramType,
-      theme,
-      surface,
-      hasSvg: false,
-      message: text.trim().slice(0, 160),
     };
   }
 

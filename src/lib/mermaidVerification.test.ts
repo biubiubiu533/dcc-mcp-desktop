@@ -27,6 +27,14 @@ describe('mermaidVerification', () => {
     expect(classifyMermaidSource('flowchart TD\n  A -->').status).toBe('parse_error');
     expect(classifyMermaidSource('flowchart TD\n  subgraph G\n  A --> B').status).toBe('parse_error');
     expect(classifyMermaidSource('flowchart TD\n  A[Unclosed --> B').status).toBe('parse_error');
+
+    // Semicolon statement separators supported by Mermaid renderer.
+    expect(classifyMermaidSource('flowchart TD;\n  A --> B').status).toBe('ok');
+    expect(classifyMermaidSource('flowchart TD;\n  subgraph G\n  A --> B\n  end;').status).toBe('ok');
+
+    // Repeated unfinished directives must complete in linear time.
+    const repeatedOpeners = 'flowchart TD\n  A --> B\n' + '%%{\n'.repeat(25_000);
+    expect(classifyMermaidSource(repeatedOpeners).status).toBe('ok');
   });
 
   it('extracts fenced mermaid blocks from markdown', () => {
@@ -78,8 +86,11 @@ describe('mermaidVerification', () => {
       // Renderer syntax error marker overrides SVG presence.
       const failed = verifyRenderedMermaidBlock(
         {
-          querySelector: (selector) =>
-            selector.includes('error') ? { textContent: 'Syntax error in text' } : { innerHTML: '<g></g>' },
+          querySelector: (selector) => {
+            if (selector.includes('data-diagram-kind="fallback"')) return null;
+            if (selector.includes('error')) return { textContent: 'Syntax error in text' };
+            return { innerHTML: '<g></g>' };
+          },
           textContent: 'Syntax error in text',
         },
         VALID_FLOWCHART,
@@ -88,6 +99,38 @@ describe('mermaidVerification', () => {
       );
       expect(failed.status).toBe('parse_error');
       expect(failed.hasSvg).toBe(false);
+
+      // Error icon/text marker with empty text still reports parse_error.
+      const emptyErrorMarker = verifyRenderedMermaidBlock(
+        {
+          querySelector: (selector) => {
+            if (selector.includes('data-diagram-kind="fallback"')) return null;
+            if (selector.includes('.error-icon') || selector.includes('.error-text')) {
+              return { textContent: '' };
+            }
+            return { innerHTML: '<g></g>' };
+          },
+          textContent: '',
+        },
+        VALID_FLOWCHART,
+        theme,
+        surface,
+      );
+      expect(emptyErrorMarker.status).toBe('parse_error');
+      expect(emptyErrorMarker.hasSvg).toBe(false);
+
+      // Valid flowchart whose node label contains "Syntax error" must remain rendered.
+      const syntaxLabelRendered = verifyRenderedMermaidBlock(
+        {
+          querySelector: (selector) => (selector === 'svg' ? { innerHTML: '<g></g>' } : null),
+          textContent: 'Syntax error',
+        },
+        'flowchart TD\n  A[Syntax error] --> B[Report]',
+        theme,
+        surface,
+      );
+      expect(syntaxLabelRendered.status).toBe('rendered');
+      expect(syntaxLabelRendered.hasSvg).toBe(true);
 
       // AgentDiagramBlock fallback mode counts as parse failure, never rendered.
       const fallback = verifyRenderedMermaidBlock(
