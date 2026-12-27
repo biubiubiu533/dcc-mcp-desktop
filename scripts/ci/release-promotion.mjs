@@ -692,8 +692,6 @@ export function validatePreviewAccessPolicy(candidate, options = {}) {
   const {
     simulatedStatus,
     now,
-    requireReview = true,
-    requireAuthPolicy = true,
   } = options;
 
   if (!isRecord(candidate)) {
@@ -751,7 +749,7 @@ export function validatePreviewAccessPolicy(candidate, options = {}) {
         errors.push('preview candidate review.approved_at must be a valid ISO timestamp');
       }
     }
-  } else if (requireReview === true) {
+  } else {
     errors.push('preview candidate requires explicit review metadata binding source_commit');
   }
 
@@ -769,7 +767,7 @@ export function validatePreviewAccessPolicy(candidate, options = {}) {
         errors.push('preview candidate auth_policy.scheme must declare a non-public auth mechanism');
       }
     }
-  } else if (requireAuthPolicy === true) {
+  } else {
     errors.push('preview candidate requires an explicit non-public auth_policy descriptor');
   }
 
@@ -995,7 +993,7 @@ export function buildFrozenCandidate({
  * Verifies Preview remains team-private, retention-bounded, non-anonymous,
  * and absent from all public updater feeds.
  */
-export function verifyPreviewIsolation(candidate, { anonymousAccessible, simulatedStatus, publicFeeds = {}, requireReview = true, requireAuthPolicy = true, now, ...validateOptions } = {}) {
+export function verifyPreviewIsolation(candidate, { anonymousAccessible, simulatedStatus, publicFeeds = {}, now, ...validateOptions } = {}) {
   const checked = validateFrozenCandidate(candidate, {
     ...validateOptions,
     allowedChannels: ['preview'],
@@ -1003,8 +1001,6 @@ export function verifyPreviewIsolation(candidate, { anonymousAccessible, simulat
   });
   const accessCheck = validatePreviewAccessPolicy(candidate, {
     simulatedStatus,
-    requireReview,
-    requireAuthPolicy,
     now,
   });
   const errors = [...checked.errors, ...accessCheck.errors.filter((e) => !checked.errors.includes(e))];

@@ -232,20 +232,28 @@ test('preview stays team-private, retention-bounded, non-anonymous, and absent f
   // Public GitHub release URLs (including /releases/latest/download/) or nightly tag fail
   const publicUrlCandidate = structuredClone(candidate);
   publicUrlCandidate.assets[0].url = `${RELEASE_DOWNLOAD_BASE}/preview-abcdef1/${publicUrlCandidate.assets[0].name}`;
-  assert.equal(verifyPreviewIsolation(publicUrlCandidate, { anonymousAccessible: false, now }).isolated, false);
+  const publicUrlResult = verifyPreviewIsolation(publicUrlCandidate, { anonymousAccessible: false, simulatedStatus: 403, now });
+  assert.equal(publicUrlResult.isolated, false);
+  assert.match(publicUrlResult.errors.join('; '), /public GitHub|release/i);
 
   const latestReleaseUrlCandidate = structuredClone(candidate);
   latestReleaseUrlCandidate.assets[0].url = `https://github.com/dcc-mcp/dcc-mcp-desktop/releases/latest/download/${latestReleaseUrlCandidate.assets[0].name}`;
-  assert.equal(verifyPreviewIsolation(latestReleaseUrlCandidate, { anonymousAccessible: false, now }).isolated, false);
+  const latestReleaseResult = verifyPreviewIsolation(latestReleaseUrlCandidate, { anonymousAccessible: false, simulatedStatus: 403, now });
+  assert.equal(latestReleaseResult.isolated, false);
+  assert.match(latestReleaseResult.errors.join('; '), /public GitHub|release/i);
 
   const nightlyTagCandidate = structuredClone(candidate);
   nightlyTagCandidate.tag = 'nightly';
-  assert.equal(verifyPreviewIsolation(nightlyTagCandidate, { anonymousAccessible: false, now }).isolated, false);
+  const nightlyTagResult = verifyPreviewIsolation(nightlyTagCandidate, { anonymousAccessible: false, simulatedStatus: 403, now });
+  assert.equal(nightlyTagResult.isolated, false);
+  assert.match(nightlyTagResult.errors.join('; '), /nightly/i);
 
   // Unbounded or missing retention fails
   const unbounded = structuredClone(candidate);
   unbounded.retention_days = 365;
-  assert.equal(verifyPreviewIsolation(unbounded, { anonymousAccessible: false, now }).isolated, false);
+  const unboundedResult = verifyPreviewIsolation(unbounded, { anonymousAccessible: false, simulatedStatus: 403, now });
+  assert.equal(unboundedResult.isolated, false);
+  assert.match(unboundedResult.errors.join('; '), /retention_days/);
 
   // Public feed leak fails
   const leaked = verifyPreviewIsolation(candidate, {
@@ -907,56 +915,50 @@ test('Slice 2a: validatePreviewAccessPolicy enforces review binding, auth policy
     }).valid,
     false,
   );
-  assert.equal(
-    validatePreviewAccessPolicy(
-      { ...basePreview, expires_at: undefined },
-      { now: '2026-12-27T01:00:00Z' },
-    ).valid,
-    false,
+  const missingExpires = validatePreviewAccessPolicy(
+    { ...basePreview, expires_at: undefined },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
   );
-  assert.equal(
-    validatePreviewAccessPolicy(
-      { ...basePreview, expires_at: '2099-01-01T00:00:00Z' },
-      { now: '2026-12-27T01:00:00Z' },
-    ).valid,
-    false,
+  assert.equal(missingExpires.valid, false);
+  assert.match(missingExpires.errors.join('; '), /expires_at/);
+  const overlongExpires = validatePreviewAccessPolicy(
+    { ...basePreview, expires_at: '2099-01-01T00:00:00Z' },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
   );
-  assert.equal(
-    validatePreviewAccessPolicy(
-      { ...basePreview, expires_at: '2020-01-01T00:00:00Z' },
-      { now: '2026-12-27T01:00:00Z' },
-    ).valid,
-    false,
+  assert.equal(overlongExpires.valid, false);
+  assert.match(overlongExpires.errors.join('; '), /retention_days window/);
+  const expired = validatePreviewAccessPolicy(
+    { ...basePreview, expires_at: '2020-01-01T00:00:00Z' },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
   );
-  assert.equal(
-    validatePreviewAccessPolicy(
-      { ...basePreview, review: { ...basePreview.review, reviewed_commit: 'b'.repeat(40) } },
-      { requireReview: true, now: '2026-12-27T01:00:00Z' },
-    ).valid,
-    false,
+  assert.equal(expired.valid, false);
+  assert.match(expired.errors.join('; '), /expired/);
+  const mismatchedCommit = validatePreviewAccessPolicy(
+    { ...basePreview, review: { ...basePreview.review, reviewed_commit: 'b'.repeat(40) } },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
   );
-  assert.equal(
-    validatePreviewAccessPolicy(
-      { ...basePreview, auth_policy: { allow_anonymous: true, scheme: 'sso-bearer' } },
-      { requireAuthPolicy: true, now: '2026-12-27T01:00:00Z' },
-    ).valid,
-    false,
+  assert.equal(mismatchedCommit.valid, false);
+  assert.match(mismatchedCommit.errors.join('; '), /reviewed_commit/);
+  const allowAnon = validatePreviewAccessPolicy(
+    { ...basePreview, auth_policy: { allow_anonymous: true, scheme: 'sso-bearer' } },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
   );
-  assert.equal(
-    validatePreviewAccessPolicy(
-      { ...basePreview, fallback_channel: 'nightly' },
-      { now: '2026-12-27T01:00:00Z' },
-    ).valid,
-    false,
+  assert.equal(allowAnon.valid, false);
+  assert.match(allowAnon.errors.join('; '), /allow_anonymous/);
+  const fallbackChannel = validatePreviewAccessPolicy(
+    { ...basePreview, fallback_channel: 'nightly' },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
   );
+  assert.equal(fallbackChannel.valid, false);
+  assert.match(fallbackChannel.errors.join('; '), /fall back/);
   // Fail closed on invalid `now`, impossible calendar dates, missing review/auth_policy, and anonymous scheme.
-  assert.equal(
-    validatePreviewAccessPolicy(basePreview, { now: 'not-a-date' }).valid,
-    false,
-  );
+  const invalidNowFormat = validatePreviewAccessPolicy(basePreview, {
+    now: 'not-a-date',
+    simulatedStatus: 401,
+  });
+  assert.equal(invalidNowFormat.valid, false);
+  assert.match(invalidNowFormat.errors.join('; '), /now/);
   const missingProbe = validatePreviewAccessPolicy(basePreview, {
-    requireReview: true,
-    requireAuthPolicy: true,
     now: '2026-12-27T01:00:00Z',
   });
   assert.equal(missingProbe.valid, false);
@@ -974,37 +976,33 @@ test('Slice 2a: validatePreviewAccessPolicy enforces review binding, auth policy
   );
   assert.equal(invalidNow.valid, false);
   assert.match(invalidNow.errors.join('; '), /now/);
-  assert.equal(
-    validatePreviewAccessPolicy(
-      { ...basePreview, review: { ...basePreview.review, approved_at: '2027-02-30T00:00:00Z' } },
-      { now: '2026-12-27T01:00:00Z' },
-    ).valid,
-    false,
+  const invalidApprovedAt = validatePreviewAccessPolicy(
+    { ...basePreview, review: { ...basePreview.review, approved_at: '2027-02-30T00:00:00Z' } },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
   );
-  assert.equal(
-    validatePreviewAccessPolicy(
-      { ...basePreview, review: undefined },
-      { now: '2026-12-27T01:00:00Z' },
-    ).valid,
-    false,
+  assert.equal(invalidApprovedAt.valid, false);
+  assert.match(invalidApprovedAt.errors.join('; '), /approved_at/);
+  const missingReview = validatePreviewAccessPolicy(
+    { ...basePreview, review: undefined },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
   );
-  assert.equal(
-    validatePreviewAccessPolicy(
-      { ...basePreview, auth_policy: undefined },
-      { now: '2026-12-27T01:00:00Z' },
-    ).valid,
-    false,
+  assert.equal(missingReview.valid, false);
+  assert.match(missingReview.errors.join('; '), /review metadata/);
+  const missingAuthPolicy = validatePreviewAccessPolicy(
+    { ...basePreview, auth_policy: undefined },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
   );
-  assert.equal(
-    validatePreviewAccessPolicy(
-      {
-        ...basePreview,
-        auth_policy: { allow_anonymous: false, scheme: 'anonymous' },
-      },
-      { now: '2026-12-27T01:00:00Z' },
-    ).valid,
-    false,
+  assert.equal(missingAuthPolicy.valid, false);
+  assert.match(missingAuthPolicy.errors.join('; '), /auth_policy/);
+  const anonymousScheme = validatePreviewAccessPolicy(
+    {
+      ...basePreview,
+      auth_policy: { allow_anonymous: false, scheme: 'anonymous' },
+    },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
   );
+  assert.equal(anonymousScheme.valid, false);
+  assert.match(anonymousScheme.errors.join('; '), /scheme/);
 });
 
 test('Slice 2a: buildFrozenCandidate round-trips through validateFrozenCandidate and evaluateStablePromotion', () => {
