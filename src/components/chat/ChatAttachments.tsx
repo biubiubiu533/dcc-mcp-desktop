@@ -1,4 +1,4 @@
-import { memo, useEffect, useState, type ReactNode } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { AgentAttachmentCard } from '@auroraview/agent-ui';
 import { Archive, Box, Download, FileAudio, FileVideo, RotateCcw, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -63,9 +63,26 @@ interface FileProps extends Actions {
   onOpenFile?: (path: string, name?: string) => void;
 }
 
+/** Reveal only the user's requested preview inside the independently scrolling input tray. */
+function revealInTray(preview: HTMLElement | null) {
+  const tray = preview?.closest('[data-attachment-tray]');
+  if (!tray || !preview) return;
+  const bounds = tray.getBoundingClientRect();
+  const content = preview.getBoundingClientRect();
+  if (content.top < bounds.top || content.height > bounds.height) {
+    tray.scrollTop += content.top - bounds.top;
+  } else if (content.bottom > bounds.bottom) {
+    tray.scrollTop += content.bottom - bounds.bottom;
+  }
+}
+
 export const FileAttachment = memo(function FileAttachment({ file, onRemove, onRetry, onOpenFile }: FileProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const excerpt = useRef<HTMLPreElement>(null);
+  useLayoutEffect(() => {
+    if (open && excerpt.current) revealInTray(excerpt.current);
+  }, [open]);
   const [unsupported, setUnsupported] = useState(false);
   const [download, setDownload] = useState<{ file: File; url: string }>();
   const local = !file.metadataOnly && !file.readState ? file.localFile : undefined;
@@ -103,11 +120,13 @@ export const FileAttachment = memo(function FileAttachment({ file, onRemove, onR
     </div>
     {open && url && player === 'video' && !unsupported &&
       <video className="max-h-48 w-full" controls preload="metadata" src={url} aria-label={card.name}
+        onLoadedMetadata={event => revealInTray(event.currentTarget)}
         onError={() => setUnsupported(true)} />}
     {open && url && player === 'audio' && !unsupported &&
       <audio className="w-full" controls preload="metadata" src={url} aria-label={card.name}
+        onLoadedMetadata={event => revealInTray(event.currentTarget)}
         onError={() => setUnsupported(true)} />}
-    {open && card.previewText && <pre tabIndex={0}
+    {open && card.previewText && <pre ref={excerpt} tabIndex={0}
       className="dcc-scroll-thin max-h-36 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--dcc-inset)] p-2 text-xs">{card.previewText}</pre>}
   </div>;
 });

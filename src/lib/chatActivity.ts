@@ -53,25 +53,26 @@ export function publicActivities(steps: readonly ExecutionStep[], active: boolea
   });
 }
 
-function trimCitationUrl(raw: string): string {
-  let result = raw;
-  while (result.length > 0) {
-    const last = result[result.length - 1];
-    if (/[.,;:!?]/.test(last)) {
-      result = result.slice(0, -1);
-      continue;
+/** Preserve paired delimiters in paths and IPv6 hosts while trimming surrounding prose. */
+function trimCitationUrl(raw: string) {
+  let parentheses = 0;
+  let brackets = 0;
+  let end = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const char = raw[i];
+    if (char === '(') parentheses++;
+    if (char === '[') brackets++;
+    if (char === ')') {
+      if (!parentheses) continue;
+      parentheses--;
     }
-    if (last === ')' && (result.split(')').length > result.split('(').length)) {
-      result = result.slice(0, -1);
-      continue;
+    if (char === ']') {
+      if (!brackets) continue;
+      brackets--;
     }
-    if (last === ']' && (result.split(']').length > result.split('[').length)) {
-      result = result.slice(0, -1);
-      continue;
-    }
-    break;
+    if (!'.,;:!?'.includes(char)) end = i + 1;
   }
-  return result;
+  return raw.slice(0, end);
 }
 
 export function activitySources(steps: readonly ExecutionStep[]): AgentSourceItem[] {

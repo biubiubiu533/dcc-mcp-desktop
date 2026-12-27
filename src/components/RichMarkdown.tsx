@@ -20,7 +20,7 @@ import remarkGfm from 'remark-gfm';
 import { ImageDownload } from './chat/ChatAttachments';
 import remarkMath from 'remark-math';
 import { AgentActivityList, AgentAttachmentCard, AgentDiffPreview, parseAgentActivityFences } from '@auroraview/agent-ui';
-import { attachmentName, canOpenChatPathExternally, canPreviewChatFileRef, canPreviewChatHref, canPreviewChatPath } from '../lib/chatAttachments';
+import { attachmentName, canOpenChatPathExternally, canPreviewChatFileRef, canPreviewChatHref, canPreviewChatLink } from '../lib/chatAttachments';
 import { publicActivityText } from '../lib/chatActivity';
 import { MathExpression, markOpenBlocks, safeWidget } from './chat/TranscriptBlocks';
 import {
@@ -245,6 +245,7 @@ export function resolvePreviewableMediaUrl(
   // Handle `file://`, `vscode://file/`, Windows `C:\...`, POSIX `/Users/...`, and trailing `:line`
   const parsed = parseFileReference(rawTrimmed);
   if (parsed && (parsed.mediaKind === 'image' || parsed.mediaKind === 'video') && parsed.isAbsolute) {
+    if (/^file:/i.test(rawTrimmed) && !canPreviewChatLink(parsed)) return null;
     const normalized = parsed.path;
     if (normalized.toLowerCase().startsWith('p:/tmp/dcc_buddy_e2e/')) {
       const base = normalized.split('/').pop()!;
@@ -439,6 +440,22 @@ function remarkSceneLinks({ pending }: { pending: boolean }) {
 type SceneActions = Pick<RichMarkdownProps, 'onDccDeepLink' | 'onOpenFile'>;
 const SceneActionContext = createContext<SceneActions>({});
 
+function ChatFileCard({ path, name, sizeBytes }: { path: string; name?: string; sizeBytes?: number }) {
+  const { t } = useTranslation();
+  const { onOpenFile } = useContext(SceneActionContext);
+  const file = parseFileReference(path);
+  const supported = file && canPreviewChatFileRef(path, file.path);
+  const basename = attachmentName(file?.basename || path);
+  return <AgentAttachmentCard compact
+    attachment={{
+      id: basename, name: supported && typeof name === 'string' ? attachmentName(name) : basename,
+      typeLabel: supported ? file.ext : t('chat.attachments.unavailable'),
+      sizeBytes: Number.isSafeInteger(sizeBytes) && sizeBytes >= 0 ? sizeBytes : undefined,
+    }}
+    openLabel={t('chat.attachments.open')}
+    onOpen={supported && onOpenFile ? () => onOpenFile(file.path) : undefined} />;
+}
+
 function SceneLink({ title, label, action, destination, menu }: {
   action: keyof SceneActions;
   destination: string;
@@ -552,17 +569,7 @@ function CodeBlockCard({
       };
       const cleanType = (parsed.type || '').replace(/^(?:a2ui|ag-ui|agui)[.:/_-]/i, '');
       if (cleanType === 'file-card' && typeof parsed.path === 'string') {
-        const file = parseFileReference(parsed.path);
-        const supported = file && canPreviewChatFileRef(parsed.path, file.path);
-        const name = attachmentName(file?.basename || parsed.path);
-        return <AgentAttachmentCard compact
-          attachment={{
-            id: name, name: supported && typeof parsed.name === 'string' ? attachmentName(parsed.name) : name,
-            typeLabel: supported ? file.ext : t('chat.attachments.unavailable'),
-            sizeBytes: Number.isSafeInteger(parsed.sizeBytes) && parsed.sizeBytes >= 0 ? parsed.sizeBytes : undefined,
-          }}
-          openLabel={t('chat.attachments.open')}
-          onOpen={supported && onOpenFile ? () => onOpenFile(file.path) : undefined} />;
+        return <ChatFileCard path={parsed.path} name={parsed.name} sizeBytes={parsed.sizeBytes} />;
       }
       if (safeWidget(parsed, cleanType)) return (
         <AgUiInteractiveCard key={code} spec={parsed} onSelectChoice={onSelectAgUiChoice}
@@ -954,6 +961,12 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
 
   const components = useMemo<Components>(
     () => ({
+      p({ children }) {
+        // Preserve plain chat lines without adding whitespace after Markdown hard breaks.
+        const multiline = typeof children === 'string' && children.includes('\n');
+        return <p className={multiline ? 'whitespace-pre-line' : undefined}>{children}</p>;
+      },
+
       pre({ children }) {
         if (
           isValidElement<{ className?: string; children?: ReactNode; 'data-incomplete'?: string }>(children) &&
@@ -1016,6 +1029,9 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         const trimmedInner = inner.trim();
         const parsedInlineFile = parseFileReference(trimmedInner);
         if (parsedInlineFile) {
+          if (/^file:/i.test(trimmedInner) && !canPreviewChatLink(parsedInlineFile)) {
+            return <code>{attachmentName(parsedInlineFile.basename)}</code>;
+          }
           return (
             <FileReferenceChip
               fileRef={parsedInlineFile}
@@ -1149,14 +1165,14 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         // Parse `file://`, `vscode://file/`, `cursor://file/`, local, and relative `:line` links cleanly
         const parsedLinkFile = parseFileReference(cleanHref);
         if (parsedLinkFile) {
-          if (!parsedLinkFile.isFolderLike && !canPreviewChatPath(parsedLinkFile.path)) {
+          if (!canPreviewChatLink(parsedLinkFile)) {
             const label = textLabel && textLabel !== cleanHref ? textLabel : parsedLinkFile.basename;
             return <span>{attachmentName(label)}</span>;
           }
           if (parsedLinkFile.mediaKind === 'model3d') {
             const { path, basename, isEllipsisTruncated } = parsedLinkFile;
             const label = textLabel && textLabel !== cleanHref ? textLabel : basename;
-            if (isEllipsisTruncated || /[\x00-\x1f\x7f]/.test(path) || /^file:\/\/(?!\/|localhost\/|[a-z]:\/)/i.test(cleanHref)) {
+            if (isEllipsisTruncated) {
               return <span>{label}</span>;
             }
             return <SceneLink title={path} label={label}

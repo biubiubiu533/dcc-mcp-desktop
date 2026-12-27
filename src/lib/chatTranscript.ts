@@ -6,6 +6,10 @@ export interface ReplySource {
   event?: SessionEventPosition;
   attempt?: number;
   assistantMessageId?: string;
+  /** Message order is independent of the session event cursor. */
+  assistantMessageSeq?: number;
+  /** A delta or same-ID replacement revised the original snapshot. */
+  revisedInStream?: boolean;
   /** A lagging history poll must not restore a withdrawn message. */
   supersededMessageId?: string;
   promoted?: boolean;
@@ -73,11 +77,14 @@ export function advanceReply(
       else delete source.promoted;
       if (source.assistantMessageId) source.supersededMessageId = source.assistantMessageId;
       source.assistantMessageId = undefined;
+      delete source.assistantMessageSeq;
+      delete source.revisedInStream;
       text = '';
       images = undefined;
     }
     if (event_type === 'prompt.delta' && typeof data.delta === 'string') {
       text += data.delta;
+      if (data.delta && source.assistantMessageId) source.revisedInStream = true;
     } else if (isAssistantSnapshot(event)) {
       const owner = session_id ?? data.session_id;
       let message: CueMeshRawMessage | undefined;
@@ -90,8 +97,12 @@ export function advanceReply(
       if (message?.role !== 'assistant' || typeof message.content !== 'string' ||
           (message.run_id && message.run_id !== data.run_id)) continue;
       text = message.content;
-      if (message.images !== undefined || source.assistantMessageId !== message.id) images = message.images;
+      const sameMessage = source.assistantMessageId === message.id;
+      if (message.images !== undefined || !sameMessage) images = message.images;
+      if (sameMessage) source.revisedInStream = true;
+      else delete source.revisedInStream;
       source.assistantMessageId = message.id;
+      source.assistantMessageSeq = message.seq ?? (sameMessage ? source.assistantMessageSeq : undefined);
       delete source.supersededMessageId;
       delete source.promoted;
     }

@@ -23,18 +23,22 @@ interface Props {
   onOpenWebLink?: (url: string, label?: string) => void;
 }
 
-/** The host only supplies normalized, public state. Agent UI owns disclosure and motion. */
-export const ActivityTraceDisclosure = memo(function ActivityTraceDisclosure({
+/** A manual disclosure choice belongs to one run, even when the display mode changes. */
+export const ActivityTraceDisclosure = memo(function ActivityTraceDisclosure(props: Props) {
+  return <TurnActivity key={JSON.stringify([props.sessionId, props.runKey])} {...props} />;
+});
+
+function TurnActivity({
   steps, streaming, activity = streaming ? 'thinking' : 'idle', interrupted,
-  thoughtDurationSec, sessionId, runKey, displayMode = 'minimal', pendingLabel, onOpenWebLink,
+  thoughtDurationSec, runKey, displayMode = 'minimal', pendingLabel, onOpenWebLink,
 }: Props) {
   const { t } = useTranslation();
+  const [manualExpanded, setManualExpanded] = useState<boolean>();
   const visible = useMemo(() => visibleActivitySteps(steps), [steps]);
   const status = activityStatus(activity, streaming, visible, interrupted);
   const active = status === 'running' || status === 'thinking' || status === 'streaming';
   const activities = useMemo(() => publicActivities(visible, active), [visible, active]);
   const sources = useMemo(() => activitySources(visible), [visible]);
-  const [toggle, setToggle] = useState<{ mode: ReasoningDisplayMode; expanded: boolean } | null>(null);
   if (displayMode === 'hidden' || (!streaming && !visible.length)) return null;
 
   const current = activities.find(item => item.status === 'running');
@@ -52,15 +56,13 @@ export const ActivityTraceDisclosure = memo(function ActivityTraceDisclosure({
   const collapse = t('chat.activity.collapse');
   const paused = activity === 'waiting' ? t('personaStatus.waiting') : t('chat.activity.interrupted');
 
-  const expanded = toggle?.mode === displayMode ? toggle.expanded : displayMode === 'expanded';
-
   return <div data-testid="activity-trace-disclosure" data-streaming={active} className="min-w-0">
-    <AgentStreamingCard key={JSON.stringify([sessionId, runKey])} title={title}
+    <AgentStreamingCard title={title}
       icon={<Icon size={14} />} status={status} variant="borderless"
       badge={active && visible.length ? `${completed}/${visible.length}` : undefined}
       liveClock={active} clockKey={runKey} elapsedMs={!active && duration > 0 ? duration * 1000 : undefined}
-      collapsible={visible.length > 0} expanded={expanded}
-      onExpandedChange={next => setToggle({ mode: displayMode, expanded: next })}
+      collapsible={visible.length > 0} expanded={manualExpanded ?? (displayMode === 'expanded')}
+      onExpandedChange={setManualExpanded}
       labels={{
         thinking: t('personaStatus.thinking'), streaming: t('personaStatus.speaking'),
         running: t(`personaStatus.${activity}`), paused, done: t('personaStatus.success'),
@@ -79,4 +81,4 @@ export const ActivityTraceDisclosure = memo(function ActivityTraceDisclosure({
         onOpenSource={onOpenWebLink && (source => onOpenWebLink(source.url!, source.title))} />}
     </AgentStreamingCard>
   </div>;
-});
+}

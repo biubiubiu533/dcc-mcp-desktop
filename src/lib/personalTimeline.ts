@@ -29,7 +29,7 @@ export function appendReply(turn: TimelineTurn, fragment: Fragment) {
     for (const reply of replies) appendReply(turn, reply);
     return;
   }
-  turn.replySource = { ...turn.replySource, assistantMessageId: fragment.id };
+  turn.replySource = { ...turn.replySource, assistantMessageId: fragment.id, assistantMessageSeq: fragment.seq };
   // Do not retain hidden image payloads beyond the per-turn gallery limit.
   const pictures = fragment.pictures?.slice(0, 12 - (turn.replyPictures?.length ?? 0));
   data.replies.push({ ...fragment, pictures });
@@ -53,6 +53,12 @@ export function sameTimelineOwner(previous: ChatTurn, next: ChatTurn) {
     before.sessionId === after.sessionId && before.agentId === after.agentId);
 }
 
+export function sameTimelinePrompt(previous: TimelineTurn, next: TimelineTurn) {
+  const before = previous[page]?.promptId;
+  const after = next[page]?.promptId;
+  return previous.runId === next.runId && (!before || !after || before === after);
+}
+
 /** An empty prompt may be image-only. Only an assistant-only page inherits the previous inputs. */
 export function timelineInputs(previous: TimelineTurn, next: TimelineTurn) {
   if (!next[page]?.promptId) {
@@ -64,8 +70,7 @@ export function timelineInputs(previous: TimelineTurn, next: TimelineTurn) {
       threadRefs: previous.threadRefs, quotedText: previous.quotedText,
     };
   }
-  const samePrompt = (!previous[page]?.promptId || previous[page]?.promptId === next[page]?.promptId) &&
-    previous.runId === next.runId;
+  const samePrompt = sameTimelinePrompt(previous, next);
   const ids = next.referenceImageIds ?? [];
   const keepImages = samePrompt && ids.length > 0 && ids.length === previous.imageRefs.length &&
     previous.imageRefs.every((image, index) => image.uploadedImageId === ids[index] &&
@@ -88,30 +93,42 @@ export function timelineInputs(previous: TimelineTurn, next: TimelineTurn) {
   };
 }
 
+/** A session cursor can advance on another lane while this message remains unchanged. */
+export function timelineReply(live: TimelineTurn, persisted: TimelineTurn) {
+  const source = live.replySource;
+  const replies = persisted[page]?.replies;
+  const item = replies?.at(-1);
+  const comparable = Number.isSafeInteger(item?.seq) && Number.isSafeInteger(source?.assistantMessageSeq);
+  // Legacy history can also establish order by returning both IDs on one page.
+  const newer = comparable ? item.seq > source.assistantMessageSeq :
+    item && item.id !== source?.assistantMessageId && replies.some(reply => reply.id === source?.assistantMessageId);
+  const older = comparable && item.seq < source.assistantMessageSeq;
+  // Older clients may have the message ID without its sequence or revision marker.
+  const pendingSuffix = !comparable && live.streaming && source?.assistantMessageId === item?.id &&
+    live.replyMarkdown.length > persisted.replyMarkdown.length && live.replyMarkdown.startsWith(persisted.replyMarkdown);
+  if (!item || older || pendingSuffix || (source?.revisedInStream && !newer)) {
+    return {
+      ...(older ? { [page]: live[page], seq: live.seq } : {}),
+      replySource: source, replyMarkdown: live.replyMarkdown, replyPictures: live.replyPictures,
+    };
+  }
+  const replySource = { ...source, assistantMessageId: item.id, assistantMessageSeq: item.seq };
+  delete replySource.revisedInStream;
+  return { replySource, replyMarkdown: persisted.replyMarkdown, replyPictures: persisted.replyPictures };
+}
+
 /** Keep the stream's live text and identity while advancing the persisted window. */
 export function updateLiveHistory(live: TimelineTurn, persisted: TimelineTurn): TimelineTurn {
   if (!sameTimelineOwner(live, persisted)) return persisted;
   if (live === persisted || (live.replySource?.supersededMessageId &&
       live.replySource.supersededMessageId === persisted.replySource?.assistantMessageId)) return live;
-  const hasReply = hasPersistedReply(persisted);
-  const keepStreamedText = Boolean(
-    live.streaming &&
-    hasReply &&
-    live.replySource?.assistantMessageId &&
-    live.replySource.assistantMessageId === persisted.replySource?.assistantMessageId &&
-    live.replyMarkdown.length > persisted.replyMarkdown.length &&
-    live.replyMarkdown.startsWith(persisted.replyMarkdown),
-  );
   return {
     ...live,
     ...timelineInputs(live, persisted),
     [page]: persisted[page] ?? live[page],
     seq: persisted.seq ?? live.seq,
     source: persisted.source || live.source,
-    replySource: hasReply
-      ? { ...live.replySource, assistantMessageId: persisted.replySource?.assistantMessageId } : live.replySource,
-    replyMarkdown: hasReply && !keepStreamedText ? persisted.replyMarkdown : live.replyMarkdown,
-    replyPictures: hasReply ? persisted.replyPictures : live.replyPictures,
+    ...timelineReply(live, persisted),
   };
 }
 
@@ -130,7 +147,7 @@ function join(previous: TimelineTurn, next: TimelineTurn): TimelineTurn {
     });
   }
   if (!older || !newer) {
-    merged.replyMarkdown ||= previous.replyMarkdown;
+    if (!next.replySource?.revisedInStream) merged.replyMarkdown ||= previous.replyMarkdown;
     return merged;
   }
 
@@ -143,7 +160,12 @@ function join(previous: TimelineTurn, next: TimelineTurn): TimelineTurn {
   merged.replyMarkdown = '';
   merged.replyPictures = undefined;
   for (const reply of fragments.values()) appendReply(merged, reply);
-  if (next.streaming && next.replyMarkdown) merged.replyMarkdown = next.replyMarkdown;
+  if (next.replySource?.revisedInStream) {
+    // An older page may still contain the fragment that this revision replaced.
+    merged.replySource = next.replySource;
+    merged.replyMarkdown = next.replyMarkdown;
+    merged.replyPictures = next.replyPictures;
+  } else if (next.streaming && next.replyMarkdown) merged.replyMarkdown = next.replyMarkdown;
   return merged;
 }
 

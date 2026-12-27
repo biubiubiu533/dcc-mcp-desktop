@@ -16,6 +16,40 @@ function turn(overrides: Partial<ChatTurn> = {}): ChatTurn {
 }
 
 describe('replayed personal replies', () => {
+  it('accepts a later unsequenced item only when its order is established by the same history', () => {
+    const live = turn({
+      streaming: true, replyMarkdown: 'AB',
+      replySource: { assistantMessageId: 'first', revisedInStream: true, event: { seq: 34 } },
+    });
+    const uncertain = turn();
+    appendReply(uncertain, { id: 'other', content: 'unverified' });
+    expect(updateLiveHistory(live, uncertain).replyMarkdown).toBe('AB');
+    const ordered = turn();
+    appendReply(ordered, { id: 'first', content: 'A' });
+    appendReply(ordered, { id: 'last', content: 'published' });
+    const updated = updateLiveHistory(live, ordered);
+    expect(updated.replyMarkdown).toBe('A\n\npublished');
+    expect(updated.replySource).toMatchObject({ assistantMessageId: 'last', event: { seq: 34 } });
+    expect(updated.replySource.revisedInStream).toBeUndefined();
+  });
+
+  it('keeps the event-backed revision when older messages overlap a stale fragment', () => {
+    const older = turn();
+    recordPrompt(older);
+    const polled = turn({ id: 'plan', userText: '' });
+    appendReply(polled, { id: 'plan', seq: 2, content: 'A', pictures: [{ id: 'old', src: 'old', alt: 'old' }] });
+    const revised = {
+      ...polled, replyMarkdown: '', replyPictures: [],
+      replySource: { ...polled.replySource, revisedInStream: true, event: { seq: 34 } },
+    };
+    for (const streaming of [true, false]) {
+      const [joined] = mergeTimelinePages([older], [{ ...revised, streaming }]);
+      expect(joined).toMatchObject({
+        id: older.id, replyMarkdown: '', replyPictures: [], streaming, replySource: revised.replySource,
+      });
+    }
+  });
+
   it('updates a repeated fragment in place and removes superseded gallery entries', () => {
     const live = turn();
     const picture = (id: string) => ({ id, src: id, alt: id });

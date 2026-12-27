@@ -4,7 +4,7 @@ import { FileAttachment, ImageAttachment } from '../../components/chat/ChatAttac
 import { ConversationGallery } from '../../components/ConversationGallery';
 import { attachmentCaption, attachmentName } from '../../lib/chatAttachments';
 import { CompositionBoundary } from '@auroraview/agent-ui';
-import { supportsRuntimeProviderFeature } from './cuemesh/chatRequests';
+import { referenceImageDelivery } from './cuemesh/chatRequests';
 import type { AgentRuntime } from './cuemesh/client';
 import { AgentVoiceModalityPill } from '@auroraview/agent-ui/composer-controls';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -342,6 +342,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   const [effortPopoverOpen, setEffortPopoverOpen] = useState(false);
   const [skinPopoverOpen, setSkinPopoverOpen] = useState(false);
   const [workspaceBarExpanded, setWorkspaceBarExpanded] = useState(false);
+  useEffect(() => {
+    setWorkspaceBarExpanded(false);
+  }, [activeThreadId, activeAgentId, workspaceMode]);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement | null>(null);
   const [modelSearchQuery, setModelSearchQuery] = useState('');
@@ -981,9 +984,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   const externalRefsLoading = pendingExternalRefs.some((r) => Boolean(r.loading));
   const externalRefsFailed = pendingExternalRefs.some((r) => Boolean(r.failed));
   const hasAttachments = pendingFiles.length > 0 || pendingImages.length > 0;
-  const acceptsImage = pendingImages.length > 0 && supportsRuntimeProviderFeature(
+  const imageDelivery = referenceImageDelivery(
     cuemeshRuntimes.find(runtime => runtime.agent_id === (activeThread?.agentId ?? activeAgentId)) as AgentRuntime | undefined,
-    'reference_images',
   );
   const canSend =
     !pendingFiles.some(file => file.readState) && !pendingImages.some(image => image.uploadState === 'uploading') &&
@@ -1645,6 +1647,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           return (
             <ProjectContextBar
               mode={barMode}
+              explicitlyExpanded={workspaceBarExpanded}
               onRequestExpand={() => setWorkspaceBarExpanded(true)}
               onDismiss={
                 isPersonalThread || workspaceMode !== 'studio'
@@ -2189,10 +2192,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                 </div>
               ))}
 
-              {hasAttachments && <div className="dcc-scroll-thin flex max-h-40 w-full min-w-0 flex-wrap gap-2 overflow-x-hidden overflow-y-auto p-1">
-                {pendingImages.length > 0 && (!acceptsImage || pendingImages.length > 1) &&
+              {hasAttachments && <div data-attachment-tray className="dcc-scroll-thin flex max-h-40 w-full min-w-0 flex-wrap gap-2 overflow-x-hidden overflow-y-auto p-1">
+                {pendingImages.length > 0 && (imageDelivery !== 'model' || pendingImages.length > 1) &&
                   <p className="w-full text-xs text-[var(--dcc-secondary)]">
-                    {t(acceptsImage ? 'chat.attachments.reference' : 'chat.attachments.sessionOnly')}
+                    {t(imageDelivery === 'session' ? 'chat.attachments.sessionOnly'
+                      : imageDelivery === 'adapter' ? 'chat.attachments.adapterReference' : 'chat.attachments.reference')}
                   </p>}
                 {pendingImages.map(image => <ImageAttachment key={image.id} image={image}
                   preview={<ConversationGallery compact pictures={[{

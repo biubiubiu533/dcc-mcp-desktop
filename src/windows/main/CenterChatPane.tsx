@@ -273,8 +273,10 @@ const TurnItem = memo(function TurnItem({
     showToast: state.showToast,
   })));
 
+  const editedFiles = useMemo(() => extractTurnEditedFiles(turn.steps), [turn.steps]);
   const presentation = resolveAssistantTurnPresentation({
     turn,
+    editedFiles,
     appearanceState: appearance.state,
     outcome,
     reasoningDisplayMode,
@@ -340,7 +342,6 @@ const TurnItem = memo(function TurnItem({
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const [showAllEditedFiles, setShowAllEditedFiles] = useState(false);
-  const editedFiles = useMemo(() => extractTurnEditedFiles(turn.steps), [turn.steps]);
   const editedTotals = useMemo(
     () =>
       editedFiles.reduce(
@@ -806,26 +807,7 @@ const TurnItem = memo(function TurnItem({
                     );
                     return;
                   }
-                  const prevToast = useWorkbenchStore.getState().toastMessage;
                   await openFileInRightPane(filePath);
-                  const afterToast = useWorkbenchStore.getState().toastMessage;
-                  if (
-                    afterToast &&
-                    afterToast !== prevToast &&
-                    /HTTP 404/i.test(afterToast) &&
-                    !/[/\\:]/.test(filePath)
-                  ) {
-                    const combined = `${turn.userText}\n${turn.replyMarkdown}`;
-                    const ghMatch =
-                      combined.match(/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i) ||
-                      combined.match(/\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\b/);
-                    if (ghMatch?.[1] && !ghMatch[1].startsWith('P:')) {
-                      openBrowserTab(
-                        `https://github.com/${ghMatch[1]}/search?q=${encodeURIComponent(filePath)}`,
-                        `${ghMatch[1]} · ${filePath}`,
-                      );
-                    }
-                  }
                 }}
                 onOpenWebLink={(url, label) => {
                   const media = resolvePreviewableMediaUrl(url);

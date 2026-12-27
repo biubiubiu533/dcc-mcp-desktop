@@ -3,9 +3,12 @@ import type { ReasoningDisplayMode } from '../types/ecosystem';
 import type { ChatTurn } from '../types/workbench';
 import type { PersonaState } from '../vendor/conversation/Persona';
 import { isBusyActivity } from './assistantExecution';
+import { extractTurnEditedFiles, type TurnEditedFileSummary } from './workbenchNavigation';
 
 export interface AssistantTurnPresentationInput {
   turn: ChatTurn;
+  /** The pane reuses the confirmed edits for all streamed chunks with the same steps. */
+  editedFiles?: readonly TurnEditedFileSummary[];
   appearanceState: PersonaState;
   outcome?: 'success' | 'failed';
   reasoningDisplayMode: ReasoningDisplayMode;
@@ -30,6 +33,7 @@ export interface AssistantTurnPresentation {
  */
 export function resolveAssistantTurnPresentation({
   turn,
+  editedFiles = extractTurnEditedFiles(turn.steps),
   appearanceState,
   outcome,
   reasoningDisplayMode,
@@ -41,8 +45,7 @@ export function resolveAssistantTurnPresentation({
   // evidence. The hidden-mode failure card and its Retry control must stay
   // visible; non-hidden trace emptiness is governed by `hasVisibleTrace`.
   const hasFailedSteps = turn.steps.some(step => step.status === 'failed' && !step.cancelled);
-  const hasGeneratedImages = turn.steps.some((step) => Boolean(step.generatedImage));
-  const hasEditedFiles = turn.steps.some((step) => step.status === 'done' && Boolean(step.file));
+  const hasGeneratedImages = turn.steps.some(step => Boolean(step.generatedImage));
   const hasReplyPictures = Boolean(turn.replyPictures?.length);
   const hasReplyText = Boolean(turn.replyMarkdown);
   const showStatusPill = Boolean(turn.streaming && turn.reconnecting) ||
@@ -67,7 +70,7 @@ export function resolveAssistantTurnPresentation({
     hasVisibleTrace ||
     showFailureCard ||
     hasGeneratedImages ||
-    hasEditedFiles;
+    editedFiles.length > 0;
   const showReply = hasReplyText || hasReplyPictures || Boolean(turn.errorText) || hasGeneratedImages;
   const showTrace = reasoningDisplayMode !== 'hidden' && hasVisibleTrace;
   return {

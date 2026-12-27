@@ -1,7 +1,7 @@
 import type { AgentAttachment } from '@auroraview/agent-ui';
 import { detectFileArtifactKind } from '@auroraview/agent-ui/message-rich';
 import { publishedPictures } from '../vendor/conversation/images';
-import { classifyFileExtension } from './fileUri';
+import { classifyFileExtension, parseFileReference, type ParsedFileRef } from './fileUri';
 import type { AttachedFileRef, AttachedImageRef } from '../types/workbench';
 
 export const attachmentLimit = 12;
@@ -11,13 +11,14 @@ const rasterTypes = ['image/png', 'image/jpeg', 'image/webp'];
 
 export function attachmentName(value: string) {
   if (typeof value !== 'string') return 'file';
-  if (/%(?:2f|5c)/i.test(value)) {
+  const uri = /^[a-z][a-z\d+.-]*:\/\//i.test(value.trimStart());
+  // Split before decoding: an escaped hash belongs to the basename, as does a native '#'.
+  value = value.split(uri ? /[?#]/ : '?', 1)[0];
+  if (uri || /%(?:2f|5c)/i.test(value)) {
     try { value = decodeURIComponent(value); } catch { return 'file'; }
   }
-  const hasUriScheme = /^[a-z][a-z0-9+.-]*:/i.test(value);
-  const withoutQueryOrFragment = hasUriScheme ? value.split(/[?#]/, 1)[0] : value.split('?', 1)[0];
-  const name = withoutQueryOrFragment.split(/[\\/]/).at(-1) ?? '';
-  return name.replace(/[\x00-\x1f\x7f<>:"|*\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 180) || 'file';
+  const name = value.split(/[\\/]/).at(-1) ?? '';
+  return name.replace(/[\x00-\x1f\x7f<>:"|*?\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 180) || 'file';
 }
 
 /** A file paste can also advertise an absolute path as plain text. Keep genuine captions. */
@@ -27,10 +28,11 @@ export function attachmentCaption(text: string, files: readonly { name: string }
     const path = line.trim().replace(/^"(.+)"$/, '$1');
     if (/^(?:file:|[a-z]:[\\/]|[\\/]{2}|~[\\/])/i.test(path)) return false;
     if (!/^[\\/]/.test(path)) return true;
+    if (names.has(attachmentName(path).toLowerCase())) return false;
     try {
       return !names.has(attachmentName(decodeURIComponent(path)).toLowerCase());
     } catch {
-      return !names.has(attachmentName(path).toLowerCase());
+      return true;
     }
   }).join('\n');
 }
@@ -62,15 +64,16 @@ export function attachmentCategory(name: string, mimeType?: string): Category {
     if (type.startsWith('image/')) return 'image';
     if (type.startsWith('model/')) return 'model3d';
     if (/csv|spreadsheet|excel/.test(type)) return 'spreadsheet';
-    if (/json|javascript|typescript|python|diff|patch/.test(type)) return 'code';
+    if (/json|javascript|typescript|python|diff|patch/.test(type) || /^(?:text|application)\/xml$/.test(type)) return 'code';
     if (/^text\/(?:plain|markdown|x-[\w-]+)$/.test(type)) return 'text';
     if (/pdf|word|presentation|powerpoint|rtf|opendocument/.test(type)) return 'document';
     if (/zip|tar|compressed|rar|archive/.test(type)) return 'archive';
     return 'file';
   }
   if (/\.(?:mp3|wav|ogg|m4a|flac)$/i.test(name)) return 'audio';
-  if (/\.(?:txt|log|md)$/i.test(name)) return 'text';
-  if (/\.(?:diff|patch|c|h|cs|java|jsx|mjs|cjs|mts|cts|css|scss|less|sql|xml|toml|ya?ml|ini|cfg|jsonl|mel|vex|glsl|hlsl|wgsl)$/i.test(name)) return 'code';
+  if (/\.(?:txt|log|mdx?)$/i.test(name)) return 'text';
+  // Source and configuration formats supported by the host but absent from the shared classifier.
+  if (/\.(?:diff|patch|c|cc|cxx|h|hpp|cs|java|kt|swift|jsx|mjs|cjs|mts|cts|toml|ya?ml|css|scss|less|sql|jsonl|xml|ini|cfg|lock|mel|vex|glsl|hlsl|wgsl)$/i.test(name)) return 'code';
   return detectFileArtifactKind(name).kind;
 }
 
@@ -132,10 +135,16 @@ function rasterType(header: Uint8Array) {
   if (prefix.startsWith('RIFF') && prefix.slice(8, 12) === 'WEBP') return 'image/webp';
 }
 
-export function isPreviewText(file: Pick<AttachedFileRef, 'name' | 'mimeType'>) {
-  const category = attachmentCategory(file.name, file.mimeType);
+function isTextFormat(name: string, mimeType?: string) {
+  const category = attachmentCategory(name, mimeType);
   return category === 'text' || category === 'code' ||
-    (category === 'spreadsheet' && /\.(?:csv|tsv)$/i.test(file.name));
+    (category === 'spreadsheet' && /\.(?:csv|tsv)$/i.test(name));
+}
+
+export function isPreviewText(file: Pick<AttachedFileRef, 'name' | 'mimeType' | 'metadataOnly'> & { path?: string }) {
+  if (file.metadataOnly || !isTextFormat(file.name, file.mimeType)) return false;
+  // A workspace label or MIME type must not turn a binary destination into a text read.
+  return !file.path || (canPreviewChatPath(file.path) && isTextFormat(file.path));
 }
 
 /** Only read the bounded bytes required by the existing CueMesh image/snippet contracts. */
@@ -171,25 +180,45 @@ export function localPlayer(file: AttachedFileRef) {
   if (/^video\/(?:mp4|webm|ogg)$/.test(type)) return 'video';
 }
 
-/** Evaluate the destination, never a display label or a caller-supplied MIME type. */
-export function canPreviewChatPath(path: string) {
-  if (typeof path !== 'string') return false;
-  const normalized = path.trim().replace(/\\/g, '/');
-  const local = normalized.replace(/^[a-z]:\//i, '/');
-  if (!local || local.startsWith('//') || local.split('/').includes('..') ||
-      /[:?\x00-\x1f\x7f]|%[\da-f]{2}/i.test(local) || /\.(?:bat|cmd|ps1|sh|html?|svg|env)$/i.test(local)) return false;
-  return classifyFileExtension(local).isKnownFile || /\.(?:diff|patch)$/i.test(local);
+function isSafeLocalPath(path: string) {
+  const local = path.trim().replace(/\\/g, '/').replace(/^[a-z]:\//i, '/');
+  return !!local && !local.startsWith('//') && !local.split('/').some(part => part.trimEnd() === '..') &&
+    !/[:?<>"|*]|%[\da-f]{2}/i.test(local) && !/[\x00-\x1f\x7f]/.test(path);
 }
 
-/** Validate a local file path or local file:// URI without accepting remote authorities. */
+/** Only for filesystem paths. A literal '#' is part of the filename here. */
+export function canPreviewChatPath(path: string) {
+  if (typeof path !== 'string' || !isSafeLocalPath(path)) return false;
+  const clean = path.trim();
+  if (/[\\/]$|\.(?:bat|cmd|ps1|sh|html?|svg|env)$/i.test(clean)) return false;
+  return classifyFileExtension(clean).isKnownFile || /\.(?:diff|patch)$/i.test(clean);
+}
+
+const driveFileUri = /^file:\/\/(?:(?:localhost)?\/)?[a-z]:\//i;
+const unsafePathEscape = /%(?![\da-f]{2})|%(?:[01][\da-f]|2f|3a|5c|7f)/i;
+
 export function canPreviewChatFileRef(raw: string, normalizedPath: string) {
-  if (typeof raw !== 'string') return false;
+  if (typeof raw !== 'string' || !canPreviewChatPath(normalizedPath)) return false;
   const trimmed = raw.trim();
-  if (/^file:\/\//i.test(trimmed)) {
-    if (!/^file:\/\/(?:\/|localhost\/)/i.test(trimmed) || /[?#]/.test(trimmed)) return false;
-    return canPreviewChatPath(normalizedPath);
+  if (!/^file:/i.test(trimmed)) {
+    return canPreviewChatPath(trimmed) && trimmed.replace(/\\/g, '/') === normalizedPath;
   }
-  return canPreviewChatPath(trimmed);
+  if (!driveFileUri.test(trimmed) || /[?#\\\x00-\x1f\x7f]/.test(trimmed) || unsafePathEscape.test(trimmed)) return false;
+  const file = parseFileReference(trimmed);
+  return !!file?.isAbsolute && file.line === undefined && file.path === normalizedPath;
+}
+
+/** Markdown links can also address local POSIX files and source line anchors. */
+export function canPreviewChatLink(file: ParsedFileRef) {
+  const { raw, path } = file;
+  if (/^[\\/]{2}|[?\x00-\x1f\x7f]/.test(raw) || unsafePathEscape.test(raw)) return false;
+  if (/^file:/i.test(raw)) {
+    if (raw.includes('\\') || !file.isAbsolute) return false;
+    if (!driveFileUri.test(raw) && !/^file:\/\/(?:localhost)?\/(?!\/)/i.test(raw)) return false;
+  }
+  const marker = raw.indexOf('#');
+  if (marker !== -1 && !/^#L?\d+(?:C\d+)?(?:-L?\d+)?$/i.test(raw.slice(marker))) return false;
+  return file.isFolderLike ? isSafeLocalPath(path) : canPreviewChatPath(path);
 }
 
 /** Validate the local destination separately from a Markdown media time fragment. */
@@ -198,10 +227,11 @@ export function canPreviewChatHref(href: string) {
   if (marker < 0) return canPreviewChatPath(href);
   if (marker < 1 || !/^#t=\d+(?:\.\d+)?(?:,\d+(?:\.\d+)?)?$/.test(href.slice(marker))) return false;
   const raw = href.slice(0, marker);
-  if (/^(?:[\\/]|[a-z]+:)|%(?:2f|5c)/i.test(raw)) return false;
+  if (unsafePathEscape.test(raw)) return false;
   try {
     const path = decodeURIComponent(raw);
-    return /\.(?:mp4|webm|mov|m4v)$/i.test(path) && canPreviewChatPath(path);
+    return !/^(?:[\\/]|[a-z]:)/i.test(path.trim()) &&
+      /\.(?:mp4|webm|mov|m4v)$/i.test(path) && canPreviewChatPath(path);
   } catch {
     return false;
   }
@@ -209,7 +239,7 @@ export function canPreviewChatHref(href: string) {
 
 /** OS file associations can execute scripts. Keep code and project files in the host preview. */
 export function canOpenChatPathExternally(path: string) {
-  return canPreviewChatPath(path) && /\.(?:png|jpe?g|webp|gif|bmp|txt|log|pdf|mp3|wav|flac|ogg|m4a|aac|mp4|webm|mov|m4v)$/i.test(path);
+  return canPreviewChatPath(path) && !path.includes('#') && /\.(?:png|jpe?g|webp|gif|bmp|txt|log|pdf|mp3|wav|flac|ogg|m4a|aac|mp4|webm|mov|m4v)$/i.test(path);
 }
 
 export function canOpenWorkspaceFile(file: AttachedFileRef) {

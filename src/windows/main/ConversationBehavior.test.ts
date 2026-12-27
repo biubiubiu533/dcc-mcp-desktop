@@ -181,6 +181,49 @@ describe('mobile conversation and live author', () => {
     expect(find({ 'data-testid': 'muse-failed-indicator' })).toHaveLength(0);
   });
 
+  it('distinguishes an image upload failure from a local file read failure in the thread', () => {
+    const message = turn('images');
+    message.imageRefs = (['uploading', 'ready', 'failed'] as const).map(uploadState => ({
+      id: uploadState, kind: 'upload', name: uploadState + '.png', mimeType: 'image/png',
+      base64Data: 'iVBORw0KGgo=', dataUrl: 'data:image/png;base64,iVBORw0KGgo=', uploadState,
+    }));
+    update({ threads: [thread([message])] });
+    mount();
+    const captions = find({ className: 'dc-caption' }).map(caption =>
+      caption.findByProps({ role: 'status' }).children.join(''));
+    expect(captions).toEqual([
+      expect.stringContaining('chat.attachments.uploading'),
+      expect.stringContaining('chat.attachments.ready'),
+      expect.stringContaining('chat.attachments.uploadFailed'),
+    ]);
+  });
+
+  it.each(['hidden', 'minimal', 'expanded', 'steps_only'] as const)(
+    'keeps confirmed file edits actionable without a text or image reply in %s mode', reasoningDisplayMode => {
+      const open = vi.fn();
+      const result = turn('edit');
+      const file = { id: 'file', name: 'mesh.ts', path: 'src/mesh.ts', tag: '</>' as const };
+      result.steps = [
+        { id: 'write', status: 'running', text: 'Edit mesh', file },
+        { id: 'failed', status: 'failed', text: 'Edit scene', file: { ...file, name: 'scene.ts', path: 'src/scene.ts' } },
+      ];
+      update({ reasoningDisplayMode, threads: [thread([result])], openFileInRightPane: open });
+      mount();
+      const cards = () => find({ 'data-testid': 'turn-file-edits-card' });
+      expect(cards()).toHaveLength(0);
+      update({ threads: [thread([{ ...result, steps: [
+        { ...result.steps[0], status: 'done' },
+        { id: 'other', status: 'done', text: 'Write file', file: { ...file, name: 'result.cmd', path: 'src/result.cmd' } },
+      ] }])] });
+      expect(cards()).toHaveLength(1);
+      const rows = cards()[0].findAllByType('button').filter(button => button.props.disabled !== undefined);
+      expect(rows.map(row => row.props.disabled)).toEqual([false, true]);
+      expect(open).not.toHaveBeenCalled();
+      act(() => rows[0].props.onClick());
+      expect(open).toHaveBeenCalledExactlyOnceWith(file.path, file.name);
+    },
+  );
+
   it('retires a settled empty assistant turn after cancellation instead of leaving a ghost header', () => {
     update({ reasoningDisplayMode: 'hidden', threads: [thread([turn('cancelled')])] });
     mount();

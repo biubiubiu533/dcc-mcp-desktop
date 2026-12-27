@@ -10,9 +10,16 @@ export interface SessionEventPosition {
 /** Ignore identified retransmissions, never equal text. Validate before publishing. */
 export function readEventPage<T extends SessionEventPosition>(
   previous: number,
-  page: { events: T[]; next_after: number },
+  page: { events: T[]; next_after: number; session_id?: string },
   sessionId?: string,
+  consecutiveReplays = 0,
 ) {
+  if (!Number.isSafeInteger(previous) || previous < -1 || !Array.isArray(page?.events)) {
+    throw new Error('CueMesh returned an invalid event cursor');
+  }
+  if (sessionId && page.session_id !== undefined && page.session_id !== sessionId) {
+    throw new Error('CueMesh returned a different session');
+  }
   const events: T[] = [];
   for (const event of page.events) {
     if (sessionId && event.session_id && event.session_id !== sessionId) {
@@ -26,14 +33,13 @@ export function readEventPage<T extends SessionEventPosition>(
     }
     events.push(event);
   }
-  // A delayed short response can consist entirely of older records. Don't
-  // rewind, and don't spin indefinitely on a non-advancing full page.
-  const replay = page.events.length > 0 && page.events.length < eventPageLimit &&
-    !events.length && page.next_after === page.events.at(-1)?.seq;
-  if (!events.length && page.events.length >= eventPageLimit) {
+  // A delayed response may echo either its last record or the requested
+  // cursor. Neither proves that the current stream has been drained.
+  const replay = page.events.length > 0 && !events.length;
+  if (replay && (page.events.length >= eventPageLimit || consecutiveReplays >= 5)) {
     throw new Error('CueMesh event cursor did not advance');
   }
-  const next_after = replay ? previous : page.next_after;
+  const next_after = replay && page.next_after === page.events.at(-1)?.seq ? previous : page.next_after;
   assertEventCursor(previous, { events, next_after });
   return { events, next_after, replay };
 }

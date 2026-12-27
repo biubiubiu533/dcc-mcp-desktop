@@ -1,9 +1,10 @@
 import { acceptedAgentRequest } from '../lib/turnReceipt';
+import { isWorkspaceDocument, previewDocumentForPane } from './workspaceDocument';
 import { RunInputError } from '../api/runAdmission';
 import { startupAgents, type AssistantInventory } from '../lib/assistantReadiness';
 import {
   appendReply, hasPersistedReply, mergeTimelinePages, recordPrompt, retainTimelinePrefix,
-  sameTimelineOwner, timelineInputs, updateLiveHistory,
+  sameTimelineOwner, sameTimelinePrompt, timelineInputs, timelineReply, updateLiveHistory,
 } from '../lib/personalTimeline';
 import { chatPictures, sessionImageIds, sessionPictures } from '../lib/conversationMedia';
 import { belongsToRun } from '../lib/assistantExecution';
@@ -12,7 +13,7 @@ import { commandSummary, publicActivityText, settledSteps } from '../lib/chatAct
 import {
   attachmentLimit, attachmentName, canPreviewChatPath, fileMetadata, isPreviewText, localSelection, readSelection, restoredFiles,
 } from '../lib/chatAttachments';
-import { supportsRuntimeProviderFeature } from '../windows/main/cuemesh/chatRequests';
+import { referenceImageDelivery } from '../windows/main/cuemesh/chatRequests';
 import { matchesBlenderObject, sceneHosts, sceneReadback, sceneSource } from '../lib/sceneOutliner';
 import { blenderObjectLink } from '../lib/blenderObjectLink.mjs';
 import { hostPolicy } from '../vendor/conversation/HostTheme';
@@ -21,6 +22,7 @@ import type { PersonaState } from '../vendor/conversation/Persona';
 import { readCompanionSkin, WORKBENCH_PREFS } from '../lib/companionPreferences';
 import { isVoxySkin } from '../types/workbench';
 import { create } from 'zustand';
+import { shallow } from 'zustand/vanilla/shallow';
 import { resolveAgentHostSurface } from '@auroraview/agent-ui';
 import {
   cuemeshClient,
@@ -2226,6 +2228,26 @@ function matchesInputOwner(owner: ChatInputOwner | undefined, thread?: Workbench
     owner.connection === cuemeshClient.getConnectionRevision());
 }
 
+// Polling recreates metadata records. Local File handles and uploaded image
+// receipts must still match, in the same order, before a retry can use them.
+function sameRetryItems<T>(before: T[] = [], after: T[] = []) {
+  return before.length === after.length && before.every((item, index) => shallow(item, after[index]));
+}
+
+function sameFailedTurn(before: ChatTurn, after: ChatTurn) {
+  return !after.streaming && before.id === after.id && sameTimelinePrompt(before, after) &&
+    shallow(before.inputOwner, after.inputOwner) &&
+    before.agentId === after.agentId && before.replySource?.attempt === after.replySource?.attempt &&
+    before.errorText === after.errorText && before.failedAtMs === after.failedAtMs &&
+    hasReadError(before) === hasReadError(after) && before.userText === after.userText &&
+    before.quotedText === after.quotedText && before.dccRun === after.dccRun &&
+    sameRetryItems(before.referenceImageIds, after.referenceImageIds) &&
+    sameRetryItems(before.userPictures, after.userPictures) &&
+    sameRetryItems(before.fileRefs, after.fileRefs) && sameRetryItems(before.imageRefs, after.imageRefs) &&
+    sameRetryItems(before.feedRefs, after.feedRefs) && sameRetryItems(before.threadRefs, after.threadRefs) &&
+    sameRetryItems(before.dccRefs, after.dccRefs) && sameRetryItems(before.skillChips, after.skillChips);
+}
+
 export function queuedForThread(item: QueuedPrompt, thread?: WorkbenchThread) {
   return !!thread && item.threadId === thread.id && matchesInputOwner(item.inputOwner, thread);
 }
@@ -4030,21 +4052,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const activeId = get().activeThreadId;
     const thread = get().threads.find((t) => t.id === activeId);
     if (!thread || thread.running) return;
-    const failedTurn = thread.turns.find((tr) => tr.id === turnId);
-    if (!failedTurn?.errorText || !matchesInputOwner(failedTurn.inputOwner, thread)) return;
+    const [failedTurn, duplicate] = thread.turns.filter(turn => turn.id === turnId);
+    if (duplicate || !failedTurn?.errorText || failedTurn.streaming || failedTurn.agentId !== thread.agentId ||
+        !matchesInputOwner(failedTurn.inputOwner, thread)) return;
     const connection = cuemeshClient.getConnectionRevision();
-    const retryKey = `${activeId}\0${turnId}\0${connection}`;
+    const retryKey = JSON.stringify([connection, activeId, thread.cuemeshSessionId, thread.agentId, turnId]);
     if (activeRetries.has(retryKey)) return;
-    const failedErrorText = failedTurn.errorText;
     const currentFailure = () => {
       const current = get();
       const owner = current.threads.find(t => t.id === activeId);
       if (current.activeThreadId !== activeId || !owner || owner.running ||
           cuemeshClient.getConnectionRevision() !== connection || owner.agentId !== thread.agentId ||
-          owner.cuemeshSessionId !== thread.cuemeshSessionId) return undefined;
-      const latestTurn = owner.turns.find(t => t.id === turnId);
-      return latestTurn && latestTurn.errorText === failedErrorText &&
-        matchesInputOwner(latestTurn.inputOwner, owner) ? owner : undefined;
+          owner.cuemeshSessionId !== thread.cuemeshSessionId) return;
+      const matches = owner.turns.filter(turn => turn.id === turnId);
+      if (matches.length === 1 && matchesInputOwner(matches[0].inputOwner, owner) &&
+          sameFailedTurn(failedTurn, matches[0])) return owner;
     };
     activeRetries.add(retryKey);
     try {
@@ -4067,7 +4089,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             uploadedSessionId: thread.cuemeshSessionId, uploadedConnection: connection, uploadState: 'ready',
           }));
         } catch {
-          if (get().activeThreadId === activeId) get().showToast(i18n.t('chat.attachments.unavailable'));
+          if (currentFailure()) get().showToast(i18n.t('chat.attachments.unavailable'));
           return;
         }
       }
@@ -4081,14 +4103,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         failedTurn.fileRefs?.map(file => attachmentName(file.name)).join(', ');
       if (!promptText || !currentFailure()) return;
       if (!thread.isDraft) {
-        await cuemeshClient
-          .reconcileSessionUncertainRuns(
+        try {
+          await cuemeshClient.reconcileSessionUncertainRuns(
             thread.cuemeshSessionId,
             'Reconciled before retrying failed turn from desktop workbench',
-          )
-          .catch(() => 0);
+          );
+        } catch {
+          return;
+        }
       }
-      // Reconciliation may finish after a navigation or after a second retry.
+      // Reconciliation can overlap navigation, edits or a timeline refresh.
       const owner = currentFailure();
       if (!owner || !dispatchCatalog(get(), owner)) return;
       set((s) => ({
@@ -5439,7 +5463,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const sharedAttrs: Record<string, unknown> = {
         // CueMesh has one model reference slot. Remaining images are session attachments.
         ...(uploadedImages.length ? { desktop_image_ids: uploadedImages.map(({ id }) => id) } : {}),
-        ...(uploadedImages.length && supportsRuntimeProviderFeature(runtime, 'reference_images')
+        ...(uploadedImages.length && referenceImageDelivery(runtime) !== 'session'
           ? { reference_image_id: uploadedImages[0].id } : {}),
         ...(files.length ? { desktop_file_refs: fileMetadata(files) } : {}),
         ...(turnContextBlock ? { turn_context: turnContextBlock } : {}),
@@ -6394,9 +6418,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const normalizedReq = normalizeWorkspaceFileRequest(filePath);
       let trimmed = normalizedReq.path;
       if (!trimmed) return;
+      const documentPreview = isWorkspaceDocument(trimmed);
 
       // Resolve ellipsis-truncated paths (`.../workspace/report.md:1`) against active workspace files or bound projectDir
-      if (normalizedReq.isEllipsisTruncated || !/^(?:[a-zA-Z]:\/|\/)/.test(trimmed)) {
+      if (!documentPreview && (normalizedReq.isEllipsisTruncated || !/^(?:[a-zA-Z]:\/|\/)/.test(trimmed))) {
         const state = get();
         const suffixLower = trimmed.toLowerCase();
         const matchedWsFile = state.workspaceFiles.find((f) => {
@@ -6417,8 +6442,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         category: 'ui',
         action: 'file.open_request',
         meta: {
-          raw: filePath,
-          normalizedPath: trimmed,
           line: normalizedReq.line,
         },
       });
@@ -6436,12 +6459,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
 
-      const loaded = await cuemeshClient.readWorkspaceFile(trimmed);
+      const loaded = documentPreview
+        ? await previewDocumentForPane(trimmed, normalizedReq.isEllipsisTruncated, get)
+        : await cuemeshClient.readWorkspaceFile(trimmed);
+      if (!loaded) return;
       void cuemeshClient.postTraceLog({
         category: 'file',
         action: 'file.opened_in_container',
-        summary: `Opened ${loaded.name} (${loaded.mediaKind || loaded.ext || 'text'}) in right container`,
-        data: { requestedPath: trimmed, resolvedPath: loaded.path, mediaKind: loaded.mediaKind },
+        summary: 'Opened file in right container',
+        data: { mediaKind: loaded.mediaKind || 'text' },
       });
 
       if (
@@ -6503,7 +6529,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
 
-      if (loaded.ext.toLowerCase() === '.md' || loaded.ext.toLowerCase() === '.mdx') {
+      if (!loaded.readOnly && (loaded.ext.toLowerCase() === '.md' || loaded.ext.toLowerCase() === '.mdx')) {
         const tabId = `tab-editor-workspace-${encodeURIComponent(loaded.path)}`;
         set((s) => {
           const exists = s.rightTabs.some((t) => t.id === tabId);
@@ -6633,8 +6659,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     void cuemeshClient.postTraceLog({
       category: 'presentation',
       action: 'presentation.preview_opened',
-      summary: `Opened presentation "${displayTitle}" in right container`,
-      data: { url: resolvedUrl },
+      summary: 'Opened presentation in right container',
     });
   },
 
@@ -6678,8 +6703,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     void cuemeshClient.postTraceLog({
       category: 'media',
       action: 'media.preview_opened',
-      summary: `Opened ${inferredKind} "${displayTitle}" in right container`,
-      data: { url: resolvedUrl, mediaKind: inferredKind },
+      summary: 'Opened media in right container',
+      data: { mediaKind: inferredKind },
     });
   },
 
@@ -7620,7 +7645,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const prevLaneKey = stateSnap.activeLanes.map((l) => `${l.run_id}:${l.status}`).join('|');
       const active = stateSnap.threads.find(t => t.id === 'personal_voxy-lead');
       if (!active || (tl.session?.id && tl.session.id !== active.cuemeshSessionId) ||
-          tl.event_cursor < active.eventCursor) return;
+          !Number.isSafeInteger(tl.event_cursor) || tl.event_cursor < active.eventCursor) return;
       const currentLanes = lanesRes.active.filter(lane => !isSuppressed(lane.run_id) &&
         ['running', 'queued', 'retry_wait'].includes(lane.status));
       const nextLaneKey = currentLanes.map((l) => `${l.run_id}:${l.status}`).join('|');
@@ -7709,7 +7734,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               !hasReadError(exactPrev) &&
               !exactPrev.streaming &&
               !isLaneActive &&
-              exactPrev.seq === lt.seq && exactPrev.runId === lt.runId &&
+              exactPrev.seq === lt.seq && sameTimelinePrompt(exactPrev, lt) &&
               exactPrev.replySource?.assistantMessageId === lt.replySource?.assistantMessageId &&
               !exactPrev.fileRefs.length && !lt.fileRefs.length && !exactPrev.imageRefs.length &&
               exactPrev.userText === lt.userText &&
@@ -7722,7 +7747,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               return exactPrev;
             }
             const existing = lt.runId ? byRun.get(lt.runId) : exactPrev;
-            if (!existing || !sameTimelineOwner(existing, lt)) {
+            if (!existing || !sameTimelineOwner(existing, lt) || !sameTimelinePrompt(existing, lt)) {
               return isLaneActive ? { ...lt, streaming: true } : lt;
             }
             if (existing.replySource?.supersededMessageId &&
@@ -7735,12 +7760,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               [readError]: hasReadError(existing) && !recovered,
               id: existing.id,
               ...timelineInputs(existing, lt),
-              replySource: lt.replySource ? { ...existing.replySource, ...lt.replySource } : existing.replySource,
+              ...timelineReply(existing, lt),
               interrupted: !isLaneActive && !recovered && existing.interrupted,
               errorText: isLaneActive || recovered ? undefined : lt.errorText ?? existing.errorText,
+              failedAtMs: isLaneActive || recovered ? undefined : existing.failedAtMs,
               dccRun: existing.dccRun,
               streaming: isLaneActive,
-              replyMarkdown: hasPersistedReply(lt) ? lt.replyMarkdown : existing.replyMarkdown,
               thoughtDurationSec:
                 lt.thoughtDurationSec !== '0.0'
                   ? lt.thoughtDurationSec

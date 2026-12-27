@@ -47,24 +47,22 @@ async function pollRun(
   report: ReportExecution,
 ) {
   let failures = 0;
-  let replayRetries = 0;
+  let consecutiveReplays = 0;
   let terminalRun: Run | undefined;
   while (!signal.aborted) {
     const afterTerminalObserved = !!terminalRun;
     let run: Run;
-    let page: SessionEventPage;
+    let page: ReturnType<typeof readEventPage<PromptEvent>>;
     let snapshots: Message[] | undefined;
     let events: PromptEvent[];
     let fullPage: boolean;
-    let replayPage = false;
     try {
-      [run, page] = await load(cursor);
+      let raw: SessionEventPage;
+      [run, raw] = await load(cursor);
       if (signal.aborted) return;
       assertRunOwner(run, runId, sessionId);
-      fullPage = page.events.length >= eventPageLimit;
-      const normalized = readEventPage(cursor, page, sessionId);
-      replayPage = normalized.replay;
-      page = normalized;
+      fullPage = raw.events.length >= eventPageLimit;
+      page = readEventPage(cursor, raw, sessionId, consecutiveReplays);
       events = page.events.filter(event => belongsToRun(event, runId, sessionId));
       if (readHistory && events.some(isAssistantSnapshot)) {
         snapshots = sessionMessages((await readHistory()).messages, sessionId);
@@ -82,15 +80,11 @@ async function pollRun(
     failures = 0;
     cursor = page.next_after;
     if (terminal(run)) terminalRun = run;
-    if (replayPage) {
-      if (replayRetries >= 5) {
-        throw new Error('CueMesh event cursor remained on replay-only page');
-      }
-      replayRetries += 1;
-      await wait(Math.min(100 * 2 ** (replayRetries - 1), 1000), signal);
+    if (page.replay) {
+      await wait(Math.min(100 * 2 ** consecutiveReplays++, 1000), signal);
       continue;
     }
-    replayRetries = 0;
+    consecutiveReplays = 0;
     report(events, terminalRun?.status ?? run.status, fullPage);
     onEvents(events, snapshots);
     if (fullPage) continue;

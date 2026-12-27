@@ -9,6 +9,7 @@ export interface ReplayState {
   cursor: number;
   initialized: boolean;
   restoring: boolean;
+  consecutiveReplays?: number;
   recovered?: RecoveredRun;
   approval?: RunApproval;
   toolContext?: ReturnType<typeof createApprovalToolContext>;
@@ -26,7 +27,15 @@ export async function prepareSessionReplayPage(
   t?: ApprovalDescriptionTranslate,
 ) {
   const fullPage = page.events.length >= eventPageLimit;
-  const normalized = readEventPage(state.cursor, page, sessionId);
+  const normalized = readEventPage(state.cursor, page, sessionId, state.consecutiveReplays);
+  if (normalized.replay) {
+    // The session poller already waits between short pages. Defer all
+    // dependent reads and approval publication until a current page arrives.
+    return {
+      state: { ...state, consecutiveReplays: (state.consecutiveReplays ?? 0) + 1 },
+      history: undefined, approvalEvents: [], restoreComplete: false,
+    };
+  }
   page = normalized;
   let approval = state.approval;
   // Stage context on a copy so a failed dependent read never mutates the caller's state.
@@ -61,7 +70,7 @@ export async function prepareSessionReplayPage(
   };
   const recovered = state.recovered && page.events.length
     ? applyRecoveredRunEvents(state.recovered, page.events, history?.messages, sessionId) : state.recovered;
-  const restoreComplete = state.restoring && !fullPage && !normalized.replay;
+  const restoreComplete = state.restoring && !fullPage;
   if (restoreComplete && approval) {
     const verifiedRunId = approval.run_id;
     const verifiedApprovalId = approval.approval_id;

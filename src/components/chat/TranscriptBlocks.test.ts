@@ -50,6 +50,26 @@ describe('streamed transcript blocks', () => {
     expect(html(block('ag-ui', '{"type":"file-card","path":"docs/report.pdf"}'))).toContain('av-agent-attachment');
   });
 
+  it('keeps unclosed fences inert when their container ends before later blocks', () => {
+    const quote = (text: string) => text.split('\n').map(line => '> ' + line).join('\n');
+    const source = [
+      quote(block('ag-ui', choice, false)), 'Outside the quote',
+      '- ~~~auroraview-tool\n  ' + tool, 'Outside the list',
+      quote('$$\na + b'), 'After math',
+    ].join('\n\n');
+    for (const streaming of [true, false]) {
+      const rendered = html(source, streaming);
+      expect(rendered).not.toMatch(/av-agent-choice|av-agent-activity-card|hidden input|block max-w-full overflow-x-auto/);
+      expect(rendered).toContain('Outside the quote');
+      expect(rendered).toContain('Outside the list');
+      expect(rendered).toContain('After math');
+      expect(rendered).toContain('a + b');
+    }
+    const mixed = html([source, quote(block('ag-ui', choice)), quote('$$\na + b\n$$'), 'Outside'].join('\n\n'), true);
+    expect(mixed.match(/av-agent-choice-card/g)).toHaveLength(1);
+    expect(mixed.match(/block max-w-full overflow-x-auto/g)).toHaveLength(1);
+  });
+
   it('keeps tool arguments private even while a fence is incomplete or malformed', () => {
     for (const snippet of [block('auroraview-tool', tool, false), block('auroraview-tool', tool.slice(0, -2))]) {
       expect(html(snippet, true)).not.toContain('hidden input');

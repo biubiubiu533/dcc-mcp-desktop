@@ -381,8 +381,35 @@ describe('retrying a persisted turn', () => {
   it('dispatches the original request only once when two retries reconcile the same failure', async () => {
     loadFailedTurn('Inspect the mesh', []);
     await Promise.all([get().retryFailedTurn('failed'), get().retryFailedTurn('failed')]);
+    expect(client.reconcileSessionUncertainRuns).toHaveBeenCalledOnce();
     expect(get().sendPrompt).toHaveBeenCalledExactlyOnceWith('Inspect the mesh', expect.objectContaining({ imageRefs: [] }));
     expect(get().threads[0].turns[0].errorText).toBeUndefined();
     expect(get().composerText).toBe('Unsent draft');
+  });
+
+  it('keeps the failure retryable if reconciliation rejects', async () => {
+    loadFailedTurn('Inspect the mesh', []);
+    vi.mocked(client.reconcileSessionUncertainRuns).mockRejectedValueOnce(new Error('Offline'));
+    await get().retryFailedTurn('failed');
+    expect(get().sendPrompt).not.toHaveBeenCalled();
+    expect(get().threads[0].turns[0].errorText).toBe('Interrupted');
+    await get().retryFailedTurn('failed');
+    expect(get().sendPrompt).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { userText: 'Edited' }, { runId: 'replacement' }, { replySource: { attempt: 2 } },
+    { errorText: 'New failure' }, { failedAtMs: 123 }, { errorText: undefined },
+    { referenceImageIds: [ids[0]] }, { skillChips: ['different'] }, { quotedText: 'different' },
+    { inputOwner: { sessionId: 'other', agentId: 'lead', connection: 1 } },
+  ])('does not dispatch stale inputs when the failure changes during reconciliation %#', async change => {
+    loadFailedTurn('Original', []);
+    const retry = get().retryFailedTurn('failed');
+    const owner = get().threads[0];
+    const replacement = { ...owner.turns[0], ...change };
+    store.setState({ threads: [{ ...owner, turns: [replacement] }] });
+    await retry;
+    expect(get().sendPrompt).not.toHaveBeenCalled();
+    expect(get().threads[0].turns[0]).toBe(replacement);
   });
 });

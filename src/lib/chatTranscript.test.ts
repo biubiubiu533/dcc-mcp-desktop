@@ -22,6 +22,75 @@ const history: MessageHistory = {
 const page = (...events: PromptEvent[]) => ({ events, next_after: events.at(-1)!.seq });
 
 describe('CueMesh public transcript replay', () => {
+  it('keeps restoration pending on a replay and accepts a genuinely empty current page', async () => {
+    const state: ReplayState = {
+      cursor: 33, initialized: true, restoring: true, recovered: { runId: run.id, text: 'partial' },
+    };
+    const read = vi.fn(async () => history);
+    const readRun = vi.fn(async () => run);
+    const empty = { events: [], next_after: 33 };
+    expect(readEventPage(33, empty, run.session_id)).toMatchObject({ replay: false });
+    for (const next_after of [32, 33]) {
+      const old = { events: [second], next_after };
+      expect(readEventPage(33, old, run.session_id)).toMatchObject({ events: [], next_after: 33, replay: true });
+      const stale = await prepareSessionReplayPage(state, run.session_id, old, readRun, read);
+      expect(stale.restoreComplete).toBe(false);
+      expect(stale.state.restoring).toBe(true);
+      expect(stale.state.recovered).toBe(state.recovered);
+      const drained = await prepareSessionReplayPage(stale.state, run.session_id, empty, readRun, read);
+      expect(drained.restoreComplete).toBe(true);
+      expect(drained.state.restoring).toBe(false);
+    }
+    expect(readRun).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('waits past a stale terminal tail for the authoritative replacement on the same message', async () => {
+    const rewrite = event(34, 'message.created', snapshot.data);
+    const pages = [page(snapshot), page(second), page(rewrite)];
+    const wait = vi.fn(async (_delay: number) => {});
+    const cursors: number[] = [];
+    const published: string[] = [];
+    let reply: ReturnType<typeof advanceReply> = { text: '' };
+    const final = await watchRun({
+      runId: run.id, sessionId: run.session_id, cursor: 32, signal: new AbortController().signal,
+      load: async cursor => {
+        cursors.push(cursor);
+        return [{ ...run, status: 'completed' }, pages.shift()!];
+      },
+      readHistory: async () => pages.length
+        ? { ...history, messages: [{ ...history.messages[0], content: 'draft' }] } : history,
+      onEvents: (events, messages) => {
+        reply = advanceReply(reply, events, messages);
+        published.push(reply.text);
+      },
+      wait, onDisconnect: vi.fn(), onReconnect: vi.fn(),
+    });
+    expect(final.status).toBe('completed');
+    expect(cursors).toEqual([32, 33, 33]);
+    expect(wait).toHaveBeenCalledOnce();
+    expect(wait.mock.calls[0][0]).toBeGreaterThan(0);
+    expect(published).toEqual(['draft', 'A\nB\n']);
+  });
+
+  it('fails closed after repeated replay pages in both polling and restoration', async () => {
+    const wait = vi.fn(async () => {});
+    const publish = vi.fn();
+    const old = page(second);
+    const terminal = { ...run, status: 'completed' };
+    await expect(watchRun({
+      runId: run.id, sessionId: run.session_id, cursor: 33, signal: new AbortController().signal,
+      load: async () => [terminal, old], onEvents: publish, wait, onDisconnect: vi.fn(), onReconnect: vi.fn(),
+    })).rejects.toThrow(/cursor did not advance/);
+    expect(wait).toHaveBeenCalledTimes(5);
+    expect(publish).not.toHaveBeenCalled();
+    let state: ReplayState = { cursor: 33, initialized: true, restoring: true };
+    const restore = () => prepareSessionReplayPage(state, run.session_id, old, async () => run, async () => history);
+    for (let retry = 0; retry < 5; retry++) state = (await restore()).state;
+    await expect(restore()).rejects.toThrow(/cursor did not advance/);
+    expect(state).toMatchObject({ cursor: 33, restoring: true });
+  });
+
   it('rehydrates the same plan message from real history at 33 and ignores the late event after reconnect', async () => {
     let state: ReplayState = {
       cursor: 30, initialized: true, restoring: false,

@@ -358,6 +358,10 @@
       "imageFailed": "Image generation failed"
     },
     "attachments": {
+      "chooseDocument": "Preview is unavailable here. Use Add content in the composer to choose a local file.",
+      "documentMissing": "File not found. Check the original workspace.",
+      "documentDenied": "File access is unavailable in this workspace. Check your project and permissions.",
+      "documentRetry": "Could not read this file. Check your workspace connection and try again.",
       "limit": "Attach up to {{count}} items per message.",
       "reading": "Reading…",
       "uploading": "Uploading…",
@@ -374,6 +378,7 @@
       "retry": "Retry {{name}}",
       "remove": "Remove {{name}}",
       "download": "Download {{name}}",
+      "adapterReference": "Only the first image is sent for reference. The selected model may not support images.",
       "reference": "The first image is the model reference. Other images are saved in this conversation.",
       "sessionOnly": "Saved to this conversation. Model image input is unconfirmed."
     },

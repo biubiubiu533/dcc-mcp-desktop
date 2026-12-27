@@ -78,6 +78,7 @@ export interface RuntimeEntrypoint {
   configured?: boolean;
   available?: boolean;
   transport?: string;
+  protocol?: string;
   existing_session_only?: boolean;
   runtime_configurable?: boolean;
   stage?: 'stopped' | 'initialized';

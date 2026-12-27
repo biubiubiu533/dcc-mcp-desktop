@@ -32,7 +32,9 @@ beforeEach(() => {
   store.setState({
     threads: [thread(), thread('other')], activeThreadId: session,
     activeAgentId: 'voxy-lead', leadAgentId: 'voxy-lead', composerText: 'Inspect',
-    cuemeshRuntimes: [{ agent_id: 'voxy-lead', runtime_contract: { capabilities: { reference_images: true } } } as never],
+    cuemeshRuntimes: [{ agent_id: 'voxy-lead', runtime_contract: {
+      registered: true, capabilities: { prompt: true, reference_images: true },
+    } } as never],
     modelCatalog: { ...original.modelCatalog, currentModel: 'sonnet', source: 'run_options',
       models: [{ value: 'sonnet', label: 'Sonnet' }] },
     instances: [], showToast: vi.fn(), refreshActiveLanes: vi.fn(), autoFollowDccViewport: false,
@@ -265,6 +267,52 @@ describe('production chat transport with synthetic CueMesh reads', () => {
     await retry;
     expect(get().pendingImages).toEqual([]);
     expect(client.startSessionRun).not.toHaveBeenCalled();
+  });
+
+  it('uses a declared legacy image input even without a known command name', async () => {
+    const acp = { image_input: 'supported', configured: true };
+    store.setState({ cuemeshRuntimes: [{ agent_id: 'voxy-lead', entrypoints: { acp } }] });
+    vi.spyOn(client, 'uploadSessionImage').mockResolvedValue({ id: 'f'.repeat(32) });
+    await get().attachNativeFileList([image(2)]);
+    await get().sendPrompt();
+    const attrs = vi.mocked(client.startSessionRun).mock.calls[0][0].context.attrs;
+    expect(attrs).toMatchObject({ reference_image_id: 'f'.repeat(32) });
+  });
+
+  it.each(['claude-cli', 'codex-app-server'])('sends one reference through the pinned %s adapter', async protocol => {
+    const model = protocol === 'codex-app-server' ? 'gpt-5' : 'sonnet';
+    store.setState({ modelCatalog: { ...get().modelCatalog, currentModel: model, models: [{ value: model, label: model }] },
+      cuemeshRuntimes: [{ agent_id: 'voxy-lead',
+      entrypoints: { acp: { transport: 'command', protocol, configured: true, available: true } } }] });
+    const ids = ['d'.repeat(32), 'e'.repeat(32)];
+    vi.spyOn(client, 'uploadSessionImage').mockResolvedValueOnce({ id: ids[0] }).mockResolvedValueOnce({ id: ids[1] });
+    await get().attachNativeFileList([image(1), image(2)]);
+    await get().sendPrompt();
+    const attrs = vi.mocked(client.startSessionRun).mock.calls[0][0].context.attrs;
+    expect(attrs).toMatchObject({ reference_image_id: ids[0], desktop_image_ids: ids });
+    expect(JSON.stringify(attrs)).not.toContain(png);
+  });
+
+  it.each([
+    { entrypoints: { acp: { image_input: 'unsupported', transport: 'command', protocol: 'claude-cli',
+      configured: true, available: true } } },
+    { runtime_contract: { capabilities: { reference_images: false } },
+      entrypoints: { acp: { image_input: 'supported' } } },
+    { runtime_provider: { registered: false, capabilities: { reference_images: true } } },
+    { runtime_contract: { registered: true, availability: { can_submit: false },
+      capabilities: { prompt: true, reference_images: true } } },
+    { runtime_contract: { registered: true, capabilities: { prompt: true, reference_images: false } } },
+    { runtime_contract: { registered: true, capabilities: { prompt: false, reference_images: true } } },
+    { entrypoints: { acp: { protocol: 'codex-app-server', configured: true, available: false, transport: 'command' } } },
+    { entrypoints: { acp: { protocol: 'claude-cli', configured: true, available: true, transport: 'endpoint' } } },
+  ])('honors explicit denials and unavailable adapters (%#)', async runtime => {
+    store.setState({ cuemeshRuntimes: [{ agent_id: 'voxy-lead', ...runtime }] });
+    vi.spyOn(client, 'uploadSessionImage').mockResolvedValue({ id: 'e'.repeat(32) });
+    await get().attachNativeFileList([image(3)]);
+    await get().sendPrompt();
+    const attrs = vi.mocked(client.startSessionRun).mock.calls[0][0].context.attrs;
+    expect(attrs).not.toHaveProperty('reference_image_id');
+    expect(attrs).toMatchObject({ desktop_image_ids: ['e'.repeat(32)] });
   });
 
   it('uses scoped metadata when the runtime has no confirmed image capability', async () => {

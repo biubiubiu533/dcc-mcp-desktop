@@ -21,6 +21,7 @@ import {
   normalizeWorkspaceMediaUrl,
 } from '../platform/platformAdapter';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
+import { readWorkspaceDocumentPreview } from './workspaceDocumentPreview';
 import { isIncompatibleModelBackendPair, pickCompatibleModel } from '../lib/modelCompatibility';
 import { loadModelPreference, saveModelPreference } from '../lib/modelPreferences';
 import {
@@ -1636,13 +1637,16 @@ export class CueMeshClient {
   }
 
   async getSessionEvents(sessionId: string, after: number, signal?: AbortSignal): Promise<CueMeshEventPage> {
-    const { data } = await this.requestJson<CueMeshEventPage>(
+    const { data } = await this.requestJson<CueMeshEventPage & { session_id?: string }>(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/events.json?after=${after}`, { signal },
     );
-    return {
-      events: Array.isArray(data?.events) ? data.events : [],
-      next_after: typeof data?.next_after === 'number' ? data.next_after : after,
-    };
+    if (!Array.isArray(data?.events) || !Number.isSafeInteger(data.next_after)) {
+      throw new Error('CueMesh returned an invalid event cursor');
+    }
+    if (data.session_id !== undefined && data.session_id !== sessionId) {
+      throw new Error('CueMesh returned a different session');
+    }
+    return { events: data.events, next_after: data.next_after };
   }
 
   watchSessionRun(params: LiveRunOptions & {
@@ -1659,6 +1663,7 @@ export class CueMeshClient {
       const idleWatchdog = new AcpIdleWatchdog(() => watchController.abort());
       let cursor = params.initialCursor;
       let terminalRun: CueMeshRunRecord | null = null;
+      let consecutiveReplays = 0;
       let tick = 0;
       let failures = 0;
       const connection = this.getConnectionRevision();
@@ -1688,17 +1693,15 @@ export class CueMeshClient {
       };
       const terminalStatus = (run: CueMeshRunRecord | null): CueMeshRunRecord | null =>
         run && ['completed', 'failed', 'cancelled'].includes(run.status) ? run : null;
-      let replayRetries = 0;
       try {
         while (!watchController.signal.aborted) {
           const sawTerminalBefore = terminalRun !== null;
           if (this.getConnectionRevision() !== connection) throw new Error('CueMesh connection changed');
-          let page: CueMeshEventPage;
+          let page: ReturnType<typeof readEventPage<CueMeshPromptEvent>>;
           let run: CueMeshRunRecord;
           let matching: CueMeshPromptEvent[];
           let snapshots: CueMeshRawMessage[] | undefined;
           let catchingUp: boolean;
-          let replayPage = false;
           try {
             const checkRun = failures > 0 || tick % 3 === 0 || terminalRun !== null || lastKnownRun?.status !== 'running';
             const [snapshot, raw] = await Promise.all([
@@ -1708,10 +1711,8 @@ export class CueMeshClient {
             if (watchController.signal.aborted) break;
             if (this.getConnectionRevision() !== connection) throw new Error('CueMesh connection changed');
             assertRunOwner(snapshot, params.runId, params.sessionId);
+            page = readEventPage(cursor, raw, params.sessionId, consecutiveReplays);
             catchingUp = raw.events.length >= eventPageLimit;
-            const normalized = readEventPage(cursor, raw, params.sessionId);
-            replayPage = normalized.replay;
-            page = normalized;
             matching = page.events.filter(ev => belongsToRun(ev, params.runId, params.sessionId));
             // A cached running snapshot must not revive a late tool on a terminal run.
             const confirm = !checkRun && matching.some(event =>
@@ -1743,15 +1744,11 @@ export class CueMeshClient {
           if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled') {
             terminalRun = run;
           }
-          if (replayPage) {
-            if (replayRetries >= 5) {
-              throw new Error('CueMesh event cursor remained on replay-only page');
-            }
-            replayRetries += 1;
-            await wait(Math.min(100 * 2 ** (replayRetries - 1), 1000));
+          if (page.replay) {
+            await wait(Math.min(100 * 2 ** consecutiveReplays++, 1000));
             continue;
           }
-          replayRetries = 0;
+          consecutiveReplays = 0;
           report(matching, terminalRun?.status ?? run.status, catchingUp);
           if (matching.length > 0) {
             idleWatchdog.observe(matching);
@@ -2118,6 +2115,22 @@ export class CueMeshClient {
     return body.items;
   }
 
+  async previewWorkspaceDocument(filePath: string, signal?: AbortSignal): Promise<LoadedWorkspaceFile> {
+    const revision = this.getConnectionRevision();
+    const bridge = this.studioBridgeUrl;
+    const assertCurrent = () => {
+      signal?.throwIfAborted();
+      if (revision !== this.getConnectionRevision() || bridge !== this.studioBridgeUrl) {
+        throw new Error('Workspace connection changed');
+      }
+    };
+    const loaded = await readWorkspaceDocumentPreview({
+      base: this.baseUrl, bridge, path: filePath, signal, assertCurrent,
+    });
+    assertCurrent();
+    return this.normalizeWorkspaceFile(loaded);
+  }
+
   async readWorkspaceFile(filePath: string, signal?: AbortSignal): Promise<LoadedWorkspaceFile> {
     const resp = await fetch(
       `${this.studioBridgeUrl}/api/workspace/file?path=${encodeURIComponent(filePath)}`,
@@ -2127,6 +2140,10 @@ export class CueMeshClient {
       throw new Error(`Read file HTTP ${resp.status}`);
     }
     const loaded = (await resp.json()) as LoadedWorkspaceFile;
+    return this.normalizeWorkspaceFile(loaded);
+  }
+
+  private normalizeWorkspaceFile(loaded: LoadedWorkspaceFile): LoadedWorkspaceFile {
     const normalizeEntry = <T extends { mediaUrl?: string | null }>(entry: T): T =>
       entry.mediaUrl ? { ...entry, mediaUrl: normalizeWorkspaceMediaUrl(entry.mediaUrl) } : entry;
     return {

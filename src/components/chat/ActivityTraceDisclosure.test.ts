@@ -12,19 +12,53 @@ import { ActivityTraceDisclosure } from './ActivityTraceDisclosure';
 const step = (id: string, text: string, status: ExecutionStep['status'] = 'done'): ExecutionStep => ({ id, status, text });
 
 describe('public Agent UI activity', () => {
+  it('follows the display mode until a manual toggle, scoped to the current run and session', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    let view: ReturnType<typeof create>;
+    const render = (displayMode: 'minimal' | 'steps_only' | 'expanded', runKey = 'r', sessionId = 's') =>
+      h(ActivityTraceDisclosure, {
+        steps: [step('tool', 'Read mesh')], streaming: false, displayMode, runKey, sessionId,
+      });
+    const toggle = () => view.root.findByProps({ className: 'av-agent-streaming-toggle' });
+    try {
+      act(() => { view = create(render('minimal')); });
+      const button = toggle();
+      expect(button.props['aria-expanded']).toBe(false);
+      act(() => view.update(render('expanded')));
+      expect(toggle()).toBe(button);
+      expect(toggle().props['aria-expanded']).toBe(true);
+      act(() => view.update(render('steps_only')));
+      expect(toggle().props['aria-expanded']).toBe(false);
+      act(() => toggle().props.onClick());
+      act(() => view.update(render('minimal')));
+      expect(toggle().props['aria-expanded']).toBe(true);
+      act(() => view.update(render('minimal', 'next')));
+      expect(toggle().props['aria-expanded']).toBe(false);
+      act(() => view.update(render('expanded', 'next')));
+      act(() => toggle().props.onClick());
+      act(() => view.update(render('expanded', 'next')));
+      expect(toggle().props['aria-expanded']).toBe(false);
+      act(() => view.update(render('expanded', 'next', 'other')));
+      expect(toggle().props['aria-expanded']).toBe(true);
+    } finally {
+      act(() => view?.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('opens a citation only through the host callback and keeps approval steps inactive', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const open = vi.fn();
     let view: ReturnType<typeof create>;
     try {
       act(() => { view = create(h(ActivityTraceDisclosure, {
-        steps: [step('ref', 'Documentation https://docs.example/mesh')], streaming: false,
+        steps: [step('ref', 'Documentation (https://docs.example/mesh_(v2)).')], streaming: false,
         displayMode: 'expanded', onOpenWebLink: open,
       })); });
       const card = view.root.findByType(AgentSourcesCard);
       expect(open).not.toHaveBeenCalled();
       act(() => card.props.onOpenSource(card.props.sources[0]));
-      expect(open).toHaveBeenCalledExactlyOnceWith('https://docs.example/mesh', 'docs.example');
+      expect(open).toHaveBeenCalledExactlyOnceWith('https://docs.example/mesh_(v2)', 'docs.example');
     } finally {
       act(() => view?.unmount());
       vi.unstubAllGlobals();
@@ -92,6 +126,14 @@ describe('public Agent UI activity', () => {
     expect(publicActivities(settled, false)[0]).toMatchObject({ kind: 'command', status: 'failed', exitCode: 2 });
     expect(publicActivities(settledSteps([running], 'cancelled'), false)[0].status).toBe('cancelled');
     expect(publicActivities([running], true)[0].status).toBe('running');
+  });
+
+  it('keeps paired URL delimiters and strips only surrounding punctuation before deduplication', () => {
+    const wiki = 'https://en.wikipedia.org/wiki/Function_(mathematics)';
+    const nested = 'https://docs.example/mesh_(guide_(v2))';
+    const bracketed = 'https://docs.example/mesh[2]';
+    const steps = [step('a', `${wiki} [${wiki}]. (${nested}), [${bracketed}]; https://[::1]!`)];
+    expect(activitySources(steps).map(source => source.url)).toEqual([wiki, nested, bracketed, 'https://[::1]/']);
   });
 
   it('only surfaces bounded web citations without credentials or query tokens', () => {

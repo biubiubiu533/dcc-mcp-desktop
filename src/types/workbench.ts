@@ -820,6 +820,7 @@ export interface DirectoryPreviewEntry {
 
 export interface LoadedWorkspaceFile {
   exists?: boolean;
+  readOnly?: boolean;
   path: string;
   name: string;
   ext: string;
