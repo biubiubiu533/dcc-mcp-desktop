@@ -679,7 +679,9 @@ export function validatePreviewAccessPolicy(candidate, options = {}) {
   if (!isPositiveInt(candidate.retention_days) || candidate.retention_days > PREVIEW_MAX_RETENTION_DAYS) {
     errors.push(`preview candidate must declare bounded retention_days (1..${PREVIEW_MAX_RETENTION_DAYS})`);
   }
-  if (candidate.expires_at !== undefined) {
+  if (candidate.expires_at === undefined) {
+    errors.push('preview candidate must declare expires_at');
+  } else {
     const expiresMs = Date.parse(candidate.expires_at);
     const nowMs = now !== undefined ? Date.parse(now) : Date.now();
     if (Number.isNaN(nowMs)) {
@@ -927,6 +929,9 @@ export function buildFrozenCandidate({
     for (const asset of builtAssets) {
       if (asset.target !== undefined && !Object.hasOwn(platforms, asset.target)) {
         throw new Error(`Artifact ${asset.name} declares target ${asset.target} missing from updaterManifest.platforms`);
+      }
+      if (asset.target !== undefined && builtAssets.filter((other) => other.target === asset.target).length > 1) {
+        throw new Error(`Multiple artifacts declare updater target ${asset.target}`);
       }
     }
   }

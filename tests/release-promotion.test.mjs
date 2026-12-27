@@ -193,6 +193,7 @@ test('preview stays team-private, retention-bounded, non-anonymous, and absent f
   const { candidate: rawCandidate, bytesByName } = makeCandidate({ channel: 'preview', version: '0.1.18-preview.1', commit });
   const candidate = {
     ...rawCandidate,
+    expires_at: '2027-01-05T00:00:00Z',
     review: {
       status: 'approved',
       reviewer: 'release-reviewer',
@@ -206,6 +207,7 @@ test('preview stays team-private, retention-bounded, non-anonymous, and absent f
   };
   const isolated = verifyPreviewIsolation(candidate, {
     anonymousAccessible: false,
+    now: '2026-12-27T01:00:00Z',
     publicFeeds: {
       stable: makeStablePointer('0.1.17'),
       nightly: { tag: 'nightly', version: '0.1.17', assets: [] },
@@ -904,6 +906,13 @@ test('Slice 2a: validatePreviewAccessPolicy enforces review binding, auth policy
   );
   assert.equal(
     validatePreviewAccessPolicy(
+      { ...basePreview, expires_at: undefined },
+      { now: '2026-12-27T01:00:00Z' },
+    ).valid,
+    false,
+  );
+  assert.equal(
+    validatePreviewAccessPolicy(
       { ...basePreview, expires_at: '2099-01-01T00:00:00Z' },
       { now: '2026-12-27T01:00:00Z' },
     ).valid,
@@ -1089,6 +1098,25 @@ test('Slice 2a: buildFrozenCandidate round-trips through validateFrozenCandidate
       ],
     }),
     /missing from updaterManifest\.platforms/,
+  );
+  const dupName = `DCC.Buddy_${version}_x64-dup-setup.exe`;
+  const dupSha = 'e'.repeat(64);
+  assert.throws(
+    () => buildFrozenCandidate({
+      ...baseArgs,
+      sha256sums: `${sha256sums}\n${dupSha}  ${dupName}`,
+      artifacts: [
+        ...baseArgs.artifacts,
+        {
+          asset_id: '9998',
+          name: dupName,
+          size: 123,
+          url: `${RELEASE_DOWNLOAD_BASE}/${tag}/${dupName}`,
+          target: 'windows-x86_64',
+        },
+      ],
+    }),
+    /Multiple artifacts declare updater target windows-x86_64/,
   );
 });
 
