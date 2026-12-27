@@ -1,4 +1,4 @@
-import { memo, useMemo } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AgentActivityList } from '@auroraview/agent-ui';
 import { AgentSourcesCard, AgentStreamingCard } from '@auroraview/agent-ui/streaming-cards';
@@ -34,6 +34,7 @@ export const ActivityTraceDisclosure = memo(function ActivityTraceDisclosure({
   const active = status === 'running' || status === 'thinking' || status === 'streaming';
   const activities = useMemo(() => publicActivities(visible, active), [visible, active]);
   const sources = useMemo(() => activitySources(visible), [visible]);
+  const [toggle, setToggle] = useState<{ mode: ReasoningDisplayMode; expanded: boolean } | null>(null);
   if (displayMode === 'hidden' || (!streaming && !visible.length)) return null;
 
   const current = activities.find(item => item.status === 'running');
@@ -51,12 +52,15 @@ export const ActivityTraceDisclosure = memo(function ActivityTraceDisclosure({
   const collapse = t('chat.activity.collapse');
   const paused = activity === 'waiting' ? t('personaStatus.waiting') : t('chat.activity.interrupted');
 
+  const expanded = toggle?.mode === displayMode ? toggle.expanded : displayMode === 'expanded';
+
   return <div data-testid="activity-trace-disclosure" data-streaming={active} className="min-w-0">
     <AgentStreamingCard key={JSON.stringify([sessionId, runKey])} title={title}
       icon={<Icon size={14} />} status={status} variant="borderless"
       badge={active && visible.length ? `${completed}/${visible.length}` : undefined}
       liveClock={active} clockKey={runKey} elapsedMs={!active && duration > 0 ? duration * 1000 : undefined}
-      collapsible={visible.length > 0} defaultExpanded={displayMode === 'expanded'}
+      collapsible={visible.length > 0} expanded={expanded}
+      onExpandedChange={next => setToggle({ mode: displayMode, expanded: next })}
       labels={{
         thinking: t('personaStatus.thinking'), streaming: t('personaStatus.speaking'),
         running: t(`personaStatus.${activity}`), paused, done: t('personaStatus.success'),

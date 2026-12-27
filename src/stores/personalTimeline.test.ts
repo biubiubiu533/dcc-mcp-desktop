@@ -164,6 +164,20 @@ describe('personal timeline windows', () => {
     expect(updateLiveHistory(result, parse([messages[0]])[0]).replyPictures).toEqual(result.replyPictures);
   });
 
+  it('keeps newer streamed deltas when a timeline poll returns an older snapshot of the same message', () => {
+    const row = { ...messages[1], id: 'm1', content: 'A' };
+    const [persisted] = parse([messages[0], row]);
+    const live = {
+      ...persisted,
+      streaming: true,
+      replyMarkdown: 'AB',
+      replySource: { assistantMessageId: 'm1', event: { seq: 40, id: 'event-40' } },
+    };
+    const merged = updateLiveHistory(live, persisted);
+    expect(merged.replyMarkdown).toBe('AB');
+    expect(merged.replySource?.assistantMessageId).toBe('m1');
+  });
+
   it('keeps parallel prompts in their original positions even when replies arrive in reverse order', () => {
     const rows = [messages[0], messages[2], messages[3], messages[1]]
       .map((message, i) => ({ ...message, seq: i + 1 }));

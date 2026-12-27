@@ -53,12 +53,33 @@ export function publicActivities(steps: readonly ExecutionStep[], active: boolea
   });
 }
 
+function trimCitationUrl(raw: string): string {
+  let result = raw;
+  while (result.length > 0) {
+    const last = result[result.length - 1];
+    if (/[.,;:!?]/.test(last)) {
+      result = result.slice(0, -1);
+      continue;
+    }
+    if (last === ')' && (result.split(')').length > result.split('(').length)) {
+      result = result.slice(0, -1);
+      continue;
+    }
+    if (last === ']' && (result.split(']').length > result.split('[').length)) {
+      result = result.slice(0, -1);
+      continue;
+    }
+    break;
+  }
+  return result;
+}
+
 export function activitySources(steps: readonly ExecutionStep[]): AgentSourceItem[] {
   const sources = new Map<string, AgentSourceItem>();
   for (const step of steps) {
     for (const [raw] of step.text.matchAll(/https?:\/\/[^\s<>"']+/gi)) {
       try {
-        const url = new URL(raw.replace(/[.,;:!?)\]]+$/, ''));
+        const url = new URL(trimCitationUrl(raw));
         if (url.username || url.password || url.search || url.hash || url.href.length > 2048) continue;
         sources.set(url.href, { id: url.href, title: url.hostname, url: url.href });
         if (sources.size === 12) return [...sources.values()];

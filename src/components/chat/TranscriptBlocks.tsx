@@ -6,27 +6,32 @@ import { canPreviewChatPath } from '../../lib/chatAttachments';
 /** Mark unclosed fences in the parsed source, not by inspecting their JSON. */
 export function markOpenBlocks() {
   return (tree: Root, file: { value: string | Uint8Array }) => {
-    if (typeof file.value !== 'string') return;
-    let container: Parent = tree;
-    let last = container.children.at(-1);
-    while (last && 'children' in last) {
-      container = last;
-      last = container.children.at(-1);
-    }
-    if (!last?.position || (last.type !== 'code' && last.type !== 'math')) return;
-    const text = file.value.slice(last.position.start.offset, last.position.end.offset);
-    const opening = /^ *(\x60{3,}|~{3,}|[$]{2,})/.exec(text)?.[1];
-    if (!opening) return;
-    const end = text.slice(text.lastIndexOf('\n') + 1).replace(/^(?:[ \t]*>)+/, '').trim();
-    if (text.includes('\n') && end.startsWith(opening) && [...end].every(ch => ch === opening[0])) return;
-    if (last.type === 'math') {
-      // remark-math emits its own pre/code subtree. Keep a partial expression
-      // as inert source until its closing delimiter is in the received text.
-      container.children[container.children.length - 1] = { type: 'code', value: text };
-      return;
-    }
-    const data = last.data ??= {};
-    data.hProperties = { ...data.hProperties, 'data-incomplete': 'true' };
+    const source = file.value;
+    if (typeof source !== 'string') return;
+    const visit = (container: Parent) => {
+      for (let index = 0; index < container.children.length; index += 1) {
+        const node = container.children[index];
+        if ('children' in node) {
+          visit(node as Parent);
+          continue;
+        }
+        if (!node.position || (node.type !== 'code' && node.type !== 'math')) continue;
+        const text = source.slice(node.position.start.offset, node.position.end.offset);
+        const opening = /^ *(\x60{3,}|~{3,}|[$]{2,})/.exec(text)?.[1];
+        if (!opening) continue;
+        const end = text.slice(text.lastIndexOf('\n') + 1).replace(/^(?:[ \t]*>)+/, '').trim();
+        if (text.includes('\n') && end.startsWith(opening) && [...end].every(ch => ch === opening[0])) continue;
+        if (node.type === 'math') {
+          // remark-math emits its own pre/code subtree. Keep a partial expression
+          // as inert source until its closing delimiter is in the received text.
+          container.children[index] = { type: 'code', value: text };
+          continue;
+        }
+        const data = node.data ??= {};
+        data.hProperties = { ...data.hProperties, 'data-incomplete': 'true' };
+      }
+    };
+    visit(tree);
   };
 }
 

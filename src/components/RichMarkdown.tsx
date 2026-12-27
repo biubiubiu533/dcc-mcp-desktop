@@ -20,7 +20,7 @@ import remarkGfm from 'remark-gfm';
 import { ImageDownload } from './chat/ChatAttachments';
 import remarkMath from 'remark-math';
 import { AgentActivityList, AgentAttachmentCard, AgentDiffPreview, parseAgentActivityFences } from '@auroraview/agent-ui';
-import { attachmentName, canOpenChatPathExternally, canPreviewChatHref, canPreviewChatPath } from '../lib/chatAttachments';
+import { attachmentName, canOpenChatPathExternally, canPreviewChatFileRef, canPreviewChatHref, canPreviewChatPath } from '../lib/chatAttachments';
 import { publicActivityText } from '../lib/chatActivity';
 import { MathExpression, markOpenBlocks, safeWidget } from './chat/TranscriptBlocks';
 import {
@@ -553,7 +553,7 @@ function CodeBlockCard({
       const cleanType = (parsed.type || '').replace(/^(?:a2ui|ag-ui|agui)[.:/_-]/i, '');
       if (cleanType === 'file-card' && typeof parsed.path === 'string') {
         const file = parseFileReference(parsed.path);
-        const supported = file && canPreviewChatPath(parsed.path);
+        const supported = file && canPreviewChatFileRef(parsed.path, file.path);
         const name = attachmentName(file?.basename || parsed.path);
         return <AgentAttachmentCard compact
           attachment={{

@@ -126,6 +126,9 @@ describe('CueMesh public transcript replay', () => {
 
   it('preserves cursor validation, attempt isolation, replacement whitespace and cancellation', () => {
     expect(readEventPage(30, page(first, second, second), 'synthetic').events).toEqual([first, second]);
+    expect(readEventPage(30, page(first, second, second), 'synthetic').replay).toBe(false);
+    expect(readEventPage(32, page(first, second), 'synthetic')).toEqual({ events: [], next_after: 32, replay: true });
+    expect(readEventPage(32, { events: [], next_after: 32 }, 'synthetic')).toEqual({ events: [], next_after: 32, replay: false });
     expect(() => readEventPage(30, page(first, { ...first, id: 'other' }), 'synthetic')).toThrow(/cursor/);
     expect(() => readEventPage(31, page(first), 'other')).toThrow(/session/);
     expect(() => readEventPage(32, page(...Array(128).fill(second)), 'synthetic')).toThrow(/advance/);

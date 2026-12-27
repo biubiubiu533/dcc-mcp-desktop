@@ -35,7 +35,7 @@ export function readEventPage<T extends SessionEventPosition>(
   }
   const next_after = replay ? previous : page.next_after;
   assertEventCursor(previous, { events, next_after });
-  return { events, next_after };
+  return { events, next_after, replay };
 }
 
 export function assertEventCursor(previous: number, page: { events: readonly { seq: number }[]; next_after: number }) {

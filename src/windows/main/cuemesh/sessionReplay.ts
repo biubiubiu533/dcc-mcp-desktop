@@ -26,7 +26,8 @@ export async function prepareSessionReplayPage(
   t?: ApprovalDescriptionTranslate,
 ) {
   const fullPage = page.events.length >= eventPageLimit;
-  page = readEventPage(state.cursor, page, sessionId);
+  const normalized = readEventPage(state.cursor, page, sessionId);
+  page = normalized;
   let approval = state.approval;
   // Stage context on a copy so a failed dependent read never mutates the caller's state.
   const toolContext = createApprovalToolContext();
@@ -60,7 +61,7 @@ export async function prepareSessionReplayPage(
   };
   const recovered = state.recovered && page.events.length
     ? applyRecoveredRunEvents(state.recovered, page.events, history?.messages, sessionId) : state.recovered;
-  const restoreComplete = state.restoring && !fullPage;
+  const restoreComplete = state.restoring && !fullPage && !normalized.replay;
   if (restoreComplete && approval) {
     const verifiedRunId = approval.run_id;
     const verifiedApprovalId = approval.approval_id;

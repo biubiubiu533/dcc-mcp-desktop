@@ -42,6 +42,7 @@ export function resolveAssistantTurnPresentation({
   // visible; non-hidden trace emptiness is governed by `hasVisibleTrace`.
   const hasFailedSteps = turn.steps.some(step => step.status === 'failed' && !step.cancelled);
   const hasGeneratedImages = turn.steps.some((step) => Boolean(step.generatedImage));
+  const hasEditedFiles = turn.steps.some((step) => step.status === 'done' && Boolean(step.file));
   const hasReplyPictures = Boolean(turn.replyPictures?.length);
   const hasReplyText = Boolean(turn.replyMarkdown);
   const showStatusPill = Boolean(turn.streaming && turn.reconnecting) ||
@@ -65,7 +66,8 @@ export function resolveAssistantTurnPresentation({
     Boolean(turn.errorText) ||
     hasVisibleTrace ||
     showFailureCard ||
-    hasGeneratedImages;
+    hasGeneratedImages ||
+    hasEditedFiles;
   const showReply = hasReplyText || hasReplyPictures || Boolean(turn.errorText) || hasGeneratedImages;
   const showTrace = reasoningDisplayMode !== 'hidden' && hasVisibleTrace;
   return {

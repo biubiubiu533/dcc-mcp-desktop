@@ -508,7 +508,8 @@ const TurnItem = memo(function TurnItem({
                       return <>
                         {image && <span role="status" className="min-w-0 truncate text-xs">
                           {image.mimeType} · {Math.ceil(imageCard(image).sizeBytes! / 1024)} KB
-                          {image.uploadState && ' · ' + t(`chat.attachments.${image.uploadState}`)}
+                          {image.uploadState && ' · ' + t(image.uploadState === 'failed'
+                            ? 'chat.attachments.uploadFailed' : `chat.attachments.${image.uploadState}`)}
                         </span>}
                         <ImageDownload src={src} name={alt} />
                         <button type="button" className="shrink-0 whitespace-nowrap"
@@ -855,74 +856,6 @@ const TurnItem = memo(function TurnItem({
               />
             )}
 
-            {editedFiles.length > 0 && (
-              <div
-                data-testid="turn-file-edits-card"
-                className="mt-3 overflow-hidden rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)]"
-              >
-                <div className="flex items-center justify-between gap-2 border-b border-[var(--dcc-divider)] px-3.5 py-2">
-                  <div className="flex min-w-0 items-center gap-2 text-[12px]">
-                    <FileCode2 size={14} strokeWidth={1.65} className="shrink-0 text-[var(--dcc-muted)]" />
-                    <span className="font-medium text-[var(--dcc-text)]">
-                      已编辑 {editedFiles.length} 个文件
-                    </span>
-                    {(editedTotals.added > 0 || editedTotals.removed > 0) && (
-                      <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px]">
-                        <span className="text-[var(--dcc-connected)]">+{editedTotals.added}</span>
-                        <span className="text-[var(--dcc-failed)]">-{editedTotals.removed}</span>
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="turn-view-diff-btn"
-                    onClick={() => openCodeReviewDiffTab()}
-                    className="inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-secondary)] transition-all hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] active:scale-[0.97]"
-                  >
-                    <FileDiff size={12} strokeWidth={1.65} className="shrink-0" />
-                    <span>查看变更</span>
-                  </button>
-                </div>
-                <div className="divide-y divide-[var(--dcc-divider)]/60">
-                  {(showAllEditedFiles ? editedFiles : editedFiles.slice(0, 4)).map((file) => (
-                    <button
-                      key={file.path}
-                      type="button"
-                      disabled={!canPreviewChatPath(file.path)}
-                      onClick={() => void openFileInRightPane(file.path, attachmentName(file.name || file.path))}
-                      className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-[12px] transition-colors hover:bg-[var(--dcc-hover)]"
-                    >
-                      <span className="flex min-w-0 flex-1 items-center gap-2">
-                        <FileCode2 size={13} strokeWidth={1.6} className="shrink-0 text-[var(--dcc-muted)]" />
-                        <span className="min-w-0 truncate font-mono-tabular text-[11.5px] text-[var(--dcc-secondary)]">
-                          {attachmentName(file.name || file.path)}
-                        </span>
-                      </span>
-                      <span className="inline-flex shrink-0 items-center gap-1.5 font-mono-tabular text-[11px]">
-                        <span className="text-[var(--dcc-connected)]">+{file.added}</span>
-                        <span className="text-[var(--dcc-failed)]">-{file.removed}</span>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-                {editedFiles.length > 4 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAllEditedFiles((v) => !v)}
-                    className="flex w-full items-center gap-1 border-t border-[var(--dcc-divider)] px-3.5 py-1.5 text-[11px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-                  >
-                    <span>
-                      {showAllEditedFiles ? '收起文件列表' : `再显示 ${editedFiles.length - 4} 个文件`}
-                    </span>
-                    <ChevronDown
-                      size={11}
-                      className={`transition-transform ${showAllEditedFiles ? 'rotate-180' : ''}`}
-                    />
-                  </button>
-                )}
-              </div>
-            )}
-
             {turn.errorText && classifiedFailure && (
               <div
                 data-testid="failed-turn-recovery-card"
@@ -972,6 +905,74 @@ const TurnItem = memo(function TurnItem({
                   </div>
                 </div>
               </div>
+            )}
+          </div>
+        )}
+
+        {editedFiles.length > 0 && (
+          <div
+            data-testid="turn-file-edits-card"
+            className="mt-3 overflow-hidden rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)]"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--dcc-divider)] px-3.5 py-2">
+              <div className="flex min-w-0 items-center gap-2 text-[12px]">
+                <FileCode2 size={14} strokeWidth={1.65} className="shrink-0 text-[var(--dcc-muted)]" />
+                <span className="font-medium text-[var(--dcc-text)]">
+                  已编辑 {editedFiles.length} 个文件
+                </span>
+                {(editedTotals.added > 0 || editedTotals.removed > 0) && (
+                  <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px]">
+                    <span className="text-[var(--dcc-connected)]">+{editedTotals.added}</span>
+                    <span className="text-[var(--dcc-failed)]">-{editedTotals.removed}</span>
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                data-testid="turn-view-diff-btn"
+                onClick={() => openCodeReviewDiffTab()}
+                className="inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-secondary)] transition-all hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] active:scale-[0.97]"
+              >
+                <FileDiff size={12} strokeWidth={1.65} className="shrink-0" />
+                <span>查看变更</span>
+              </button>
+            </div>
+            <div className="divide-y divide-[var(--dcc-divider)]/60">
+              {(showAllEditedFiles ? editedFiles : editedFiles.slice(0, 4)).map((file) => (
+                <button
+                  key={file.path}
+                  type="button"
+                  disabled={!canPreviewChatPath(file.path)}
+                  onClick={() => void openFileInRightPane(file.path, attachmentName(file.name || file.path))}
+                  className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-[12px] transition-colors hover:bg-[var(--dcc-hover)]"
+                >
+                  <span className="flex min-w-0 flex-1 items-center gap-2">
+                    <FileCode2 size={13} strokeWidth={1.6} className="shrink-0 text-[var(--dcc-muted)]" />
+                    <span className="min-w-0 truncate font-mono-tabular text-[11.5px] text-[var(--dcc-secondary)]">
+                      {attachmentName(file.name || file.path)}
+                    </span>
+                  </span>
+                  <span className="inline-flex shrink-0 items-center gap-1.5 font-mono-tabular text-[11px]">
+                    <span className="text-[var(--dcc-connected)]">+{file.added}</span>
+                    <span className="text-[var(--dcc-failed)]">-{file.removed}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+            {editedFiles.length > 4 && (
+              <button
+                type="button"
+                onClick={() => setShowAllEditedFiles((v) => !v)}
+                className="flex w-full items-center gap-1 border-t border-[var(--dcc-divider)] px-3.5 py-1.5 text-[11px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                <span>
+                  {showAllEditedFiles ? '收起文件列表' : `再显示 ${editedFiles.length - 4} 个文件`}
+                </span>
+                <ChevronDown
+                  size={11}
+                  className={`transition-transform ${showAllEditedFiles ? 'rotate-180' : ''}`}
+                />
+              </button>
             )}
           </div>
         )}

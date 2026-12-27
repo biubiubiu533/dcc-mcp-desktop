@@ -93,16 +93,25 @@ export function updateLiveHistory(live: TimelineTurn, persisted: TimelineTurn): 
   if (!sameTimelineOwner(live, persisted)) return persisted;
   if (live === persisted || (live.replySource?.supersededMessageId &&
       live.replySource.supersededMessageId === persisted.replySource?.assistantMessageId)) return live;
+  const hasReply = hasPersistedReply(persisted);
+  const keepStreamedText = Boolean(
+    live.streaming &&
+    hasReply &&
+    live.replySource?.assistantMessageId &&
+    live.replySource.assistantMessageId === persisted.replySource?.assistantMessageId &&
+    live.replyMarkdown.length > persisted.replyMarkdown.length &&
+    live.replyMarkdown.startsWith(persisted.replyMarkdown),
+  );
   return {
     ...live,
     ...timelineInputs(live, persisted),
     [page]: persisted[page] ?? live[page],
     seq: persisted.seq ?? live.seq,
     source: persisted.source || live.source,
-    replySource: hasPersistedReply(persisted)
+    replySource: hasReply
       ? { ...live.replySource, assistantMessageId: persisted.replySource?.assistantMessageId } : live.replySource,
-    replyMarkdown: hasPersistedReply(persisted) ? persisted.replyMarkdown : live.replyMarkdown,
-    replyPictures: hasPersistedReply(persisted) ? persisted.replyPictures : live.replyPictures,
+    replyMarkdown: hasReply && !keepStreamedText ? persisted.replyMarkdown : live.replyMarkdown,
+    replyPictures: hasReply ? persisted.replyPictures : live.replyPictures,
   };
 }
 

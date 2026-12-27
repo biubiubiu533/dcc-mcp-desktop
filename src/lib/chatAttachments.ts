@@ -14,7 +14,9 @@ export function attachmentName(value: string) {
   if (/%(?:2f|5c)/i.test(value)) {
     try { value = decodeURIComponent(value); } catch { return 'file'; }
   }
-  const name = value.split(/[?#]/, 1)[0].split(/[\\/]/).at(-1) ?? '';
+  const hasUriScheme = /^[a-z][a-z0-9+.-]*:/i.test(value);
+  const withoutQueryOrFragment = hasUriScheme ? value.split(/[?#]/, 1)[0] : value.split('?', 1)[0];
+  const name = withoutQueryOrFragment.split(/[\\/]/).at(-1) ?? '';
   return name.replace(/[\x00-\x1f\x7f<>:"|*\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 180) || 'file';
 }
 
@@ -68,7 +70,7 @@ export function attachmentCategory(name: string, mimeType?: string): Category {
   }
   if (/\.(?:mp3|wav|ogg|m4a|flac)$/i.test(name)) return 'audio';
   if (/\.(?:txt|log|md)$/i.test(name)) return 'text';
-  if (/\.(?:diff|patch|c|h|cs|java|jsx|css|sql)$/i.test(name)) return 'code';
+  if (/\.(?:diff|patch|c|h|cs|java|jsx|mjs|cjs|mts|cts|css|scss|less|sql|xml|toml|ya?ml|ini|cfg|jsonl|mel|vex|glsl|hlsl|wgsl)$/i.test(name)) return 'code';
   return detectFileArtifactKind(name).kind;
 }
 
@@ -175,14 +177,25 @@ export function canPreviewChatPath(path: string) {
   const normalized = path.trim().replace(/\\/g, '/');
   const local = normalized.replace(/^[a-z]:\//i, '/');
   if (!local || local.startsWith('//') || local.split('/').includes('..') ||
-      /[:?#\x00-\x1f\x7f]|%[\da-f]{2}/i.test(local) || /\.(?:bat|cmd|ps1|sh|html?|svg|env)$/i.test(local)) return false;
+      /[:?\x00-\x1f\x7f]|%[\da-f]{2}/i.test(local) || /\.(?:bat|cmd|ps1|sh|html?|svg|env)$/i.test(local)) return false;
   return classifyFileExtension(local).isKnownFile || /\.(?:diff|patch)$/i.test(local);
+}
+
+/** Validate a local file path or local file:// URI without accepting remote authorities. */
+export function canPreviewChatFileRef(raw: string, normalizedPath: string) {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (/^file:\/\//i.test(trimmed)) {
+    if (!/^file:\/\/(?:\/|localhost\/)/i.test(trimmed) || /[?#]/.test(trimmed)) return false;
+    return canPreviewChatPath(normalizedPath);
+  }
+  return canPreviewChatPath(trimmed);
 }
 
 /** Validate the local destination separately from a Markdown media time fragment. */
 export function canPreviewChatHref(href: string) {
-  if (canPreviewChatPath(href)) return true;
   const marker = href.indexOf('#');
+  if (marker < 0) return canPreviewChatPath(href);
   if (marker < 1 || !/^#t=\d+(?:\.\d+)?(?:,\d+(?:\.\d+)?)?$/.test(href.slice(marker))) return false;
   const raw = href.slice(0, marker);
   if (/^(?:[\\/]|[a-z]+:)|%(?:2f|5c)/i.test(raw)) return false;

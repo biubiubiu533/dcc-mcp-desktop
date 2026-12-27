@@ -1688,6 +1688,7 @@ export class CueMeshClient {
       };
       const terminalStatus = (run: CueMeshRunRecord | null): CueMeshRunRecord | null =>
         run && ['completed', 'failed', 'cancelled'].includes(run.status) ? run : null;
+      let replayRetries = 0;
       try {
         while (!watchController.signal.aborted) {
           const sawTerminalBefore = terminalRun !== null;
@@ -1697,6 +1698,7 @@ export class CueMeshClient {
           let matching: CueMeshPromptEvent[];
           let snapshots: CueMeshRawMessage[] | undefined;
           let catchingUp: boolean;
+          let replayPage = false;
           try {
             const checkRun = failures > 0 || tick % 3 === 0 || terminalRun !== null || lastKnownRun?.status !== 'running';
             const [snapshot, raw] = await Promise.all([
@@ -1707,7 +1709,9 @@ export class CueMeshClient {
             if (this.getConnectionRevision() !== connection) throw new Error('CueMesh connection changed');
             assertRunOwner(snapshot, params.runId, params.sessionId);
             catchingUp = raw.events.length >= eventPageLimit;
-            page = readEventPage(cursor, raw, params.sessionId);
+            const normalized = readEventPage(cursor, raw, params.sessionId);
+            replayPage = normalized.replay;
+            page = normalized;
             matching = page.events.filter(ev => belongsToRun(ev, params.runId, params.sessionId));
             // A cached running snapshot must not revive a late tool on a terminal run.
             const confirm = !checkRun && matching.some(event =>
@@ -1736,15 +1740,24 @@ export class CueMeshClient {
           lastKnownRun = run;
           tick += 1;
           cursor = page.next_after;
+          if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled') {
+            terminalRun = run;
+          }
+          if (replayPage) {
+            if (replayRetries >= 5) {
+              throw new Error('CueMesh event cursor remained on replay-only page');
+            }
+            replayRetries += 1;
+            await wait(Math.min(100 * 2 ** (replayRetries - 1), 1000));
+            continue;
+          }
+          replayRetries = 0;
           report(matching, terminalRun?.status ?? run.status, catchingUp);
           if (matching.length > 0) {
             idleWatchdog.observe(matching);
             params.onEvents(matching, cursor, snapshots);
           }
           if (!terminalRun && !catchingUp) idleWatchdog.arm();
-          if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled') {
-            terminalRun = run;
-          }
           if (catchingUp) continue;
           if (terminalRun && sawTerminalBefore) {
             return terminalRun;

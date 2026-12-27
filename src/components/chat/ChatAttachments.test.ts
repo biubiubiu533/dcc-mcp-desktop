@@ -7,7 +7,8 @@ import { readReference } from '../../windows/main/cuemesh/ReferenceImage';
 import { SessionImageGallery } from '../SessionImageGallery';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import {
-  attachmentCaption, attachmentCategory, attachmentName, canOpenWorkspaceFile, fileCard, fileMetadata,
+  attachmentCaption, attachmentCategory, attachmentName, canOpenWorkspaceFile, canPreviewChatFileRef,
+  canPreviewChatHref, canPreviewChatPath, fileCard, fileMetadata,
   imageCard, isPreviewText, localPlayer, publicFileLabel, localSelection, readSelection, restoredFiles,
 } from '../../lib/chatAttachments';
 import type { AttachedFileRef, AttachedImageRef } from '../../types/workbench';
@@ -78,6 +79,25 @@ describe('DCC Buddy attachment projection', () => {
     const render = (src: string, name: string) => renderToStaticMarkup(h(ImageDownload, { src, name }));
     expect(render('data:image/png;base64,PGh0bWw+', 'fake.png')).toBe('');
     expect(render('data:image/png;base64,iVBORw0KGgo=', 'private/fake.cmd')).toContain('download="fake.cmd.png"');
+  });
+
+  it('preserves literal hashes in filenames and local paths while keeping URI checks strict', () => {
+    expect(attachmentName('hero#2.png')).toBe('hero#2.png');
+    expect(attachmentName('renders/hero#2.png')).toBe('hero#2.png');
+    expect(attachmentName('file:///C:/renders/hero.png#L10')).toBe('hero.png');
+    expect(canPreviewChatPath('renders/hero#2.png')).toBe(true);
+    expect(canPreviewChatPath('C:/renders/hero#2.png')).toBe(true);
+    expect(canPreviewChatHref('renders/hero#2.png')).toBe(false);
+    expect(canPreviewChatHref('renders/video.mp4#t=10,20')).toBe(true);
+    expect(canPreviewChatFileRef('file:///C:/project/report.pdf', 'C:/project/report.pdf')).toBe(true);
+    expect(canPreviewChatFileRef('file://server/share/x.pdf', 'share/x.pdf')).toBe(false);
+    expect(canPreviewChatFileRef('file:///C:/renders/hero%232.png', 'C:/renders/hero#2.png')).toBe(true);
+    expect(canPreviewChatFileRef('file:///C:/project/report.pdf#L1', 'C:/project/report.pdf')).toBe(false);
+    expect(isPreviewText({ name: 'module.mjs', mimeType: '' })).toBe(true);
+    expect(isPreviewText({ name: 'scene.xml', mimeType: '' })).toBe(true);
+    expect(canOpenWorkspaceFile({
+      ...selected('', 'module.mjs'), localFile: undefined, path: 'src/module.mjs',
+    })).toBe(true);
   });
 
   it('never copies machine paths from an encoded label or a rejected clipboard entry', () => {

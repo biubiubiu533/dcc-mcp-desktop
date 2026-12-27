@@ -751,6 +751,7 @@ export function resolveAgentDisplayName(state: {
 
 const activeRunControllers = new Map<string, AbortController>();
 const pendingStops = new Set<string>();
+const activeRetries = new Set<string>();
 // The composer can show Stop before CueMesh assigns a run ID. Keep each
 // request separate, including two personal turns started in the same tick.
 let nextLocalTurn = 0;
@@ -4032,78 +4033,89 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const failedTurn = thread.turns.find((tr) => tr.id === turnId);
     if (!failedTurn?.errorText || !matchesInputOwner(failedTurn.inputOwner, thread)) return;
     const connection = cuemeshClient.getConnectionRevision();
+    const retryKey = `${activeId}\0${turnId}\0${connection}`;
+    if (activeRetries.has(retryKey)) return;
+    const failedErrorText = failedTurn.errorText;
     const currentFailure = () => {
       const current = get();
       const owner = current.threads.find(t => t.id === activeId);
-      return current.activeThreadId === activeId && owner && !owner.running &&
-        cuemeshClient.getConnectionRevision() === connection && owner.agentId === thread.agentId &&
-        owner.cuemeshSessionId === thread.cuemeshSessionId && owner.turns.includes(failedTurn) ? owner : undefined;
+      if (current.activeThreadId !== activeId || !owner || owner.running ||
+          cuemeshClient.getConnectionRevision() !== connection || owner.agentId !== thread.agentId ||
+          owner.cuemeshSessionId !== thread.cuemeshSessionId) return undefined;
+      const latestTurn = owner.turns.find(t => t.id === turnId);
+      return latestTurn && latestTurn.errorText === failedErrorText &&
+        matchesInputOwner(latestTurn.inputOwner, owner) ? owner : undefined;
     };
-    let images = failedTurn.imageRefs ?? [];
-    const idsMatch = images.length === failedTurn.referenceImageIds?.length && images.every((image, index) =>
-      image.uploadedImageId === failedTurn.referenceImageIds[index] &&
-      image.uploadedSessionId === thread.cuemeshSessionId && image.uploadedConnection === connection);
-    if (failedTurn.referenceImageIds?.length && !idsMatch) {
-      const ids = sessionImageIds({ desktop_image_ids: failedTurn.referenceImageIds });
-      try {
-        const signal = AbortSignal.timeout(10_000);
-        const restored = await Promise.all(ids.map(id =>
-          cuemeshClient.getSessionImage(thread.cuemeshSessionId, id, signal)));
-        const pictures = sessionPictures(restored);
-        if (pictures.length !== failedTurn.referenceImageIds.length ||
-            pictures.some((picture, index) => picture.id !== ids[index])) throw new Error('Incomplete image set');
-        images = restored.map(({ id, name, mime_type, data }, index) => ({
-          id, name: attachmentName(name), mimeType: mime_type, base64Data: data,
-          dataUrl: pictures[index].src, kind: 'upload', uploadedImageId: id,
-          uploadedSessionId: thread.cuemeshSessionId, uploadedConnection: connection, uploadState: 'ready',
-        }));
-      } catch {
-        if (get().activeThreadId === activeId) get().showToast(i18n.t('chat.attachments.unavailable'));
+    activeRetries.add(retryKey);
+    try {
+      let images = failedTurn.imageRefs ?? [];
+      const idsMatch = images.length === failedTurn.referenceImageIds?.length && images.every((image, index) =>
+        image.uploadedImageId === failedTurn.referenceImageIds[index] &&
+        image.uploadedSessionId === thread.cuemeshSessionId && image.uploadedConnection === connection);
+      if (failedTurn.referenceImageIds?.length && !idsMatch) {
+        const ids = sessionImageIds({ desktop_image_ids: failedTurn.referenceImageIds });
+        try {
+          const signal = AbortSignal.timeout(10_000);
+          const restored = await Promise.all(ids.map(id =>
+            cuemeshClient.getSessionImage(thread.cuemeshSessionId, id, signal)));
+          const pictures = sessionPictures(restored);
+          if (pictures.length !== failedTurn.referenceImageIds.length ||
+              pictures.some((picture, index) => picture.id !== ids[index])) throw new Error('Incomplete image set');
+          images = restored.map(({ id, name, mime_type, data }, index) => ({
+            id, name: attachmentName(name), mimeType: mime_type, base64Data: data,
+            dataUrl: pictures[index].src, kind: 'upload', uploadedImageId: id,
+            uploadedSessionId: thread.cuemeshSessionId, uploadedConnection: connection, uploadState: 'ready',
+          }));
+        } catch {
+          if (get().activeThreadId === activeId) get().showToast(i18n.t('chat.attachments.unavailable'));
+          return;
+        }
+      }
+      if (images.some(image => (image.uploadedSessionId && image.uploadedSessionId !== thread.cuemeshSessionId) ||
+          (image.uploadedConnection != null && image.uploadedConnection !== connection)) ||
+          (!images.length && failedTurn.userPictures?.length)) {
+        get().showToast(i18n.t('chat.attachments.unavailable'));
         return;
       }
+      const promptText = failedTurn.userText?.trim() || images.map(image => attachmentName(image.name)).join(', ') ||
+        failedTurn.fileRefs?.map(file => attachmentName(file.name)).join(', ');
+      if (!promptText || !currentFailure()) return;
+      if (!thread.isDraft) {
+        await cuemeshClient
+          .reconcileSessionUncertainRuns(
+            thread.cuemeshSessionId,
+            'Reconciled before retrying failed turn from desktop workbench',
+          )
+          .catch(() => 0);
+      }
+      // Reconciliation may finish after a navigation or after a second retry.
+      const owner = currentFailure();
+      if (!owner || !dispatchCatalog(get(), owner)) return;
+      set((s) => ({
+        threads: s.threads.map((t) =>
+          t.id === thread.id
+            ? {
+                ...t,
+                turns: t.turns.map((tr) =>
+                  tr.id === turnId ? { ...tr, errorText: undefined } : tr,
+                ),
+              }
+            : t,
+        ),
+      }));
+      await get().sendPrompt(promptText, {
+        quotedText: failedTurn.quotedText,
+        fileRefs: [...(failedTurn.fileRefs ?? [])],
+        imageRefs: images,
+        feedRefs: [...(failedTurn.feedRefs ?? [])],
+        threadRefs: [...(failedTurn.threadRefs ?? [])],
+        dccRefs: [...(failedTurn.dccRefs ?? [])],
+        dccRun: failedTurn.dccRun,
+        skillChips: [...(failedTurn.skillChips ?? [])],
+      });
+    } finally {
+      activeRetries.delete(retryKey);
     }
-    if (images.some(image => (image.uploadedSessionId && image.uploadedSessionId !== thread.cuemeshSessionId) ||
-        (image.uploadedConnection != null && image.uploadedConnection !== connection)) ||
-        (!images.length && failedTurn.userPictures?.length)) {
-      get().showToast(i18n.t('chat.attachments.unavailable'));
-      return;
-    }
-    const promptText = failedTurn.userText?.trim() || images.map(image => attachmentName(image.name)).join(', ') ||
-      failedTurn.fileRefs?.map(file => attachmentName(file.name)).join(', ');
-    if (!promptText || !currentFailure()) return;
-    if (!thread.isDraft) {
-      await cuemeshClient
-        .reconcileSessionUncertainRuns(
-          thread.cuemeshSessionId,
-          'Reconciled before retrying failed turn from desktop workbench',
-        )
-        .catch(() => 0);
-    }
-    // Reconciliation may finish after a navigation or after a second retry.
-    const owner = currentFailure();
-    if (!owner || !dispatchCatalog(get(), owner)) return;
-    set((s) => ({
-      threads: s.threads.map((t) =>
-        t.id === thread.id
-          ? {
-              ...t,
-              turns: t.turns.map((tr) =>
-                tr.id === turnId ? { ...tr, errorText: undefined } : tr,
-              ),
-            }
-          : t,
-      ),
-    }));
-    await get().sendPrompt(promptText, {
-      quotedText: failedTurn.quotedText,
-      fileRefs: [...(failedTurn.fileRefs ?? [])],
-      imageRefs: images,
-      feedRefs: [...(failedTurn.feedRefs ?? [])],
-      threadRefs: [...(failedTurn.threadRefs ?? [])],
-      dccRefs: [...(failedTurn.dccRefs ?? [])],
-      dccRun: failedTurn.dccRun,
-      skillChips: [...(failedTurn.skillChips ?? [])],
-    });
   },
 
   selectThread: async (threadId, options) => {
