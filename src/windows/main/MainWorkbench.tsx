@@ -278,8 +278,26 @@ export default function MainWorkbench() {
   const [rightExpandedWide, setRightExpandedWide] = useState(false);
   const sidebarRestorableRef = useRef(false);
   const [draggingSplit, setDraggingSplit] = useState(false);
-  const [mobileTab, setMobileTab] = useState<MobilePrimaryTab>('chat');
-  const [mobileThreads, setMobileThreads] = useState(false);
+  const [mobileTab, setMobileTabState] = useState<MobilePrimaryTab>('chat');
+  const [mobileThreads, setMobileThreadsState] = useState(false);
+  const mobileTabRef = useRef<MobilePrimaryTab>('chat');
+  const mobileThreadsRef = useRef(false);
+  const setMobileTab = useCallback(
+    (next: MobilePrimaryTab | ((prev: MobilePrimaryTab) => MobilePrimaryTab)) => {
+      const resolved = typeof next === 'function' ? next(mobileTabRef.current) : next;
+      mobileTabRef.current = resolved;
+      setMobileTabState(resolved);
+    },
+    [],
+  );
+  const setMobileThreads = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const resolved = typeof next === 'function' ? next(mobileThreadsRef.current) : next;
+      mobileThreadsRef.current = resolved;
+      setMobileThreadsState(resolved);
+    },
+    [],
+  );
   const showMobilePreview = useCallback(() => {
     setMobileThreads(false);
     setAgentProfileOpen(false);
@@ -306,8 +324,7 @@ export default function MainWorkbench() {
   const supportsRightPaneInView =
     railView === 'home' ||
     railView === 'feed' ||
-    railView === 'memory' ||
-    railView === 'files';
+    railView === 'memory';
   const liveCallActive = useLiveCallStore((s) => isLiveCallActive(s.phase));
 
   const resolvedActionCatalog = useMemo(
@@ -489,8 +506,7 @@ export default function MainWorkbench() {
       const supportsRightPane =
         st.railView === 'home' ||
         st.railView === 'feed' ||
-        st.railView === 'memory' ||
-        st.railView === 'files';
+        st.railView === 'memory';
       if (!supportsRightPane) {
         st.setRailView('home');
       }
@@ -499,25 +515,62 @@ export default function MainWorkbench() {
       }
       setMobileTab('artifacts');
     };
+    const pendingRetryTimers = new Set<ReturnType<typeof setTimeout>>();
+    const MAX_RESULT_RETRIES = 3;
+    const deliverResult = (
+      payload: Parameters<typeof pushClientSurfaceActionResult>[0],
+      attempt = 0,
+    ) => {
+      if (epoch !== actionEpochRef.current || !useWorkbenchStore.getState().cuemeshOnline) {
+        return;
+      }
+      if (typeof pushClientSurfaceActionResult !== 'function') {
+        return;
+      }
+      void pushClientSurfaceActionResult(payload)
+        .then((delivered) => {
+          if (delivered || epoch !== actionEpochRef.current || !useWorkbenchStore.getState().cuemeshOnline) {
+            return;
+          }
+          if (attempt >= MAX_RESULT_RETRIES) {
+            return;
+          }
+          const delayMs = 500 * Math.pow(2, attempt);
+          const timer = setTimeout(() => {
+            pendingRetryTimers.delete(timer);
+            deliverResult(payload, attempt + 1);
+          }, delayMs);
+          pendingRetryTimers.add(timer);
+        })
+        .catch(() => {
+          if (epoch !== actionEpochRef.current || !useWorkbenchStore.getState().cuemeshOnline) {
+            return;
+          }
+          if (attempt >= MAX_RESULT_RETRIES) {
+            return;
+          }
+          const delayMs = 500 * Math.pow(2, attempt);
+          const timer = setTimeout(() => {
+            pendingRetryTimers.delete(timer);
+            deliverResult(payload, attempt + 1);
+          }, delayMs);
+          pendingRetryTimers.add(timer);
+        });
+    };
     const reportResult = (
       ev: { id: string; seq: number; action: string },
       ok: boolean,
       result?: Record<string, unknown>,
       error?: string,
     ) => {
-      if (epoch !== actionEpochRef.current || !useWorkbenchStore.getState().cuemeshOnline) {
-        return;
-      }
-      if (typeof pushClientSurfaceActionResult === 'function') {
-        void pushClientSurfaceActionResult({
-          actionId: ev.id,
-          seq: ev.seq,
-          action: ev.action,
-          ok,
-          result,
-          error,
-        });
-      }
+      deliverResult({
+        actionId: ev.id,
+        seq: ev.seq,
+        action: ev.action,
+        ok,
+        result,
+        error,
+      });
     };
     const stop = subscribeClientSurfaceActions(
       (ev) => {
@@ -663,9 +716,11 @@ export default function MainWorkbench() {
               if (wantRightCollapsed) {
                 setMobileTab('chat');
               }
+              const leftCollapsed = !mobileThreadsRef.current;
+              const rightCollapsed = mobileTabRef.current !== 'artifacts';
               reportResult(ev, true, {
-                leftCollapsed: wantLeftCollapsed,
-                rightCollapsed: wantRightCollapsed,
+                leftCollapsed,
+                rightCollapsed,
                 partialFailure: false,
                 tabsPreserved: true,
                 liveCallPreserved: true,
@@ -730,7 +785,12 @@ export default function MainWorkbench() {
               break;
             }
             const applied = st.setThemePreference(desired);
-            reportResult(ev, true, { ...applied });
+            reportResult(
+              ev,
+              applied.saved,
+              { ...applied },
+              applied.saved ? undefined : 'theme_persistence_failed',
+            );
             break;
           }
           case 'switch_workspace_mode': {
@@ -840,6 +900,9 @@ export default function MainWorkbench() {
       },
       {
         onConnected: ({ reconnected, instanceReset }) => {
+          if (instanceReset) {
+            lastHandledSeq = 0;
+          }
           if (reconnected || instanceReset) {
             flushSurfaceSnapshot();
           }
@@ -848,6 +911,10 @@ export default function MainWorkbench() {
     );
     return () => {
       actionEpochRef.current += 1;
+      for (const timer of pendingRetryTimers) {
+        clearTimeout(timer);
+      }
+      pendingRetryTimers.clear();
       stop();
     };
   }, [cuemeshOnline, flushSurfaceSnapshot, returnToChat]);

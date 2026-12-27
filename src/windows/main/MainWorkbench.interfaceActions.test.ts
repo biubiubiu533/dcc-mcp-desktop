@@ -329,4 +329,195 @@ describe('MainWorkbench interface actions', () => {
     });
     useWorkbenchStore.setState({ setRightPaneCollapsed: origSetRight });
   });
+
+  it('resets lastHandledSeq on instanceReset while preserving it across ordinary reconnects', async () => {
+    useWorkbenchStore.setState({
+      cuemeshOnline: true,
+      railView: 'home',
+      bootstrapEcosystem: vi.fn(),
+      refreshNeedsYouCount: vi.fn(async () => {}),
+    });
+
+    act(() => {
+      view = create(createElement(MainWorkbench));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(360);
+    });
+
+    const onAction = vi.mocked(subscribeClientSurfaceActions).mock.calls[0]?.[0];
+    const options = vi.mocked(subscribeClientSurfaceActions).mock.calls[0]?.[1];
+
+    act(() => {
+      onAction!({
+        seq: 10,
+        id: 'act_10',
+        action: 'navigate_view',
+        createdAt: new Date().toISOString(),
+        params: { view: 'feed' },
+      });
+    });
+    expect(useWorkbenchStore.getState().railView).toBe('feed');
+
+    // Ordinary reconnect must still ignore stale seq <= 10.
+    act(() => {
+      options?.onConnected?.({ reconnected: true, instanceReset: false });
+      onAction!({
+        seq: 1,
+        id: 'act_stale',
+        action: 'navigate_view',
+        createdAt: new Date().toISOString(),
+        params: { view: 'settings' },
+      });
+    });
+    expect(useWorkbenchStore.getState().railView).toBe('feed');
+
+    // Server instance reset must allow seq 1 from the new instance.
+    act(() => {
+      options?.onConnected?.({ reconnected: true, instanceReset: true });
+      onAction!({
+        seq: 1,
+        id: 'act_new_instance',
+        action: 'navigate_view',
+        createdAt: new Date().toISOString(),
+        params: { view: 'settings' },
+      });
+    });
+    expect(useWorkbenchStore.getState().railView).toBe('settings');
+  });
+
+  it('retries failed action result delivery with bounded backoff', async () => {
+    vi.mocked(pushClientSurfaceActionResult)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+
+    useWorkbenchStore.setState({
+      cuemeshOnline: true,
+      railView: 'home',
+      bootstrapEcosystem: vi.fn(),
+      refreshNeedsYouCount: vi.fn(async () => {}),
+    });
+
+    act(() => {
+      view = create(createElement(MainWorkbench));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(360);
+    });
+
+    const onAction = vi.mocked(subscribeClientSurfaceActions).mock.calls[0]?.[0];
+    act(() => {
+      onAction!({
+        seq: 1,
+        id: 'act_retry',
+        action: 'get_appearance',
+        createdAt: new Date().toISOString(),
+        params: {},
+      });
+    });
+
+    expect(pushClientSurfaceActionResult).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(pushClientSurfaceActionResult).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(pushClientSurfaceActionResult).mock.calls[1]?.[0]).toMatchObject({
+      actionId: 'act_retry',
+      seq: 1,
+      ok: true,
+    });
+  });
+
+  it('reports actual mobile collapsed state and propagates appearance persistence failures', async () => {
+    Object.assign(window, { innerWidth: 390 });
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: () => {
+        throw new Error('quota_exceeded');
+      },
+      removeItem: (k: string) => {
+        storage.delete(k);
+      },
+    });
+    useWorkbenchStore.setState({
+      cuemeshOnline: true,
+      railView: 'home',
+      bootstrapEcosystem: vi.fn(),
+      refreshNeedsYouCount: vi.fn(async () => {}),
+    });
+
+    act(() => {
+      view = create(createElement(MainWorkbench));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(360);
+    });
+
+    const onAction = vi.mocked(subscribeClientSurfaceActions).mock.calls[0]?.[0];
+    // Mobile thread drawer starts closed; passing left:false means unchanged, so it must stay reported as collapsed.
+    act(() => {
+      onAction!({
+        seq: 1,
+        id: 'act_mobile_collapse',
+        action: 'collapse_side_panels',
+        createdAt: new Date().toISOString(),
+        params: { left: false, right: true },
+      });
+    });
+    expect(vi.mocked(pushClientSurfaceActionResult).mock.calls.at(-1)?.[0]).toMatchObject({
+      actionId: 'act_mobile_collapse',
+      ok: true,
+      result: {
+        leftCollapsed: true,
+        rightCollapsed: true,
+        mobile: true,
+      },
+    });
+
+    // Persistence failure must report ok: false with theme_persistence_failed.
+    act(() => {
+      onAction!({
+        seq: 2,
+        id: 'act_persist_fail',
+        action: 'set_appearance',
+        createdAt: new Date().toISOString(),
+        params: { theme: 'system' },
+      });
+    });
+    expect(vi.mocked(pushClientSurfaceActionResult).mock.calls.at(-1)?.[0]).toMatchObject({
+      actionId: 'act_persist_fail',
+      ok: false,
+      error: 'theme_persistence_failed',
+      result: {
+        preference: 'system',
+        saved: false,
+      },
+    });
+  });
+
+  it('prevents a queued setTheme animation frame from overwriting a newer setThemePreference', () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    Object.assign(window, {
+      requestAnimationFrame: (cb: FrameRequestCallback) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      },
+      cancelAnimationFrame: (id: number) => {
+        rafCallbacks[id - 1] = () => {};
+      },
+    });
+    prefersLight = true;
+
+    useWorkbenchStore.getState().setTheme('dark');
+    useWorkbenchStore.getState().setThemePreference('system');
+    for (const cb of rafCallbacks) {
+      cb(0);
+    }
+
+    expect(useWorkbenchStore.getState().getAppearanceState()).toEqual({
+      preference: 'system',
+      effectiveTheme: 'light',
+      source: 'system',
+    });
+  });
 });
