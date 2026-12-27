@@ -1,0 +1,54 @@
+import { describe, expect, it } from 'vitest';
+import {
+  classifyVideoMediaError,
+  detectMediaKind,
+  isRelativeMediaPath,
+  resolveRelativeMediaPath,
+} from '../src/lib/mediaPreview';
+
+describe('mediaPreview helpers', () => {
+  it('detects video and image media kinds', () => {
+    expect(detectMediaKind('renders/clip.mp4')).toBe('video');
+    expect(detectMediaKind('renders/clip.WEBM?t=1')).toBe('video');
+    expect(detectMediaKind('shots/frame.png')).toBe('image');
+    expect(detectMediaKind('notes/readme.md')).toBeNull();
+  });
+
+  it('recognizes relative media paths and excludes schemes or absolute drive paths', () => {
+    expect(isRelativeMediaPath('renders/demo.mp4')).toBe(true);
+    expect(isRelativeMediaPath('./renders/my video 中文.mp4')).toBe(true);
+    expect(isRelativeMediaPath('https://example.com/demo.mp4')).toBe(false);
+    expect(isRelativeMediaPath('file:///C:/renders/demo.mp4')).toBe(false);
+    expect(isRelativeMediaPath('C:/renders/demo.mp4')).toBe(false);
+    expect(isRelativeMediaPath('/artifacts/demo.mp4')).toBe(false);
+  });
+
+  it('resolves relative media links against workspace root including spaces and non-ASCII names', () => {
+    expect(resolveRelativeMediaPath('renders/clip.mp4', 'P:/ws/project')).toBe(
+      'P:/ws/project/renders/clip.mp4',
+    );
+    expect(resolveRelativeMediaPath('./demos/my clip 中文.mp4', 'P:\\ws\\project\\')).toBe(
+      'P:/ws/project/demos/my clip 中文.mp4',
+    );
+    expect(
+      resolveRelativeMediaPath('demos/my%20clip%20%E4%B8%AD%E6%96%87.mp4', '/home/user/proj'),
+    ).toBe('/home/user/proj/demos/my clip 中文.mp4');
+    expect(resolveRelativeMediaPath('sub/../renders/clip.mp4', '/home/user/proj')).toBe(
+      '/home/user/proj/renders/clip.mp4',
+    );
+  });
+
+  it('rejects path traversal that escapes the workspace root', () => {
+    expect(resolveRelativeMediaPath('../../secret.mp4', '/home/user/proj')).toBeNull();
+    expect(resolveRelativeMediaPath('sub/../../escape.mp4', '/home/user/proj')).toBeNull();
+  });
+
+  it('classifies missing, access, network, and unsupported media errors', () => {
+    expect(classifyVideoMediaError(null, 404).kind).toBe('missing');
+    expect(classifyVideoMediaError(null, 403).kind).toBe('access');
+    expect(classifyVideoMediaError(2).kind).toBe('network');
+    expect(classifyVideoMediaError(3).kind).toBe('unsupported');
+    expect(classifyVideoMediaError(4).kind).toBe('unsupported');
+    expect(classifyVideoMediaError(null).kind).toBe('unsupported');
+  });
+});

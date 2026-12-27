@@ -9,10 +9,13 @@
 import { memo, useEffect, useState, type RefObject } from 'react';
 import { AlertCircle, Copy, ExternalLink, RotateCw, ZoomIn, ZoomOut } from 'lucide-react';
 import { openExternalUrl } from '../../api/workbenchCommands';
+import { classifyVideoMediaError, type ClassifiedMediaError } from '../../lib/mediaPreview';
 import { mediaFrameAt, type VideoFrameReport } from './videoFrame';
 
 export interface MediaPreviewStageProps {
   url?: string;
+  /** Original underlying file path, used for external playback actions. */
+  filePath?: string;
   title: string;
   mediaKind?: 'image' | 'video';
   videoRef?: RefObject<HTMLVideoElement | null>;
@@ -28,6 +31,7 @@ export interface MediaPreviewStageProps {
 
 export const MediaPreviewStage = memo(function MediaPreviewStage({
   url,
+  filePath,
   title,
   mediaKind = 'image',
   videoRef,
@@ -40,11 +44,13 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
 }: MediaPreviewStageProps) {
   const [zoom, setZoom] = useState(1);
   const [failed, setFailed] = useState(false);
+  const [videoError, setVideoError] = useState<ClassifiedMediaError | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
     setZoom(1);
     setFailed(false);
+    setVideoError(null);
     setRetryNonce(0);
   }, [url]);
 
@@ -102,11 +108,21 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
       )}
 
       {failed ? (
-        <div className="max-w-[400px] space-y-3 rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] p-5 text-center text-[12.5px]">
+        <div
+          role="alert"
+          className="max-w-[400px] space-y-3 rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] p-5 text-center text-[12.5px]"
+        >
           <div className="mx-auto grid h-9 w-9 place-items-center rounded-full bg-[color-mix(in_srgb,var(--dcc-failed)_14%,transparent)] text-[var(--dcc-failed)]">
             <AlertCircle size={18} />
           </div>
-          <div className="font-semibold text-[var(--dcc-text)]">媒体资源加载失败</div>
+          <div className="font-semibold text-[var(--dcc-text)]">
+            {videoError?.title || '媒体资源加载失败'}
+          </div>
+          {videoError?.detail && (
+            <p className="text-[11.5px] leading-relaxed text-[var(--dcc-secondary)]">
+              {videoError.detail}
+            </p>
+          )}
           <div className="break-all font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
             {url}
           </div>
@@ -115,6 +131,7 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
               type="button"
               onClick={() => {
                 setFailed(false);
+                setVideoError(null);
                 if (onReload?.(effectiveUrl)) return;
                 // Remount the exact unchanged source instead of appending cache-busting query params.
                 setRetryNonce((n) => n + 1);
@@ -135,10 +152,10 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
               <Copy size={11.5} />
               <span>复制地址</span>
             </button>
-            {/^https?:\/\//i.test(url) && (
+            {(filePath || /^https?:\/\//i.test(url)) && (
               <button
                 type="button"
-                onClick={() => void openExternalUrl(url)}
+                onClick={() => void openExternalUrl(filePath || url)}
                 className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
               >
                 <ExternalLink size={11.5} />
@@ -153,12 +170,14 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
           key={`${effectiveUrl}:${retryNonce}`}
           src={effectiveUrl}
           controls
-          autoPlay
           loop={videoLoop}
           playsInline
           preload="metadata"
-          crossOrigin="anonymous"
-          onError={() => setFailed(true)}
+          onError={(e) => {
+            const code = e.currentTarget.error?.code ?? null;
+            setVideoError(classifyVideoMediaError(code));
+            setFailed(true);
+          }}
           onTimeUpdate={(e) => {
             if (!onVideoFrameChange) return;
             onVideoFrameChange(mediaFrameAt(e.currentTarget.currentTime, sourceFps));

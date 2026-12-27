@@ -1466,6 +1466,7 @@ export interface WorkbenchState {
     url: string,
     title?: string,
     mediaKind?: 'image' | 'video',
+    filePath?: string,
   ) => void;
   openPresentationInRightPane: (url: string, title?: string) => void;
   openDccLiveViewportTab: (
@@ -6148,7 +6149,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         loaded.mediaUrl &&
         loaded.exists !== false
       ) {
-        get().openMediaInRightPane(loaded.mediaUrl, title || loaded.name, loaded.mediaKind);
+        get().openMediaInRightPane(
+          loaded.mediaUrl,
+          title || loaded.name,
+          loaded.mediaKind,
+          loaded.path || trimmed,
+        );
         return;
       }
 
@@ -6337,7 +6343,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     });
   },
 
-  openMediaInRightPane: (url, title, mediaKind) => {
+  openMediaInRightPane: (url, title, mediaKind, filePath) => {
     const rawUrl = normalizeWorkspaceMediaUrl(url.trim());
     const { targetPath, resolvedUrl } = resolveDirectResourceUrl(rawUrl);
     const inferredKind: 'image' | 'video' =
@@ -6366,6 +6372,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       title: displayTitle,
       kind: 'media',
       url: resolvedUrl,
+      filePath,
       mediaKind: inferredKind,
     };
     set((s) => ({

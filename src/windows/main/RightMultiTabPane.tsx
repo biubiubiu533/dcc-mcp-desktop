@@ -1,12 +1,14 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  AlertTriangle,
   Camera,
   Check,
   ChevronLeft,
   ChevronRight,
   Copy,
   Download,
+  ExternalLink,
   FileCode2,
   FileText,
   Film,
@@ -20,6 +22,7 @@ import {
   Presentation,
   RefreshCw,
   Repeat,
+  RotateCcw,
   Search,
   SkipBack,
   SkipForward,
@@ -650,6 +653,7 @@ export function RightMultiTabPane({
           <Suspense fallback={<RightPanelLoadingFallback label="正在加载媒体预览舞台…" />}>
             <LazyMediaPreviewStage
               url={activeTab.url}
+              filePath={activeTab.filePath}
               title={activeTab.title}
               mediaKind={activeTab.mediaKind === 'video' ? 'video' : 'image'}
               videoRef={mediaVideoRef}
