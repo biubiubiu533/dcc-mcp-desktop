@@ -2927,6 +2927,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     try {
       const rosterRevision = cuemeshClient.getConnectionRevision();
       const runtime = await cuemeshClient.getRuntime();
+      if (cuemeshClient.getConnectionRevision() !== rosterRevision) return;
       set({ runCapabilities: resolveRunCapabilities(runtime) });
       const nativeBindings = await invokeNativeListBotBindings().catch(() => null);
       const [agents, runtimeData, rawSessions, botBindings, bots] = await Promise.all([
@@ -3057,6 +3058,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       set({
         cuemeshOnline: false,
         cuemeshError: err instanceof Error ? err.message : String(err),
+        runCapabilities: { persistent: false },
         bootstrapPhase: 'ready',
       });
     }

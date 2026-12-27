@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../api/cuemeshClient';
+import { i18n } from '../i18n';
 import { useWorkbenchStore as store } from './useWorkbenchStore';
 import type { WorkbenchThread } from '../types/workbench';
+
+vi.mock('../api/workbenchCommands', async load => ({
+  ...await load<typeof import('../api/workbenchCommands')>(),
+  discoverLiveDccs: vi.fn(async () => []),
+  emitBuddyEvent: vi.fn(async () => true),
+}));
 
 const initial = store.getState();
 const get = store.getState;
@@ -34,7 +41,15 @@ beforeEach(() => {
     activeThreadId: 'work',
     activeAgentId: 'voxy-lead',
     leadAgentId: 'voxy-lead',
+    modelCatalog: {
+      ...initial.modelCatalog,
+      currentModel: 'sonnet',
+      source: 'run_options',
+      models: [{ value: 'sonnet', label: 'Sonnet' }],
+    },
     composerText: 'do the task',
+    autoFollowDccViewport: false,
+    instances: [],
     showToast: vi.fn(),
     refreshActiveLanes: vi.fn(),
   });
@@ -71,7 +86,7 @@ describe('persistent execution policy', () => {
     const transport = pendingResponse();
     const sending = get().sendPrompt();
     await transport.received;
-    expect(get().showToast).toHaveBeenCalledWith('当前连接的后端不支持 Persistent 持续执行模式');
+    expect(get().showToast).toHaveBeenCalledWith(i18n.t('chat.persistentUnsupportedHint'));
     transport.resolve(Response.json({ id: 'run-1', status: 'running' }, { status: 202 }));
     await sending;
     expect(transport.bodies[0].options).not.toHaveProperty('persistent');
