@@ -153,13 +153,14 @@ async function parseError(response: Response): Promise<CueMeshLiveError> {
   }
 }
 
+export const LIVE_CALL_CLEANUP_TIMEOUT_MS = 2500;
 let preparingLocalVoice: Promise<string> | undefined;
 
 function runtimeUnavailable(): CueMeshLiveError {
   return new CueMeshLiveError('runtime_unreachable', '当前 CueMesh 地址不可用。请等本地服务就绪后重试。', 0);
 }
 
-async function liveStartOrigin(): Promise<string> {
+async function liveStartOrigin(replaceExisting: boolean): Promise<string> {
   const selected = resolveCueMeshOrigin();
   if (!usesManagedCueMeshOrigin(selected)) return selected;
 
@@ -181,7 +182,9 @@ async function liveStartOrigin(): Promise<string> {
   }
   const actual = await preparingLocalVoice.catch(() => { throw runtimeUnavailable(); });
   const current = resolveCueMeshOrigin();
-  if (!usesManagedCueMeshOrigin(current) || (current !== selected && current !== actual)) {
+  // The old call was verified on the selected listener only.
+  if (!usesManagedCueMeshOrigin(current) || (current !== selected && current !== actual) ||
+      (replaceExisting && actual !== selected)) {
     throw new CueMeshLiveError('runtime_changed', 'CueMesh 连接已切换，请重新发起通话。', 0);
   }
   if (!setDesktopCueMeshOrigin(actual)) throw runtimeUnavailable();
@@ -199,12 +202,18 @@ export async function startCueMeshLiveSession(params: {
   provider?: 'auto' | 'codex' | 'gemini' | 'openai';
   source?: string;
   context?: string | null;
+  /** Local intent only. Retire the verified call by ID before a normal offer. */
   replaceExisting?: boolean;
+  previousCallId?: string;
   model?: string | null;
   effort?: string | null;
   permissionMode?: string | null;
 }): Promise<CueMeshLiveSessionResponse> {
-  const { dccTarget: selected, sessionId, agentId } = params;
+  const { dccTarget: selected, sessionId, agentId, replaceExisting = false, previousCallId } = params;
+  if (replaceExisting && (!targetIdentifier(sessionId) || !targetIdentifier(previousCallId) ||
+      !/^[A-Za-z0-9_-]+$/.test(previousCallId))) {
+    throw new CueMeshLiveError('session_unconfirmed', 'The voice conversation was not confirmed.', 0);
+  }
   if (selected !== undefined && (
     !targetIdentifier(selected?.app) || !targetIdentifier(selected.instanceId) ||
     !Number.isSafeInteger(selected.pid) || selected.pid < 1 || selected.pid > 0xffff_ffff
@@ -215,7 +224,7 @@ export async function startCueMeshLiveSession(params: {
   const dccTarget = selected && { app: selected.app, instanceId: selected.instanceId, pid: selected.pid };
   const initialBearer = readBearerToken();
   params.signal?.throwIfAborted();
-  const origin = await liveStartOrigin();
+  const origin = await liveStartOrigin(replaceExisting);
   params.signal?.throwIfAborted();
   const connection = { origin, sameAccount: () => initialBearer === readBearerToken() };
   callOrigin(connection);
@@ -229,6 +238,15 @@ export async function startCueMeshLiveSession(params: {
       ].includes(reason) ? reason : 'dcc_live_unsupported';
       throw new CueMeshLiveError(code, 'The DCC voice target could not be verified.', 0);
     });
+    params.signal?.throwIfAborted();
+    callOrigin(connection);
+  }
+  if (replaceExisting) {
+    // A different client can acquire the chat between the ownership GET and
+    // this offer. A call-scoped DELETE cannot retire that client's new call.
+    await withLiveDeadline(
+      deleteCueMeshLiveSession(previousCallId, connection), LIVE_CALL_CLEANUP_TIMEOUT_MS, params.signal,
+    );
     params.signal?.throwIfAborted();
     callOrigin(connection);
   }
@@ -257,7 +275,7 @@ export async function startCueMeshLiveSession(params: {
       provider: params.provider ?? 'auto',
       source: params.source ?? 'desktop',
       context: dccTarget ? undefined : params.context ?? undefined,
-      replaceExisting: params.replaceExisting ?? false,
+      replaceExisting: false,
       model: cleanModel,
       effort: params.effort?.trim() || undefined,
       permissionMode: params.permissionMode?.trim() || undefined,

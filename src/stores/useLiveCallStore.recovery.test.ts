@@ -264,6 +264,115 @@ describe('recovering an interrupted voice conversation', () => {
     expect(getTelemetryLogs().some(item => item.meta?.outcome === 'timeout')).toBe(true);
   });
 
+  it('rechecks the last confirmed call after repeated offline retries before replacing it once', async () => {
+    const old = fixture();
+    const connection = { origin: 'http://127.0.0.1:7474', sameAccount: () => true };
+    old.start.mockResolvedValueOnce({ ...receipt('call_a'), connection });
+    old.remove.mockRejectedValueOnce(new Error('offline'));
+    await state().toggleCall(dial);
+    old.change('failed');
+
+    for (const redial of [() => state().retryCall(), () => state().toggleCall(dial)]) {
+      const offline = fixture();
+      offline.read.mockRejectedValueOnce(new Error('offline'));
+      offline.start.mockRejectedValueOnce(new CueMeshLiveError('runtime_unreachable', 'offline', 0));
+      await redial();
+      expect(offline.read).toHaveBeenCalledExactlyOnceWith('call_a', connection);
+      expect(offline.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ replaceExisting: false }));
+      expect(offline.remove).not.toHaveBeenCalled();
+      expect(offline.track.stop).toHaveBeenCalledOnce();
+      expect(state()).toMatchObject({ phase: 'error', retrySessionId: sessionId, activeSessionId: null, audioStream: null });
+    }
+
+    const fresh = fixture();
+    fresh.start.mockResolvedValueOnce(receipt('call_b'));
+    await Promise.all([state().retryCall(), state().toggleCall(dial)]);
+    expect(fresh.read).toHaveBeenCalledExactlyOnceWith('call_a', connection);
+    expect(fresh.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId, replaceExisting: true, previousCallId: 'call_a',
+    }));
+    old.event('live.closed', { reason: 'replaced' });
+    expect(state()).toMatchObject({ phase: 'live', activeSessionId: sessionId, retrySessionId: null });
+    await state().hangUp();
+    expect(fresh.remove).toHaveBeenCalledExactlyOnceWith('call_b', undefined);
+  });
+
+  it('retains the original account guard when a retry fails before making an offer', async () => {
+    const old = fixture();
+    let current = true;
+    old.start.mockResolvedValueOnce({ ...receipt('call_a'), connection: {
+      origin: 'http://127.0.0.1:7474', sameAccount: () => current,
+    } });
+    old.remove.mockRejectedValueOnce(new Error('offline'));
+    await state().toggleCall(dial);
+    old.change('failed');
+    const retry = fixture();
+    retry.getUserMedia.mockRejectedValueOnce(new Error('unavailable'));
+    await state().retryCall();
+    current = false;
+    await state().retryCall();
+    expect(retry.getUserMedia).toHaveBeenCalledOnce();
+    expect(retry.read).not.toHaveBeenCalled();
+    expect(retry.start).not.toHaveBeenCalled();
+    expect(state().phase).toBe('error');
+  });
+
+  it('forgets an expired call before a failed redial and never claims a later call in the same chat', async () => {
+    const old = fixture();
+    old.remove.mockRejectedValueOnce(new Error('offline'));
+    await state().toggleCall(dial);
+    old.change('failed');
+    const retry = fixture();
+    retry.read.mockRejectedValueOnce(new CueMeshLiveError('not_found', 'gone', 404));
+    retry.start.mockRejectedValue(new CueMeshLiveError('call_in_progress', 'Active call', 409));
+    await state().retryCall();
+    await state().retryCall();
+    expect(retry.read).toHaveBeenCalledExactlyOnceWith('call_a', undefined);
+    expect(retry.start).toHaveBeenCalledTimes(2);
+    expect(retry.start).not.toHaveBeenCalledWith(expect.objectContaining({ replaceExisting: true }));
+    expect(retry.remove).not.toHaveBeenCalled();
+    expect(state().phase).toBe('error');
+  });
+
+  it.each([
+    ['session', { sessionId: 'another-chat' }],
+    ['agent', { agentId: 'another-agent' }],
+    ['missing agent', { agentId: undefined }],
+    ['target', { dccTarget: target }],
+  ] as const)('does not reuse a call ID after a contradictory %s receipt', async (_, change) => {
+    const old = fixture();
+    old.remove.mockRejectedValueOnce(new Error('offline'));
+    await state().toggleCall(dial);
+    old.change('failed');
+    const retry = fixture();
+    retry.read.mockResolvedValueOnce({ ...receipt('call_a'), ...change });
+    retry.start.mockRejectedValue(new CueMeshLiveError('call_in_progress', 'Active call', 409));
+    await state().retryCall();
+    await state().retryCall();
+    expect(retry.start).toHaveBeenCalledTimes(2);
+    expect(retry.start).not.toHaveBeenCalledWith(expect.objectContaining({ replaceExisting: true }));
+    expect(retry.remove).not.toHaveBeenCalled();
+    expect(retry.read).toHaveBeenCalledOnce();
+  });
+
+  it('surfaces a conflict after a lost first receipt without adopting the call named by the error', async () => {
+    const voice = fixture();
+    const conflict = 'An active live call already exists (call_other)';
+    voice.start.mockRejectedValueOnce(new CueMeshLiveError('runtime_unreachable', 'lost response', 0))
+      .mockRejectedValue(new CueMeshLiveError('call_in_progress', conflict, 409));
+    await state().toggleCall(dial);
+    await Promise.all([state().retryCall(), state().retryCall()]);
+    await state().retryCall();
+    expect(state()).toMatchObject({ phase: 'error', caption: conflict, retrySessionId: sessionId, audioStream: null });
+    expect(voice.start).toHaveBeenCalledTimes(3);
+    expect(voice.start).not.toHaveBeenCalledWith(expect.objectContaining({ replaceExisting: true }));
+    expect(voice.read).not.toHaveBeenCalled();
+    expect(voice.remove).not.toHaveBeenCalled();
+    expect(voice.subscribe).not.toHaveBeenCalled();
+    expect(voice.track.stop).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(getTelemetryLogs({ category: 'live-call' }))).not.toMatch(/call_other|private|lost response/);
+  });
+
   it('unlocks immediately on user cancellation and rejects an old answer after a new call connects', async () => {
     const old = fixture();
     const answer = deferred<void>();

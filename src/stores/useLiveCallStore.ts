@@ -6,6 +6,7 @@
 import { create } from 'zustand';
 import {
   CueMeshLiveError,
+  LIVE_CALL_CLEANUP_TIMEOUT_MS,
   deleteCueMeshLiveSession,
   getCueMeshLiveConfig,
   getCueMeshLiveSession,
@@ -124,6 +125,7 @@ type DisconnectReason =
 interface DialAttempt {
   controller: AbortController;
   options: StartCallOptions;
+  previous: RetryContext | null;
   timeout?: ReturnType<typeof setTimeout>;
   lossTimer?: ReturnType<typeof setTimeout>;
   channelTimer?: ReturnType<typeof setTimeout>;
@@ -207,7 +209,7 @@ function releaseCallMedia(hangup = false) {
 
 async function cleanupRemote(callId: string, connection?: LiveCallConnection | string) {
   try {
-    await withLiveDeadline(resolveLiveClient().deleteSession(callId, connection), 2500);
+    await withLiveDeadline(resolveLiveClient().deleteSession(callId, connection), LIVE_CALL_CLEANUP_TIMEOUT_MS);
     logTelemetry({ category: 'live-call', action: 'live.cleanup', ok: true });
     return true;
   } catch (error) {
@@ -244,7 +246,7 @@ function disconnect(reason: DisconnectReason, remoteClosed = false, message?: st
   const state = useLiveCallStore.getState();
   const callId = activeCallId;
   const connection = activeConnection;
-  const { options, connected, agentId } = attempt;
+  const { options, connected, agentId, previous } = attempt;
   const sessionId = state.activeSessionId ?? options.sessionId;
   const saved: StartCallOptions = {
     ...options, sessionId, agentId: agentId ?? options.agentId,
@@ -263,7 +265,9 @@ function disconnect(reason: DisconnectReason, remoteClosed = false, message?: st
   if (!callId || remoteClosed) {
     logTelemetry({ category: 'live-call', action: 'live.cleanup', ok: true, meta: { outcome: 'local' } });
   }
-  retry = { options: saved, connection, callId, cleanup };
+  // A failed redial owns no new call. Keep the last receipt and its original
+  // cleanup result separate from the media we just released.
+  retry = !callId && previous ? previous : { options: saved, connection, callId, cleanup };
   useLiveCallStore.setState({
     ...idleCall,
     phase: remoteClosed ? 'ended' : 'error',
@@ -967,6 +971,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     const owner: DialAttempt = {
       controller: new AbortController(),
       options: { ...options, binding: binding && { ...binding, dccTarget } },
+      previous,
       connected: false,
     };
     attempt = owner;
@@ -1096,16 +1101,26 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       const effectiveVoiceModel = options.voiceModel?.trim() || liveCfg?.voice_model?.trim() || null;
 
       const safeSessionId = isDraftThreadId(options.sessionId) ? null : (options.sessionId ?? null);
-      let replaceExisting = false;
+      let previousCallId: string | undefined;
       if (previous?.callId && !(await previous.cleanup)) {
         if (cancelled()) return;
-        // replaceExisting acts on an entire conversation. Only request it for
-        // our own still-registered call, never a call opened by another client.
-        const old = await withLiveDeadline(
-          resolveLiveClient().getSession(previous.callId, previous.connection), 3000, signal,
-        ).catch(() => null);
-        replaceExisting = old?.callId === previous.callId && old.sessionId === options.sessionId &&
-          sameLiveTarget(dccTarget, old.dccTarget) && (!old.agentId || old.agentId === options.agentId);
+        // Reconfirm the receipt before asking the client to retire this ID.
+        try {
+          const old = await withLiveDeadline(
+            resolveLiveClient().getSession(previous.callId, previous.connection), 3000, signal,
+          );
+          const owned = !!safeSessionId && old.callId === previous.callId && old.sessionId === safeSessionId &&
+            sameLiveTarget(dccTarget, old.dccTarget) && old.agentId === previous.options.agentId;
+          if (!owned) previous.callId = null;
+          else if (old.agentId === options.agentId) previousCallId = old.callId;
+        } catch (cause) {
+          // Preserve the receipt across transport errors, but never reuse a
+          // missing call ID or one that returned a contradictory identity.
+          if (serviceFailure(cause) === 'expired' ||
+              (cause instanceof CueMeshLiveError && cause.code === 'session_unconfirmed')) {
+            previous.callId = null;
+          }
+        }
       }
       if (cancelled()) return;
       if (binding && !binding.stillCurrent(safeSessionId)) {
@@ -1117,7 +1132,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         return;
       }
       logTelemetry({ category: 'live-call', action: previous ? 'live.retry.dispatch' : 'live.dial.dispatch',
-        meta: { bound: !!dccTarget, replaceExisting } });
+        meta: { bound: !!dccTarget, scopedCleanup: !!previousCallId } });
       const start = resolveLiveClient().startSession({
         sdp: dialed.offerSdp,
         signal,
@@ -1129,7 +1144,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         provider: 'auto',
         source: 'desktop',
         context: options.context ?? null,
-        replaceExisting,
+        replaceExisting: !!previousCallId,
+        previousCallId,
         model: effectiveModel,
         effort: effectiveEffort,
         permissionMode: requestedPerm,
@@ -1150,6 +1166,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           // the receipt callback and the continuation of the bounded wait.
           activeCallId = receipt.callId;
           activeConnection = connection;
+          owner.previous = null;
         }
         return receipt;
       }), 45_000, signal);

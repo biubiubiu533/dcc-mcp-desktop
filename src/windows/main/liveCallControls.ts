@@ -1,6 +1,7 @@
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { isIncompatibleModelBackendPair, resolveExecutionBackend } from '../../lib/modelCompatibility';
 import { resolveDispatchCatalog } from '../../lib/runOptions';
+import { liveAcpModel, type LiveAcpModel } from '../../stores/liveAcpModel';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 
@@ -43,9 +44,33 @@ function matches(call: Call, scope: ReturnType<typeof conversation>) {
     (!call.activeAgentId || call.activeAgentId === scope.agentId);
 }
 
+function acpSession(chat: Chat, call: Call, scope: ReturnType<typeof conversation>) {
+  const catalog = chat.modelCatalog;
+  if (catalog.source !== 'acp_options' || !scope.current || !matches(call, scope) ||
+      !call.activeAgentId || !catalog.modelConfigId || !scope.sessionId) return;
+  const { activeThreadId } = chat;
+  const { audioStream, activeAgentId } = call;
+  return liveAcpModel({
+    sessionId: scope.sessionId, agentId: call.activeAgentId, configId: catalog.modelConfigId,
+    initialModel: catalog.currentModel,
+    selected: () => {
+      const next = useWorkbenchStore.getState();
+      const active = useLiveCallStore.getState();
+      const owner = conversation(next);
+      return next.activeThreadId === activeThreadId && active.audioStream === audioStream &&
+        owner.sessionId === scope.sessionId && owner.agentId === scope.agentId &&
+        owner.backend === scope.backend && owner.current && matches(active, owner) &&
+        active.activeAgentId === activeAgentId && !next.runtimeChangePending && !next.pendingModelWrite &&
+        next.modelCatalog.source === 'acp_options' && next.modelCatalog.models === catalog.models &&
+        next.modelCatalog.modelConfigId === catalog.modelConfigId;
+    },
+  });
+}
+
 export function liveCallControls(chat: Chat, call: Call) {
   const scope = conversation(chat);
   const ownsChat = matches(call, scope);
+  const execution = acpSession(chat, call, scope);
   const connected = call.phase === 'live' || call.phase === 'thinking';
   const choices = ownsChat && scope.current ? chat.modelCatalog.models.map(item => ({
     ...item, disabled: isIncompatibleModelBackendPair(item.value, scope.backend),
@@ -53,7 +78,8 @@ export function liveCallControls(chat: Chat, call: Call) {
   let modelUnavailable: 'conversation' | 'busy' | 'unavailable' | null = null;
   if (!ownsChat) modelUnavailable = 'conversation';
   else if (!connected || chat.runtimeChangePending || chat.pendingModelWrite) modelUnavailable = 'busy';
-  else if (!choices.some(choice => !choice.disabled)) modelUnavailable = 'unavailable';
+  else if (!choices.some(choice => !choice.disabled) ||
+      (chat.modelCatalog.source === 'acp_options' && !execution?.current())) modelUnavailable = 'unavailable';
   const modelValue = call.activeModel ?? 'default';
   const brainModelLabel = choices.find(choice => choice.value === modelValue)?.label ||
     call.activeModelLabel || call.activeModel;
@@ -61,7 +87,11 @@ export function liveCallControls(chat: Chat, call: Call) {
   const onSelectModel = (value: string) => {
     const choice = choices.find(item => item.value === value);
     if (modelUnavailable || !choice || choice.disabled || call.pendingModel) return;
-    void call.syncRunOptions({ sessionId: call.activeSessionId, model: value, modelLabel: choice.label });
+    if (execution && (!execution.current() || useLiveCallStore.getState().pendingModel)) return;
+    void call.syncRunOptions({
+      sessionId: call.activeSessionId, model: value, modelLabel: choice.label,
+      ...(execution && { execution }),
+    });
   };
   return {
     ownsChat,
@@ -91,26 +121,43 @@ export function liveCallControls(chat: Chat, call: Call) {
  * model of another conversation when the sidebar changes.
  */
 export function bindLiveChatModels() {
+  let attached: LiveAcpModel | undefined;
+
   function project() {
     const call = useLiveCallStore.getState();
     const chat = useWorkbenchStore.getState();
-    if (!call.activeSessionId || !call.activeModel || chat.pendingModelWrite || chat.runtimeChangePending) return;
+    if (!call.activeSessionId || chat.pendingModelWrite || chat.runtimeChangePending) return;
     const scope = conversation(chat);
     const catalog = chat.modelCatalog;
-    if (!scope.current || !matches(call, scope) || catalog.currentModel === call.activeModel ||
+    if (!scope.current || !matches(call, scope)) return;
+    if (catalog.source === 'acp_options') {
+      if (!attached?.current()) {
+        attached = acpSession(chat, call, scope);
+        if (attached?.current()) void call.syncRunOptions({ sessionId: scope.sessionId, execution: attached });
+        return;
+      }
+    } else if (attached && catalog.source === 'run_options') {
+      attached = undefined;
+      void call.syncRunOptions({ sessionId: scope.sessionId, execution: null });
+    }
+    if (!call.activeModel || catalog.currentModel === call.activeModel ||
         !catalog.models.some(item => item.value === call.activeModel) ||
         isIncompatibleModelBackendPair(call.activeModel, scope.backend)) return;
     const next = { ...catalog, currentModel: call.activeModel };
-    cuemeshClient.rememberModelSelection(next, scope.agentId, scope.sessionId);
+    if (!call.modelFeedback) cuemeshClient.rememberModelSelection(next, scope.agentId, scope.sessionId);
     useWorkbenchStore.setState({ modelCatalog: next });
   }
 
   const stopCall = useLiveCallStore.subscribe((next, previous) => {
+    if (next.activeSessionId !== previous.activeSessionId || next.activeAgentId !== previous.activeAgentId) {
+      attached = undefined;
+    }
     if (next.activeModel !== previous.activeModel || next.activeSessionId !== previous.activeSessionId ||
         next.pendingModel !== previous.pendingModel || next.modelFeedback !== previous.modelFeedback) project();
   });
   const stopChat = useWorkbenchStore.subscribe((chat, previous) => {
     const call = useLiveCallStore.getState();
+    if (chat.activeThreadId !== previous.activeThreadId) attached = undefined;
     if (!call.activeSessionId || (chat.modelCatalog === previous.modelCatalog &&
         chat.permissionMode === previous.permissionMode && chat.activeThreadId === previous.activeThreadId &&
         chat.pendingModelWrite === previous.pendingModelWrite && chat.runtimeChangePending === previous.runtimeChangePending)) return;

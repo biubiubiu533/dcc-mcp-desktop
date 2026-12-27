@@ -192,6 +192,76 @@ describe('Live voice config and inline approval API clients', () => {
     expect(mockFetch.mock.calls[1]?.[0]).toBe('http://127.0.0.1:19787/api/v1/live/config');
   });
 
+  it('never transfers a verified replacement to a different managed listener', async () => {
+    desktopWindow();
+    const origin = 'http://127.0.0.1:7474';
+    const receipt = { callId: 'call_original', sessionId: 'chat', agentId: 'agent' };
+    mockFetch.mockResolvedValueOnce(jsonResponse(receipt))
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(jsonResponse({ ...receipt, callId: 'call_new', sdp: 'answer' }));
+    await getCueMeshLiveSession(receipt.callId, origin);
+    status.mockResolvedValueOnce({ online: true, port: 19787, loopback_url: 'http://127.0.0.1:19787' });
+    const offer = {
+      sdp: 'offer', sessionId: 'chat', agentId: 'agent', replaceExisting: true, previousCallId: receipt.callId,
+    };
+    await expect(startCueMeshLiveSession(offer)).rejects.toMatchObject({ code: 'runtime_changed' });
+    expect(mockFetch).toHaveBeenCalledOnce();
+
+    status.mockResolvedValueOnce({ online: true, port: 7474, loopback_url: origin });
+    await startCueMeshLiveSession(offer);
+    expect(mockFetch.mock.calls.map(([url, init]) => [init.method, url])).toEqual([
+      ['GET', origin + '/api/v1/live/sessions/call_original'],
+      ['DELETE', origin + '/api/v1/live/sessions/call_original'],
+      ['POST', origin + '/api/v1/live/sessions'],
+    ]);
+    const payload = JSON.parse(mockFetch.mock.lastCall![1].body);
+    expect(payload.replaceExisting).toBe(false);
+    expect(payload).not.toHaveProperty('previousCallId');
+  });
+
+  it('leaves a competing call alone when it wins the slot after the ownership check', async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ code: 'not_found' }, 404))
+      .mockResolvedValueOnce(jsonResponse({ code: 'call_in_progress', error: 'Active call' }, 409));
+    await expect(startCueMeshLiveSession({
+      sdp: 'offer', sessionId: 'chat', replaceExisting: true, previousCallId: 'call_old',
+    })).rejects.toMatchObject({ code: 'call_in_progress' });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch).toHaveBeenNthCalledWith(1, expect.stringMatching(/\/sessions\/call_old$/),
+      expect.objectContaining({ method: 'DELETE' }));
+    expect(JSON.parse(mockFetch.mock.lastCall![1].body).replaceExisting).toBe(false);
+  });
+
+  it('requires a specific call for recovery and bounds a second stalled cleanup without forcing a start', async () => {
+    const offer = { sdp: 'offer', sessionId: 'chat', replaceExisting: true };
+    await expect(startCueMeshLiveSession(offer)).rejects.toMatchObject({ code: 'session_unconfirmed' });
+    expect(mockFetch).not.toHaveBeenCalled();
+    vi.useFakeTimers();
+    mockFetch.mockReturnValueOnce(new Promise(() => {}));
+    const waiting = expect(startCueMeshLiveSession({ ...offer, previousCallId: 'call_old' }))
+      .rejects.toMatchObject({ code: 'timeout' });
+    await vi.advanceTimersByTimeAsync(2501);
+    await waiting;
+    expect(mockFetch).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/sessions\/call_old$/),
+      expect.objectContaining({ method: 'DELETE' }));
+  });
+
+  it('never posts an offer after cancellation during scoped cleanup', async () => {
+    const controller = new AbortController();
+    let complete!: () => void;
+    mockFetch.mockReturnValueOnce(new Promise<Response>((resolve) => {
+      complete = () => resolve(jsonResponse({}));
+    }));
+    const pending = startCueMeshLiveSession({
+      sdp: 'offer', sessionId: 'chat', replaceExisting: true, previousCallId: 'call_old', signal: controller.signal,
+    });
+    await vi.waitFor(() => expect(mockFetch).toHaveBeenCalledOnce());
+    controller.abort();
+    complete();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(mockFetch).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/sessions\/call_old$/),
+      expect.objectContaining({ method: 'DELETE' }));
+  });
+
   it('shares a pending service start without sharing independent SDP offers', async () => {
     desktopWindow();
     status.mockResolvedValueOnce({ online: false }).mockResolvedValueOnce({

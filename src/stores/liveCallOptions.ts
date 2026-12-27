@@ -5,8 +5,11 @@ import {
   type CueMeshLiveOptionsReceipt,
 } from '../api/liveCallClient';
 import type { LiveDccTarget } from '@dcc-mcp/live-call/types';
+import type { LiveAcpModel } from './liveAcpModel';
 
 export interface LiveCallRunOptionsSync {
+  /** With no model this attaches a read-only observer. Only a local selection carries both. */
+  execution?: LiveAcpModel | null;
   sessionId?: string | null;
   model?: string | null;
   modelLabel?: string | null;
@@ -87,6 +90,35 @@ export function createLiveOptionSync(deps: OptionSyncDeps, initialRevision?: num
   let readGeneration = 0;
   let writing = false;
   let queued: LiveCallRunOptionsSync | undefined;
+  let execution: LiveAcpModel | undefined;
+  let endpointRevision: number | undefined;
+  let executionRead: symbol | undefined;
+  let liveModel: string | null | undefined;
+
+  // An options receipt describes the live service. ACP can still be executing a different model.
+  async function confirmExecution(scope: LiveAcpModel, feedback: ModelFeedback | null = null) {
+    const token = Symbol();
+    executionRead = token;
+    let model: string | undefined;
+    try {
+      model = await withLiveDeadline(scope.read(), optionTimeout, deps.signal);
+    } catch (cause) {
+      feedback ??= failureFeedback(cause);
+    }
+    if (!deps.current() || token !== executionRead || execution !== scope) return;
+    executionRead = undefined;
+    if (!scope.current() || !model) {
+      deps.publish({ ...clearPending, modelFeedback: feedback ?? 'unconfirmed' });
+      return;
+    }
+    const state = deps.state();
+    const label = model === state.pendingModel ? state.pendingModelLabel
+      : model === state.activeModel ? state.activeModelLabel : null;
+    deps.publish({
+      ...clearPending, activeModel: model, activeModelLabel: label || model,
+      modelFeedback: feedback ?? (model === liveModel ? null : 'unconfirmed'),
+    });
+  }
 
   function accept(receipt: CueMeshLiveOptionsReceipt | null, requested?: LiveCallRunOptionsSync) {
     if (!deps.current() || !receipt || receipt.callId !== deps.callId || receipt.sessionId !== deps.sessionId ||
@@ -98,16 +130,28 @@ export function createLiveOptionSync(deps: OptionSyncDeps, initialRevision?: num
     if (receipt.lastSeq !== undefined && (!validCounter(receipt.lastSeq) || receipt.lastSeq < lastSeq)) return false;
     const current = deps.state();
     const model = receipt.model?.trim() || null;
+    const previous = liveModel === undefined ? current.activeModel : liveModel;
+    if (execution && lastSeq > 0 && receipt.lastSeq === lastSeq && model !== previous) return false;
     if (receipt.revision !== undefined) {
       if (!validCounter(receipt.revision) || (revision !== undefined &&
-          (receipt.revision < revision || (receipt.revision === revision && model !== current.activeModel)))) return false;
+          (receipt.revision < revision || (receipt.revision === revision && model !== previous)))) return false;
       revision = receipt.revision;
-    } else if (revision !== undefined && current.activeModel !== model) {
+    } else if (revision !== undefined && previous !== model) {
       return false;
     }
     lastSeq = receipt.lastSeq ?? lastSeq;
     confirmations++;
     readGeneration++;
+    liveModel = model;
+    const extra = {
+      ...(receipt.effort !== undefined && { activeEffort: receipt.effort }),
+      ...(receipt.permissionMode !== undefined && { activePermissionMode: receipt.permissionMode }),
+    };
+    if (execution) {
+      deps.publish(extra);
+      if (!writing || executionRead) void confirmExecution(execution);
+      return true;
+    }
     const matches = matchesSelection(current.pendingModel, model);
     let modelLabel = model;
     if (model === current.activeModel) modelLabel = current.activeModelLabel;
@@ -116,8 +160,7 @@ export function createLiveOptionSync(deps: OptionSyncDeps, initialRevision?: num
     deps.publish({
       activeModel: model,
       activeModelLabel: modelLabel || model,
-      ...(receipt.effort !== undefined && { activeEffort: receipt.effort }),
-      ...(receipt.permissionMode !== undefined && { activePermissionMode: receipt.permissionMode }),
+      ...extra,
       ...(matches && { ...clearPending, modelFeedback: null }),
     });
     return true;
@@ -141,7 +184,68 @@ export function createLiveOptionSync(deps: OptionSyncDeps, initialRevision?: num
     }
   }
 
+  async function writeExecution(scope: LiveAcpModel, changes: LiveCallRunOptionsSync) {
+    const { model, effort, permissionMode } = changes;
+    const previous = deps.state().activeModel;
+    const initial = liveModel;
+    const current = () => deps.current() && execution === scope && scope.current() && !queued?.model;
+    const wait = <T>(operation: Promise<T>) => withLiveDeadline(operation, optionTimeout, deps.signal);
+
+    // Both reads use the admitted dial's original endpoint and account. A stale GET
+    // cannot grant permission to write after another client selected a different model.
+    async function readLive() {
+      const before = confirmations;
+      const snapshot = await wait(deps.read());
+      return current() && snapshot?.agentId === scope.agentId &&
+        sameLiveTarget(deps.target, snapshot.dccTarget) &&
+        (before === confirmations || liveModel === snapshot.model) && accept(snapshot);
+    }
+
+    let feedback: ModelFeedback | null = 'unconfirmed';
+    try {
+      if (!model || !current() || !(await readLive())) return;
+      const baseline = await wait(scope.read(model));
+      if (!current() || (baseline !== model && (changes.execution !== scope || baseline !== previous)) ||
+          (liveModel !== initial && liveModel !== model)) return;
+      const before = confirmations;
+      try {
+        const ack = await wait(deps.patch({ model, effort, permissionMode }));
+        if (!current()) return;
+        if (before === confirmations || ack?.revision !== undefined) {
+          if (!accept(ack, changes) || liveModel !== model) return;
+        }
+      } catch (cause) {
+        if (!current() || deps.terminal(cause)) return;
+        feedback = failureFeedback(cause);
+        if (feedback !== 'unconfirmed') return;
+        deps.publish({ modelFeedback: 'checking' });
+      }
+      if (!current() || (before !== confirmations && liveModel !== model) ||
+          !(await readLive()) || liveModel !== model) return;
+      feedback = null;
+      if (baseline === model) return;
+      const observed = confirmations;
+      const effective = await wait(scope.read(model));
+      if (!current() || effective === model) return;
+      if (effective !== baseline || liveModel !== model || observed !== confirmations) {
+        feedback = 'unconfirmed';
+        return;
+      }
+      // Only an explicit local choice can change ACP. Never replay or roll back a PUT.
+      await wait(scope.select(model));
+    } catch (cause) {
+      if (!deps.current() || deps.terminal(cause)) return;
+      feedback = failureFeedback(cause);
+    } finally {
+      if (deps.current() && execution === scope && !queued?.model) {
+        await confirmExecution(scope, feedback);
+      }
+    }
+  }
+
   async function write(changes: LiveCallRunOptionsSync) {
+    if (changes.execution && changes.execution !== execution) return;
+    if (execution && changes.model) return writeExecution(execution, changes);
     const before = confirmations;
     let feedback: ModelFeedback | null = null;
     try {
@@ -168,22 +272,57 @@ export function createLiveOptionSync(deps: OptionSyncDeps, initialRevision?: num
         feedback = matchesSelection(changes.model, deps.state().activeModel) ? null : 'rejected';
       }
     }
-    if (deps.current() && !queued) deps.publish({ ...clearPending, modelFeedback: feedback });
+    if (deps.current() && !queued) {
+      if (execution && liveModel !== deps.state().activeModel) await confirmExecution(execution, feedback);
+      else deps.publish({ ...clearPending, modelFeedback: feedback });
+    }
   }
 
   async function sync(options: LiveCallRunOptionsSync) {
     if (!deps.current() || options.sessionId !== deps.sessionId) return;
+    const scope = options.execution;
+    if (scope === null) {
+      execution = undefined;
+      executionRead = undefined;
+      deps.publish({ ...clearPending, modelFeedback: null });
+      return;
+    }
+    if (scope) {
+      if (scope.sessionId !== deps.sessionId || scope.agentId !== deps.agentId || !scope.current()) return;
+      endpointRevision ??= scope.revision;
+      if (scope.revision !== endpointRevision) {
+        deps.publish({ ...clearPending, modelFeedback: 'unconfirmed' });
+        return;
+      }
+      if (liveModel === undefined) liveModel = deps.state().activeModel;
+      if (!options.model) {
+        const first = !execution;
+        execution = scope;
+        deps.publish({
+          ...(first && { activeModel: scope.initialModel, activeModelLabel: scope.initialModel }),
+          modelFeedback: 'checking',
+        });
+        await confirmExecution(scope);
+        return;
+      }
+    }
     const { activeModel, pendingModel, activeEffort, activePermissionMode } = deps.state();
     const model = options.model?.trim();
     const changes: LiveCallRunOptionsSync = {};
     if (model && model !== (pendingModel ?? activeModel)) {
       changes.model = model;
+      if (scope) {
+        execution = scope;
+        changes.execution = scope;
+      }
       changes.modelLabel = options.modelLabel?.trim() || model;
     }
     if (options.effort && options.effort !== activeEffort) changes.effort = options.effort;
     if (options.permissionMode && options.permissionMode !== activePermissionMode) changes.permissionMode = options.permissionMode;
     if (!Object.keys(changes).length) return;
     readGeneration++;
+    executionRead = undefined;
+    if (changes.model && queued) delete queued.execution;
     queued = { ...queued, ...changes };
     deps.publish({
       ...(changes.model && { pendingModel: changes.model, pendingModelLabel: changes.modelLabel }),
