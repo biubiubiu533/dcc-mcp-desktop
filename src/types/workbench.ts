@@ -474,6 +474,8 @@ export interface AttachedThreadRef {
 export interface WorkbenchThread {
   id: string;
   cuemeshSessionId: string;
+  /** Ephemeral review prompt after CueMesh explicitly refused a new submission. */
+  runReview?: ChatInputOwner;
   /** True for an unmaterialized blank New Chat draft (never shown as an empty sidebar row). */
   isDraft?: boolean;
   /** True when the server-reported title was missing or a raw internal `ses_...` ID before display normalization. */

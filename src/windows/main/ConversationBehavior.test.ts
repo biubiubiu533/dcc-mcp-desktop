@@ -224,6 +224,23 @@ describe('mobile conversation and live author', () => {
     },
   );
 
+  it('allows recognized extensionless edits without trusting the display name or enabling unknown binaries', () => {
+    const open = vi.fn();
+    const result = turn('config');
+    result.steps = ['build/Makefile', 'pack/Dockerfile', 'build/unknown', 'build/test.cmd'].map((path, i) => ({
+      id: 'change-' + i, status: 'done' as const, text: 'Write file',
+      file: { id: 'file-' + i, path, name: 'Makefile', tag: '</>' as const },
+    }));
+    update({ reasoningDisplayMode: 'hidden', threads: [thread([result])], openFileInRightPane: open });
+    mount();
+    const rows = find({ 'data-testid': 'turn-file-edits-card' })[0]
+      .findAllByType('button').filter(button => button.props.disabled !== undefined);
+    expect(rows.map(row => row.props.disabled)).toEqual([false, false, true, true]);
+    expect(open).not.toHaveBeenCalled();
+    act(() => rows[1].props.onClick());
+    expect(open).toHaveBeenCalledWith('pack/Dockerfile', expect.any(String));
+  });
+
   it('retires a settled empty assistant turn after cancellation instead of leaving a ghost header', () => {
     update({ reasoningDisplayMode: 'hidden', threads: [thread([turn('cancelled')])] });
     mount();

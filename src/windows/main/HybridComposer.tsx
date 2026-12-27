@@ -1,6 +1,7 @@
 import { ComposerSnow, SnowPreference } from './ComposerSnow';
 import { buildVoiceControlContext, VoiceControlButton } from '../../components/VoiceControlButton';
 import { FileAttachment, ImageAttachment } from '../../components/chat/ChatAttachments';
+import { RunReviewNotice } from '../../components/chat/RunReviewNotice';
 import { ConversationGallery } from '../../components/ConversationGallery';
 import { attachmentCaption, attachmentName } from '../../lib/chatAttachments';
 import { CompositionBoundary } from '@auroraview/agent-ui';
@@ -63,6 +64,7 @@ import {
 import {
   captureDraftGuard,
   queuedForThread,
+  currentRunReview,
   resolveAgentDisplayName,
   useWorkbenchStore,
 } from '../../stores/useWorkbenchStore';
@@ -987,8 +989,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   const imageDelivery = referenceImageDelivery(
     cuemeshRuntimes.find(runtime => runtime.agent_id === (activeThread?.agentId ?? activeAgentId)) as AgentRuntime | undefined,
   );
+  const review = currentRunReview(activeThread);
   const canSend =
-    !pendingFiles.some(file => file.readState) && !pendingImages.some(image => image.uploadState === 'uploading') &&
+    !review && !pendingFiles.some(file => file.readState) && !pendingImages.some(image => image.uploadState === 'uploading') &&
     !chatUnsupported &&
     !externalRefsLoading &&
     !externalRefsFailed &&
@@ -2309,6 +2312,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
             </div>
           )}
 
+          {activeThread && review && <RunReviewNotice key={activeThread.id} threadId={activeThread.id} owner={review} />}
           {chatUnsupported && (
             <p role="status" className="text-xs text-[var(--dcc-secondary)]">{t('composer.chatUnsupported')}</p>
           )}

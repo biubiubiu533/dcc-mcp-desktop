@@ -277,6 +277,17 @@ describe('DCC Buddy attachment projection', () => {
     expect(tray.scrollTop).toBe(42);
   });
 
+  it('keeps recognized extensionless sources in the host without broadening shell access', () => {
+    for (const path of ['build/Makefile', 'Dockerfile', 'ci/justfile', 'tools\\Containerfile']) {
+      expect(canPreviewChatPath(path)).toBe(true);
+      expect(isPreviewText({ name: path, path })).toBe(true);
+      expect(canOpenChatPathExternally(path)).toBe(false);
+    }
+    for (const path of ['file:///Makefile', 'foo/../Makefile', '.env', 'bin/unknown', 'id_rsa', 'Dockerfile.exe']) {
+      expect(canPreviewChatPath(path)).toBe(false);
+    }
+  });
+
   it('retries one failed read and keeps local paths out of DOM and download labels', () => {
     const file = { ...selected('text/plain', 'scene.py'), localFile: undefined, path: 'C:/private/scene.py' };
     const retry = vi.fn(), open = vi.fn();

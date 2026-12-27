@@ -19,7 +19,7 @@ function range(body: BodyInit, type: string, span: string, length?: string) {
 
 function preview(response: Response, file = path) {
   send.mockResolvedValueOnce(missing()).mockResolvedValueOnce(response);
-  return new CueMeshClient(origin, origin).previewWorkspaceDocument(file);
+  return new CueMeshClient(origin, origin).readWorkspaceFile(file, undefined, 'document-preview');
 }
 
 beforeEach(() => { vi.stubGlobal('fetch', send); });
@@ -79,7 +79,7 @@ describe('explicit workspace document previews', () => {
       .mockResolvedValueOnce({ status: 206, body: 'ok', headers: {
         'content-range': 'bytes 0-1/2', 'content-type': 'text/plain; charset=utf-8', 'content-length': '2',
       } });
-    await expect(new CueMeshClient(origin, origin).previewWorkspaceDocument(path))
+    await expect(new CueMeshClient(origin, origin).readWorkspaceFile(path, undefined, 'document-preview'))
       .resolves.toMatchObject({ content: 'ok', readOnly: true });
     expect(native.mock.calls.map(([command]) => command)).toEqual(['cuemesh_workbench_fetch', 'cuemesh_workbench_fetch']);
     expect(native).toHaveBeenLastCalledWith('cuemesh_workbench_fetch', {
@@ -97,7 +97,7 @@ describe('explicit workspace document previews', () => {
         .mockResolvedValueOnce({ status: 206, body: '\ufffd', headers: {
           'content-range': 'bytes 0-0/20', 'content-type': 'audio/mpeg', 'content-length': length,
         } });
-      const result = client.previewWorkspaceDocument('/qa/sound.mp3');
+      const result = client.readWorkspaceFile('/qa/sound.mp3', undefined, 'document-preview');
       if (length === '1') await expect(result).resolves.toMatchObject({ mediaKind: 'audio', sizeBytes: 20 });
       else await expect(result).rejects.toMatchObject({ kind: 'unavailable' });
     }
@@ -108,7 +108,7 @@ describe('explicit workspace document previews', () => {
     const metadata = { name: 'report.md', path: '/qa/report.md', ext: '.md', content: 'editable' };
     send.mockResolvedValueOnce(missing()).mockResolvedValueOnce(Response.json(metadata));
     await expect(client.readWorkspaceFile(path)).rejects.toThrow('Read file HTTP 404');
-    const loaded = await client.previewWorkspaceDocument(metadata.path);
+    const loaded = await client.readWorkspaceFile(metadata.path, undefined, 'document-preview');
     expect(loaded).toMatchObject(metadata);
     expect(loaded.readOnly).toBeUndefined();
     expect(send).toHaveBeenCalledTimes(2);
@@ -128,7 +128,7 @@ describe('workspace authorization and ambiguity', () => {
     ];
     for (const response of failures) {
       send.mockResolvedValueOnce(response);
-      await expect(new CueMeshClient(origin, origin).previewWorkspaceDocument(path))
+      await expect(new CueMeshClient(origin, origin).readWorkspaceFile(path, undefined, 'document-preview'))
         .rejects.toMatchObject({ status: response.status });
     }
     expect(send).toHaveBeenCalledTimes(failures.length);
@@ -138,7 +138,7 @@ describe('workspace authorization and ambiguity', () => {
     for (const bridge of ['http://localhost:7475', 'https://example.invalid', origin + '/relay', 'http://user@localhost']) {
       const base = bridge === 'http://localhost:7475' ? origin : bridge;
       send.mockResolvedValueOnce(missing());
-      await expect(new CueMeshClient(base, bridge).previewWorkspaceDocument(path)).rejects.toMatchObject({ status: 404 });
+      await expect(new CueMeshClient(base, bridge).readWorkspaceFile(path, undefined, 'document-preview')).rejects.toMatchObject({ status: 404 });
     }
     expect(send).toHaveBeenCalledTimes(4);
   });
@@ -151,7 +151,7 @@ describe('workspace authorization and ambiguity', () => {
     ];
     for (const file of files) {
       send.mockResolvedValueOnce(missing());
-      await expect(new CueMeshClient(origin, origin).previewWorkspaceDocument(file))
+      await expect(new CueMeshClient(origin, origin).readWorkspaceFile(file, undefined, 'document-preview'))
         .rejects.toBeInstanceOf(WorkspaceDocumentPreviewUnavailable);
     }
     expect(send).toHaveBeenCalledTimes(files.length);
@@ -162,17 +162,17 @@ describe('workspace authorization and ambiguity', () => {
     const swapped = Object.defineProperty(range('x', 'text/plain', '0-0/1'), 'url', { value: origin + '/other' });
     const client = new CueMeshClient(origin, origin);
     send.mockResolvedValueOnce(redirected);
-    await expect(client.previewWorkspaceDocument(path)).rejects.toThrow('Unexpected workspace preview redirect');
+    await expect(client.readWorkspaceFile(path, undefined, 'document-preview')).rejects.toThrow('Unexpected workspace preview redirect');
     await expect(preview(swapped)).rejects.toThrow('Unexpected workspace preview redirect');
     send.mockRejectedValueOnce(new Error('Request failed: ' + streamUrl(path)));
-    await expect(client.previewWorkspaceDocument(path)).rejects.toThrow(/^Workspace preview request failed$/);
+    await expect(client.readWorkspaceFile(path, undefined, 'document-preview')).rejects.toThrow(/^Workspace preview request failed$/);
     expect(send).toHaveBeenCalledTimes(4);
   });
 
   it('rejects an empty 404 that advertises a body or a partial result', async () => {
     for (const headers of [{ 'Content-Length': '80' }, { 'Content-Range': 'bytes 0-0/1' }]) {
       send.mockResolvedValueOnce(new Response(null, { status: 404, headers }));
-      await expect(new CueMeshClient(origin, origin).previewWorkspaceDocument(path))
+      await expect(new CueMeshClient(origin, origin).readWorkspaceFile(path, undefined, 'document-preview'))
         .rejects.toMatchObject({ status: 404 });
     }
     expect(send).toHaveBeenCalledTimes(2);
@@ -209,7 +209,7 @@ describe('workspace authorization and ambiguity', () => {
       },
     }, { highWaterMark: 0 });
     send.mockResolvedValueOnce(missing()).mockResolvedValueOnce(range(content, 'text/plain', '0-0/1'));
-    await expect(client.previewWorkspaceDocument(path)).rejects.toThrow('connection changed');
+    await expect(client.readWorkspaceFile(path, undefined, 'document-preview')).rejects.toThrow('connection changed');
     expect(send).toHaveBeenCalledTimes(2);
   });
 
@@ -256,7 +256,7 @@ describe('workspace authorization and ambiguity', () => {
         else client.setEndpoint('http://localhost:7475');
         return step === 'stream' ? range('x', 'text/plain', '0-0/1') : missing();
       });
-      await expect(client.previewWorkspaceDocument(path)).rejects.toThrow('connection changed');
+      await expect(client.readWorkspaceFile(path, undefined, 'document-preview')).rejects.toThrow('connection changed');
     }
     expect(send).toHaveBeenCalledTimes(4);
   });
@@ -268,8 +268,8 @@ describe('workspace authorization and ambiguity', () => {
       controller.abort();
       return missing();
     });
-    await expect(client.previewWorkspaceDocument(path, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
-    await expect(client.previewWorkspaceDocument(path, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(client.readWorkspaceFile(path, controller.signal, 'document-preview')).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(client.readWorkspaceFile(path, controller.signal, 'document-preview')).rejects.toMatchObject({ name: 'AbortError' });
     expect(send).toHaveBeenCalledOnce();
   });
 });

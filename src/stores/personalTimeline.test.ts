@@ -133,12 +133,12 @@ describe('personal timeline windows', () => {
     store.setState({
       threads: [{ ...store.getState().threads[0], turns: [failed] }], modelCatalog: publishedCatalog(), sendPrompt,
     });
-    let finish!: (value: number) => void;
-    vi.spyOn(cuemeshClient, 'reconcileSessionUncertainRuns')
-      .mockImplementation(() => new Promise<number>(resolve => { finish = resolve; }));
+    let finish!: (value: string[]) => void;
+    vi.spyOn(cuemeshClient, 'getUnresolvedRuns')
+      .mockImplementation(() => new Promise<string[]>(resolve => { finish = resolve; }));
     const retry = store.getState().retryFailedTurn(failed.id);
     await store.getState().syncPersonalTimeline();
-    finish(0);
+    finish([]);
     await retry;
     expect(sendPrompt).not.toHaveBeenCalled();
   });
@@ -158,15 +158,15 @@ describe('personal timeline windows', () => {
     const read = vi.spyOn(cuemeshClient, 'getSessionImage').mockResolvedValue({
       id: imageId, name: 'preview.png', mime_type: 'image/png', data: picture.data,
     });
-    let finish!: (value: number) => void;
-    const gate = new Promise<number>(resolve => { finish = resolve; });
-    const reconcile = vi.spyOn(cuemeshClient, 'reconcileSessionUncertainRuns').mockReturnValue(gate);
+    let finish!: (value: string[]) => void;
+    const gate = new Promise<string[]>(resolve => { finish = resolve; });
+    const reconcile = vi.spyOn(cuemeshClient, 'getUnresolvedRuns').mockReturnValue(gate);
     const retry = store.getState().retryFailedTurn(failed.id);
     await vi.waitFor(() => expect(reconcile).toHaveBeenCalledOnce());
     await store.getState().syncPersonalTimeline();
     const refreshed = store.getState().threads[0].turns[0];
     expect(refreshed).not.toBe(failed);
-    finish(0);
+    finish([]);
     await retry;
     expect(read).toHaveBeenCalledOnce();
     expect(reconcile).toHaveBeenCalledOnce();

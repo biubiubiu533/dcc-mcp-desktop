@@ -1,6 +1,7 @@
 import { acceptedAgentRequest } from '../lib/turnReceipt';
 import { isWorkspaceDocument, previewDocumentForPane } from './workspaceDocument';
 import { RunInputError } from '../api/runAdmission';
+import { RunReviewRequired } from '../api/runReview';
 import { startupAgents, type AssistantInventory } from '../lib/assistantReadiness';
 import {
   appendReply, hasPersistedReply, mergeTimelinePages, recordPrompt, retainTimelinePrefix,
@@ -2248,6 +2249,10 @@ function sameFailedTurn(before: ChatTurn, after: ChatTurn) {
     sameRetryItems(before.dccRefs, after.dccRefs) && sameRetryItems(before.skillChips, after.skillChips);
 }
 
+export function currentRunReview(thread?: WorkbenchThread) {
+  return thread?.runReview && matchesInputOwner(thread.runReview, thread) ? thread.runReview : undefined;
+}
+
 export function queuedForThread(item: QueuedPrompt, thread?: WorkbenchThread) {
   return !!thread && item.threadId === thread.id && matchesInputOwner(item.inputOwner, thread);
 }
@@ -3658,6 +3663,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               !sess.project_dir &&
               (prev ? Boolean(prev.rawTitleWasSessionId) : true),
             historyLoaded: prev?.historyLoaded ?? false,
+            runReview: prev?.agentId === sess.agent_id ? currentRunReview(prev) : undefined,
             agentId: sess.agent_id,
             title: safeTitle,
             pinned: sess.pinned ?? prev?.pinned ?? false,
@@ -4052,6 +4058,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const activeId = get().activeThreadId;
     const thread = get().threads.find((t) => t.id === activeId);
     if (!thread || thread.running) return;
+    if (currentRunReview(thread) || !dispatchCatalog(get(), thread)) return;
     const [failedTurn, duplicate] = thread.turns.filter(turn => turn.id === turnId);
     if (duplicate || !failedTurn?.errorText || failedTurn.streaming || failedTurn.agentId !== thread.agentId ||
         !matchesInputOwner(failedTurn.inputOwner, thread)) return;
@@ -4104,11 +4111,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (!promptText || !currentFailure()) return;
       if (!thread.isDraft) {
         try {
-          await cuemeshClient.reconcileSessionUncertainRuns(
-            thread.cuemeshSessionId,
-            'Reconciled before retrying failed turn from desktop workbench',
-          );
+          const pending = await cuemeshClient.getUnresolvedRuns(thread.cuemeshSessionId, thread.agentId);
+          if (pending.length) {
+            const owner = currentFailure();
+            if (owner) set(s => ({ threads: s.threads.map(t => t === owner ? { ...t, runReview: inputOwner(t) } : t) }));
+            return;
+          }
         } catch {
+          if (currentFailure()) get().showToast(i18n.t('chat.runReview.unavailable'));
           return;
         }
       }
@@ -4864,7 +4874,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     let readState: AttachedFileRef['readState'];
     if (isPreviewText(item) && canPreviewChatPath(item.path)) {
       try {
-        const loaded = await cuemeshClient.readWorkspaceFile(item.path, signal);
+        const loaded = await cuemeshClient.readWorkspaceFile(item.path, signal, 'document-preview');
         if (isStale()) return;
         previewContent = loaded.content.slice(0, 3000);
         set((s) => ({ loadedFiles: { ...s.loadedFiles, [item.path]: loaded } }));
@@ -4933,7 +4943,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     try {
       if (file.localFile) result = await readSelection(file);
       else {
-        const loaded = await cuemeshClient.readWorkspaceFile(file.path);
+        const loaded = await cuemeshClient.readWorkspaceFile(file.path, undefined, 'document-preview');
         result = { ...file, readState: undefined, previewContent: loaded.content.slice(0, 3000) };
       }
     } catch {
@@ -5043,6 +5053,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
 
     let thread = state.threads.find((t) => t.id === state.activeThreadId);
+    if (currentRunReview(thread)) return;
     const currentCatalog = dispatchCatalog(state, thread);
     if (!currentCatalog) return;
     if (!thread || thread.isDraft || isDraftThreadId(thread.cuemeshSessionId)) {
@@ -5818,9 +5829,27 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         meta: { error: err instanceof Error ? err.message : String(err) },
       });
       const uploadRejected = images.some(image => image.uploadState === 'failed');
-      const restore = (err instanceof RunInputError || uploadRejected) && admitting.has(turnId) &&
+      const review = err instanceof RunReviewRequired && admitting.has(turnId);
+      const restore = (err instanceof RunInputError || uploadRejected || review) && admitting.has(turnId) &&
         overrideText === undefined && !useOwnInputs && cuemeshClient.getConnectionRevision() === connection;
       const recovered = restore ? recoverRejectedInput(get(), { ...state, pendingImages: images }, thread!, inputRevision) : {};
+      if (review) {
+        // The service did not accept this prompt. Never replay it or clear an
+        // interruption from another lane merely because the user pressed Send.
+        const restored = Object.keys(recovered).length > 0;
+        set(s => ({
+          ...recovered,
+          threads: s.threads.map(t => {
+            if (t.id !== admission.threadId || t.cuemeshSessionId !== sessionId || t.agentId !== agentId ||
+                connection !== cuemeshClient.getConnectionRevision()) return t;
+            const turns = restored ? t.turns.filter(tr => tr.id !== turnId) : t.turns.map(tr => tr.id !== turnId ? tr
+              : { ...tr, streaming: false, errorText: err.message, failedAtMs: Date.now() });
+            return { ...updateThreadTurns(t, turns), runReview: inputOwner(t) };
+          }),
+        }));
+        settleOraPhase();
+        return;
+      }
       if (uploadRejected && (recovered.pendingImages || recovered.attachmentDrafts)) {
         // No run was admitted. Restore the draft and retire the optimistic
         // card together so a retry cannot leave two copies of the prompt.
@@ -7777,9 +7806,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             };
           });
 
-          // Preserve brand-new local optimistic turns whose POST /runs has not yet appeared in SQLite messages
+          // A rejected submission has no persisted row. Retain its recovery
+          // card when newer edits prevented automatic restoration of the draft.
           const pendingOptimistic = th.turns.filter(
-            (tr) => tr.streaming && (!tr.runId || !persistedRunIds.has(tr.runId)),
+            (tr) => (tr.streaming && (!tr.runId || !persistedRunIds.has(tr.runId))) ||
+              (!tr.runId && tr.errorText === 'needs_reconciliation' && !!tr.inputOwner &&
+                matchesInputOwner(tr.inputOwner, th) && !mergedTurns.some(row => row.id === tr.id)),
           );
           const allTurns = mergeFreshDividers(
             'personal_voxy-lead',

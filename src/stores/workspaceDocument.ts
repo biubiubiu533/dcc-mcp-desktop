@@ -56,10 +56,14 @@ export async function previewDocumentForPane(
       scope.agent === next.agent && scope.connection === next.connection && scope.view === next.view && scope.root === next.root;
   };
   try {
-    const loaded = await cuemeshClient.previewWorkspaceDocument(destination);
+    const loaded = await cuemeshClient.readWorkspaceFile(destination, undefined, 'document-preview');
     if (!current()) return;
-    if (loaded?.exists !== false && loaded?.path && typeof loaded.ext === 'string') return loaded;
-    get().showToast(i18n.t('chat.attachments.documentMissing'));
+    if (!loaded?.path || typeof loaded.ext !== 'string') {
+      get().showToast(i18n.t('chat.attachments.documentRetry'));
+      return;
+    }
+    if (loaded.exists === false) get().showToast(i18n.t('chat.attachments.documentMissing'));
+    return loaded;
   } catch (error) {
     if (!current()) return;
     const { status, kind } = (error ?? {}) as { status?: number; kind?: string };

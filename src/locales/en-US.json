@@ -425,6 +425,15 @@
     "startFreshBtn": "Start Fresh",
     "startFreshTooltip": "Start Fresh — reset engine context while keeping history (Ctrl+Shift+K)",
     "startFreshDivider": "Fresh context · earlier messages stay visible above",
+    "runReview": {
+      "busy": "Wait for other tasks and approvals to finish. If more than one task needs review, use the session owner controls.",
+      "permission": "This account cannot confirm the interrupted task. Check your access or ask the session owner.",
+      "prompt": "Run {{id}} was interrupted. Check for changes before sending a new message.",
+      "confirm": "I checked, allow sending",
+      "checking": "Checking the interrupted run…",
+      "unavailable": "Could not verify the previous run. Check your connection and try again.",
+      "refresh": "Check again"
+    },
     "failure": {
       "notReady": "This conversation is not ready. Reopen it before sending.",
       "inputRejectedTitle": "Message not accepted",
@@ -432,7 +441,7 @@
       "retryBtn": "Retry",
       "detailsToggle": "Technical details",
       "reconciliationTitle": "Previous turn was interrupted before finishing",
-      "reconciliationHint": "Click Retry to continue cleanly, or Start Fresh to reset the engine session while keeping messages above.",
+      "reconciliationHint": "Check the result of the previous run before deciding whether to retry.",
       "predecessorBlockedTitle": "Queued follow-up paused after previous turn failed",
       "predecessorBlockedHint": "Retry this message or Start Fresh to reset the thread engine session.",
       "rateLimitTitle": "Provider usage or rate limit reached",

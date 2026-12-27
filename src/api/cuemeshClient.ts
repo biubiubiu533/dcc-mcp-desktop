@@ -14,6 +14,9 @@ import {
   unsupportedReceiptCapability,
   type RunCommandsResult,
 } from '../lib/commandReceipts';
+import {
+  isLocalSessionReview, isRunReviewConflict, reviewRunIds, RunReviewRequired, SessionReviewBusy, singleReviewOnly, type RunResume,
+} from './runReview';
 import { AcpIdleWatchdog } from '../lib/acpTurnTiming';
 import {
   resolveCueMeshOrigin,
@@ -32,6 +35,7 @@ import {
 } from './runAdmission';
 import {
   captureDccLiveFrameNative,
+  getCueMeshHostStatus,
   discoverHostModelsNative,
   sendDccViewportInputNative,
   snapDccWindowNative,
@@ -515,19 +519,16 @@ export class CueMeshClient {
       credentials: 'include',
       headers: this.headers(init?.jsonBody !== undefined, init?.extraHeaders),
       body: init?.jsonBody !== undefined ? JSON.stringify(init.jsonBody) : init?.body,
+      ...(init?.redirect ? { redirect: init.redirect } : {}),
       signal: init?.signal,
     });
     if (!resp.ok) {
       if (resp.status === 422 && init?.method === 'POST' && /\/runs(?:\/[^/]+\/steer)?$/.test(path)) {
         throw await RunInputError.fromResponse(resp);
       }
-      let detail = '';
-      try {
-        const errBody = (await resp.json()) as { error?: string };
-        if (errBody?.error) detail = `: ${errBody.error}`;
-      } catch {
-        // Ignore non-JSON error body
-      }
+      const errBody = await resp.json().catch(() => null) as { error?: unknown } | null;
+      if (isRunReviewConflict(resp.status, init?.method, path, errBody)) throw new RunReviewRequired();
+      const detail = typeof errBody?.error === 'string' && errBody.error ? `: ${errBody.error}` : '';
       throw new Error(`CueMesh HTTP ${resp.status} (${path})${detail}`);
     }
     const rawEtag = resp.headers.get('ETag');
@@ -1389,17 +1390,52 @@ export class CueMeshClient {
     return data;
   }
 
-  async getSessionResume(sessionId: string): Promise<{
-    needs_reconciliation?: boolean;
-    unresolved_run_ids?: string[];
-    truncated?: { unresolved_run_ids?: boolean };
-  }> {
-    const { data } = await this.requestJson<{
-      needs_reconciliation?: boolean;
-      unresolved_run_ids?: string[];
-      truncated?: { unresolved_run_ids?: boolean };
-    }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/resume`);
-    return data ?? {};
+  private async readSessionReview(sessionId: string, agentId: string) {
+    const { data } = await this.requestJson<RunResume>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/resume`, { signal: AbortSignal.timeout(10_000), redirect: 'error' },
+    );
+    return { snapshot: data, pending: reviewRunIds(data, sessionId, agentId) };
+  }
+
+  async getUnresolvedRuns(sessionId: string, agentId: string) {
+    return (await this.readSessionReview(sessionId, agentId)).pending;
+  }
+
+  /** Only the interruption the user reviewed may be acknowledged. Never resubmit a prompt here. */
+  async confirmRunReview(sessionId: string, agentId: string, runId: string, current: () => boolean) {
+    const revision = this.getConnectionRevision();
+    const active = () => revision === this.getConnectionRevision() && current();
+    if (!active()) throw new Error('Session changed');
+    // Choose the host's documented operation before sending a write. Never
+    // change routes in response to an authentication or permission failure.
+    const local = !this.bearerToken && isLocalSessionReview(await getCueMeshHostStatus(), this.baseUrl);
+    if (!active()) throw new Error('Session changed');
+    const { pending, snapshot } = await this.readSessionReview(sessionId, agentId);
+    if (!active()) throw new Error('Session changed');
+    if (pending[0] !== runId) return pending;
+    const root = `/api/v1/sessions/${encodeURIComponent(sessionId)}`;
+    const note = 'Operator reviewed this interrupted run in DCC Buddy.';
+    const options = { method: 'POST', redirect: 'error' as const, signal: AbortSignal.timeout(10_000) };
+    if (local) {
+      if (!singleReviewOnly(snapshot)) throw new SessionReviewBusy();
+      const { data } = await this.requestJson<{ ok: boolean; session_id: string; acknowledged_runs: number }>(
+        root + '/reconcile', { ...options, jsonBody: { note } },
+      );
+      if (!active() || data?.session_id !== sessionId || data.ok !== true || data.acknowledged_runs !== 1) {
+        throw new Error('Unconfirmed review receipt');
+      }
+    } else {
+      const resolution = 'verified_safe_to_continue';
+      const { data } = await this.requestJson<{ session_id: string; run_id: string; resolution: string }>(
+        root + '/reconciliations/' + encodeURIComponent(runId), { ...options, jsonBody: { resolution, note } },
+      );
+      if (!active() || data?.session_id !== sessionId || data?.run_id !== runId || data?.resolution !== resolution) {
+        throw new Error('Unconfirmed review receipt');
+      }
+    }
+    const remaining = await this.getUnresolvedRuns(sessionId, agentId);
+    if (!active() || remaining.includes(runId)) throw new Error('Unconfirmed review result');
+    return remaining;
   }
 
   async resetSession(
@@ -1510,56 +1546,6 @@ export class CueMeshClient {
       },
     );
     return data;
-  }
-
-  async reconcileSessionUncertainRuns(sessionId: string, note: string): Promise<number> {
-    // Prefer CueMesh's session-level reconcile endpoint (works in both local loopback and
-    // token-authenticated modes), falling back to legacy per-run acknowledgement routes.
-    try {
-      const { data } = await this.requestJson<{ ok?: boolean; acknowledged_runs?: number }>(
-        `/api/v1/sessions/${encodeURIComponent(sessionId)}/reconcile`,
-        {
-          method: 'POST',
-          jsonBody: { note },
-        },
-      );
-      if (data?.ok) {
-        return typeof data.acknowledged_runs === 'number' ? data.acknowledged_runs : 1;
-      }
-    } catch {
-      // Fall through to legacy per-run route for older CueMesh servers.
-    }
-
-    let acknowledged = 0;
-    for (let pass = 0; pass < 3; pass++) {
-      let resume;
-      try {
-        resume = await this.getSessionResume(sessionId);
-      } catch {
-        break;
-      }
-      const ids = Array.isArray(resume.unresolved_run_ids) ? resume.unresolved_run_ids : [];
-      if (ids.length === 0) break;
-      for (const runId of ids) {
-        try {
-          await this.requestJson(
-            `/api/v1/sessions/${encodeURIComponent(sessionId)}/reconciliations/${encodeURIComponent(runId)}`,
-            {
-              method: 'POST',
-              jsonBody: {
-                resolution: 'verified_safe_to_continue',
-                note,
-              },
-            },
-          );
-          acknowledged++;
-        } catch {
-          // Best-effort: continue clearing remaining runs if one was already acknowledged.
-        }
-      }
-      if (!resume.truncated?.unresolved_run_ids) break;
-    }
-    return acknowledged;
   }
 
   async getRun(runId: string, signal?: AbortSignal): Promise<CueMeshRunRecord> {
@@ -2115,7 +2101,7 @@ export class CueMeshClient {
     return body.items;
   }
 
-  async previewWorkspaceDocument(filePath: string, signal?: AbortSignal): Promise<LoadedWorkspaceFile> {
+  private async previewWorkspaceDocument(filePath: string, signal?: AbortSignal): Promise<LoadedWorkspaceFile> {
     const revision = this.getConnectionRevision();
     const bridge = this.studioBridgeUrl;
     const assertCurrent = () => {
@@ -2131,7 +2117,10 @@ export class CueMeshClient {
     return this.normalizeWorkspaceFile(loaded);
   }
 
-  async readWorkspaceFile(filePath: string, signal?: AbortSignal): Promise<LoadedWorkspaceFile> {
+  async readWorkspaceFile(
+    filePath: string, signal?: AbortSignal, purpose: 'read' | 'document-preview' = 'read',
+  ): Promise<LoadedWorkspaceFile> {
+    if (purpose === 'document-preview') return this.previewWorkspaceDocument(filePath, signal);
     const resp = await fetch(
       `${this.studioBridgeUrl}/api/workspace/file?path=${encodeURIComponent(filePath)}`,
       { signal },

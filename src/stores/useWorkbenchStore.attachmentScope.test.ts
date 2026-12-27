@@ -52,7 +52,7 @@ describe('workspace and local file selection', () => {
     const retry = get().retryPendingFile(failed.id);
     expect(get().pendingFiles[0]).toMatchObject({ id: failed.id, readState: 'reading' });
     await retry;
-    expect(read).toHaveBeenLastCalledWith(script.path);
+    expect(read).toHaveBeenLastCalledWith(script.path, undefined, 'document-preview');
     expect(get().pendingFiles).toMatchObject([{
       id: failed.id, readState: undefined, relativePath: script.relativePath, previewContent: 'x'.repeat(3000),
     }]);
@@ -69,7 +69,7 @@ describe('workspace and local file selection', () => {
     const stale = get().attachWorkspaceFile(script, abort.signal);
     abort.abort();
     await stale;
-    expect(read).toHaveBeenCalledWith(script.path, abort.signal);
+    expect(read).toHaveBeenCalledWith(script.path, abort.signal, 'document-preview');
     expect(get().loadedFiles[script.path]).toBeUndefined();
     expect(get().pendingFiles).toEqual([]);
 
@@ -299,7 +299,7 @@ describe('retrying a persisted turn', () => {
     }], owner.agentId);
     owner.turns = [{ ...turn, errorText: 'Interrupted' }];
     store.setState({ threads: [owner, thread('b')], sendPrompt: vi.fn(), composerText: 'Unsent draft' });
-    vi.spyOn(client, 'reconcileSessionUncertainRuns').mockResolvedValue(0);
+    vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue([]);
   }
 
   it('requires every image to be readable before retrying an image-only prompt in source order', async () => {
@@ -311,7 +311,7 @@ describe('retrying a persisted turn', () => {
 
     await get().retryFailedTurn('failed');
     expect(get().sendPrompt).not.toHaveBeenCalled();
-    expect(client.reconcileSessionUncertainRuns).not.toHaveBeenCalled();
+    expect(client.getUnresolvedRuns).not.toHaveBeenCalled();
     expect(get().threads[0].turns[0].errorText).toBe('Interrupted');
     await get().retryFailedTurn('failed');
     expect(read.mock.calls.map(([session, id]) => [session, id])).toEqual(
@@ -331,12 +331,12 @@ describe('retrying a persisted turn', () => {
     vi.spyOn(client, 'getSessionImage').mockResolvedValueOnce(picture(ids[1])).mockResolvedValueOnce(picture(ids[0]));
     await get().retryFailedTurn('failed');
     expect(get().sendPrompt).not.toHaveBeenCalled();
-    expect(client.reconcileSessionUncertainRuns).not.toHaveBeenCalled();
+    expect(client.getUnresolvedRuns).not.toHaveBeenCalled();
     const pending = get().retryFailedTurn('failed');
     loadFailedTurn('Replacement', [ids[1]]);
     await pending;
     expect(get().sendPrompt).not.toHaveBeenCalled();
-    expect(client.reconcileSessionUncertainRuns).not.toHaveBeenCalled();
+    expect(client.getUnresolvedRuns).not.toHaveBeenCalled();
   });
 
   it('does not use a receipt from another session instead of the persisted reference', async () => {
@@ -362,7 +362,7 @@ describe('retrying a persisted turn', () => {
     const retry = get().retryFailedTurn('failed');
     connection.mockReturnValue(2);
     await retry;
-    expect(client.reconcileSessionUncertainRuns).not.toHaveBeenCalled();
+    expect(client.getUnresolvedRuns).not.toHaveBeenCalled();
     expect(get().sendPrompt).not.toHaveBeenCalled();
     expect(get().threads[0].turns[0].errorText).toBe('Interrupted');
   });
@@ -370,7 +370,7 @@ describe('retrying a persisted turn', () => {
   it('rejects a reconciliation result after the same thread is rebound to another session', async () => {
     loadFailedTurn('Retry', []);
     const retry = get().retryFailedTurn('failed');
-    expect(client.reconcileSessionUncertainRuns).toHaveBeenCalledOnce();
+    expect(client.getUnresolvedRuns).toHaveBeenCalledOnce();
     const replacement = { ...get().threads[0], cuemeshSessionId: 'replacement' };
     store.setState({ threads: [replacement] });
     await retry;
@@ -381,7 +381,7 @@ describe('retrying a persisted turn', () => {
   it('dispatches the original request only once when two retries reconcile the same failure', async () => {
     loadFailedTurn('Inspect the mesh', []);
     await Promise.all([get().retryFailedTurn('failed'), get().retryFailedTurn('failed')]);
-    expect(client.reconcileSessionUncertainRuns).toHaveBeenCalledOnce();
+    expect(client.getUnresolvedRuns).toHaveBeenCalledOnce();
     expect(get().sendPrompt).toHaveBeenCalledExactlyOnceWith('Inspect the mesh', expect.objectContaining({ imageRefs: [] }));
     expect(get().threads[0].turns[0].errorText).toBeUndefined();
     expect(get().composerText).toBe('Unsent draft');
@@ -389,7 +389,7 @@ describe('retrying a persisted turn', () => {
 
   it('keeps the failure retryable if reconciliation rejects', async () => {
     loadFailedTurn('Inspect the mesh', []);
-    vi.mocked(client.reconcileSessionUncertainRuns).mockRejectedValueOnce(new Error('Offline'));
+    vi.mocked(client.getUnresolvedRuns).mockRejectedValueOnce(new Error('Offline'));
     await get().retryFailedTurn('failed');
     expect(get().sendPrompt).not.toHaveBeenCalled();
     expect(get().threads[0].turns[0].errorText).toBe('Interrupted');

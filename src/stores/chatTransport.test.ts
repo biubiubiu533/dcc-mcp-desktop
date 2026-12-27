@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient as client, type CueMeshPromptEvent } from '../api/cuemeshClient';
 import type { WorkbenchThread } from '../types/workbench';
 import { useWorkbenchStore as store, parsePersistedMessagesToTurns } from './useWorkbenchStore';
+import { RunReviewRequired } from '../api/runReview';
 
 vi.mock('../api/workbenchCommands', async load => ({
   ...await load<typeof import('../api/workbenchCommands')>(),
@@ -47,6 +48,56 @@ afterEach(() => {
 });
 
 describe('production chat transport with synthetic CueMesh reads', () => {
+  it('restores a refused prompt and reuses its uploaded image only after a new explicit send', async () => {
+    const id = 'd'.repeat(32);
+    const upload = vi.spyOn(client, 'uploadSessionImage').mockResolvedValue({ id });
+    const confirm = vi.spyOn(client, 'confirmRunReview');
+    vi.mocked(client.startSessionRun).mockRejectedValueOnce(new RunReviewRequired());
+    await get().attachNativeFileList([image(4), new File(['foo'], 'camera.txt', { type: 'text/plain' })]);
+    const fileId = get().pendingFiles[0].id;
+    await get().sendPrompt();
+    expect(get().threads[0]).toMatchObject({
+      turns: [], running: false, runReview: { sessionId: session, agentId: 'voxy-lead' },
+    });
+    expect(get().composerText).toBe('Inspect');
+    expect(get().pendingFiles[0].id).toBe(fileId);
+    expect(get().pendingImages[0].uploadedImageId).toBe(id);
+    await get().sendPrompt();
+    expect(client.startSessionRun).toHaveBeenCalledOnce();
+    expect(confirm).not.toHaveBeenCalled();
+    store.setState({ threads: [{ ...get().threads[0], runReview: undefined }] });
+    await get().sendPrompt();
+    expect(upload).toHaveBeenCalledOnce();
+    expect(client.startSessionRun).toHaveBeenCalledTimes(2);
+    expect(get().threads[0].turns).toHaveLength(1);
+  });
+
+  it('keeps a more recent draft when a late refusal needs human review', async () => {
+    vi.mocked(client.startSessionRun).mockImplementationOnce(async () => {
+      get().setComposerText('New text');
+      throw new RunReviewRequired();
+    });
+    await get().sendPrompt();
+    expect(get().composerText).toBe('New text');
+    const failed = get().threads[0].turns[0];
+    expect(failed).toMatchObject({ userText: 'Inspect', errorText: 'needs_reconciliation', streaming: false });
+    await get().retryFailedTurn(failed.id);
+    expect(client.startSessionRun).toHaveBeenCalledOnce();
+  });
+
+  it('does not implicitly clear other interrupted work on retry', async () => {
+    vi.mocked(client.startSessionRun).mockRejectedValueOnce(new Error('Failed'));
+    await get().sendPrompt();
+    const failed = get().threads[0].turns[0];
+    const confirm = vi.spyOn(client, 'confirmRunReview');
+    vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue(['another-task']);
+    await get().retryFailedTurn(failed.id);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(client.startSessionRun).toHaveBeenCalledOnce();
+    expect(get().threads[0].runReview?.sessionId).toBe(session);
+    expect(get().threads[0].turns[0].errorText).toBe('Failed');
+  });
+
   it('applies 31, 32, replay 32, authoritative message 33, late replay 32 without settling another call', async () => {
     const first = event(31, 'prompt.delta', { delta: 'A\n' });
     const second = event(32, 'prompt.delta', { delta: 'A\n' });
@@ -194,7 +245,7 @@ describe('production chat transport with synthetic CueMesh reads', () => {
       context: { attrs: { reference_image_id: id } },
     }], 'voxy-lead');
     store.setState({ threads: [{ ...thread(), turns: [{ ...turn, errorText: 'Failed' }] }] });
-    vi.spyOn(client, 'reconcileSessionUncertainRuns').mockResolvedValue(0);
+    vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue([]);
     const read = vi.spyOn(client, 'getSessionImage')
       .mockRejectedValueOnce(new Error('403 denied'))
       .mockResolvedValueOnce({ id, name: 'image.png', data: png, mime_type: 'image/png' });

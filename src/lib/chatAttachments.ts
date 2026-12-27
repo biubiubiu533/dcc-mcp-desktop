@@ -55,6 +55,9 @@ function extension(name: string) {
 
 type Category = ReturnType<typeof detectFileArtifactKind>['kind'] | 'audio' | 'text';
 
+// Keep extensionless build instructions readable without opening arbitrary executables or credentials.
+const buildFile = /(?:^|[\\/])(?:GNUmakefile|Makefile|Dockerfile|Containerfile|justfile)$/i;
+
 /** Extensions are a display fallback. A filename never grants a preview or a read. */
 export function attachmentCategory(name: string, mimeType?: string): Category {
   const type = mediaType(mimeType);
@@ -70,6 +73,7 @@ export function attachmentCategory(name: string, mimeType?: string): Category {
     if (/zip|tar|compressed|rar|archive/.test(type)) return 'archive';
     return 'file';
   }
+  if (buildFile.test(name)) return 'code';
   if (/\.(?:mp3|wav|ogg|m4a|flac)$/i.test(name)) return 'audio';
   if (/\.(?:txt|log|mdx?)$/i.test(name)) return 'text';
   // Source and configuration formats supported by the host but absent from the shared classifier.
@@ -191,7 +195,7 @@ export function canPreviewChatPath(path: string) {
   if (typeof path !== 'string' || !isSafeLocalPath(path)) return false;
   const clean = path.trim();
   if (/[\\/]$|\.(?:bat|cmd|ps1|sh|html?|svg|env)$/i.test(clean)) return false;
-  return classifyFileExtension(clean).isKnownFile || /\.(?:diff|patch)$/i.test(clean);
+  return buildFile.test(clean) || classifyFileExtension(clean).isKnownFile || /\.(?:diff|patch)$/i.test(clean);
 }
 
 const driveFileUri = /^file:\/\/(?:(?:localhost)?\/)?[a-z]:\//i;
