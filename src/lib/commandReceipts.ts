@@ -61,6 +61,8 @@ export interface ToolOutputRef {
 export interface CommandReceipt {
   schema: string;
   command_id: string;
+  /** A display label from native tool activity, never executable input. */
+  title?: string;
   run_id: string;
   attempt: number;
   execution_node: ExecutionNode;
@@ -178,16 +180,37 @@ function asNonNegativeInt(value: unknown): number | undefined {
   return n !== undefined && n >= 0 ? n : undefined;
 }
 
-function clampSummary(value: unknown): { text: string; truncated: boolean } | undefined {
+/** Only pass bounded text here. Keep line breaks and redact before clipping or displaying. */
+export function redactCommandOutput(value: string, grant?: string): string {
+  const safe = value
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g, '')
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+  const text = grant ? safe.replaceAll(grant, '[redacted]') : safe;
+  return text
+    .replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[redacted]@')
+    .replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+/=-]+/gi, '[redacted]')
+    .replace(/((?:\b|--)[\w.-]{0,64}(?:token|secret|api[-_]?key|password|passwd|authorization|cookie|credential|private[-_]?key)["']?\s*(?:[:=]\s*|\s+))(?:"(?:[^"\\]|\\.)*(?:"|$)|'[^']*(?:'|$)|[^\s,;&}]+)/gi, '$1[redacted]')
+    .replace(/\b(?:sk-[\w-]{8,}|gh[pousr]_[\w-]{8,}|github_pat_[\w-]{8,})\b/g, '[redacted]')
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[redacted]');
+}
+
+export function commandSummary(value: unknown, artifact: unknown): { text: string; truncated: boolean } | undefined {
   if (typeof value !== 'string') return undefined;
-  if (value.length <= COMMAND_SUMMARY_MAX_CHARS) {
-    return { text: value, truncated: false };
-  }
-  return { text: value.slice(0, COMMAND_SUMMARY_MAX_CHARS), truncated: true };
+  // The provider preview can repeat the read grant in its truncation notice.
+  const token = isRecord(artifact) ? asNonEmptyString(artifact.read_token) : undefined;
+  const preview = value.slice(0, COMMAND_SUMMARY_MAX_CHARS + 512);
+  const text = redactCommandOutput(preview, token);
+  return {
+    text: text.slice(0, COMMAND_SUMMARY_MAX_CHARS),
+    truncated: value.length > preview.length || text.length > COMMAND_SUMMARY_MAX_CHARS,
+  };
 }
 
 export function parseExecutionNode(raw: unknown): ExecutionNode {
   if (typeof raw === 'string') {
+    const target = /^(ssh|sandbox):([^\s\x00-\x1f\x7f]+)$/.exec(raw);
+    if (target) return { kind: target[1] === 'ssh' ? 'remote' : 'sandbox', id: target[2] };
     const normalized = raw.trim().toLowerCase();
     if (normalized === 'local') return { kind: 'local' };
     if (normalized === 'remote' || normalized === 'ssh') return { kind: 'remote' };
@@ -227,7 +250,7 @@ export function parseReceiptCapability(raw: unknown): ReceiptCapability | null {
   }
   const runtime = asNonEmptyString(raw.runtime) ?? 'unknown';
   const source = asNonEmptyString(raw.source) ?? 'unknown';
-  const reason = asNonEmptyString(raw.reason);
+  const reason = redactCommandOutput(asNonEmptyString(raw.reason)?.slice(0, 1024) ?? '');
   return {
     status: status as ReceiptCapabilityStatus,
     runtime,
@@ -249,7 +272,9 @@ export function parseToolOutputRef(raw: unknown): ToolOutputRef | undefined {
   const version = asSafeInt(raw.version);
   const bytes = asNonNegativeInt(raw.bytes);
   const chars = asNonNegativeInt(raw.chars);
-  if (!id || !file || !sha256 || !run_id || !read_token || version === undefined || bytes === undefined || chars === undefined) {
+  if (!id || !file || !sha256 || !run_id || !read_token || version === undefined || bytes === undefined || chars === undefined ||
+      id !== raw.id || file !== raw.file || run_id !== raw.run_id || read_token !== raw.read_token ||
+      read_token.length > 512 || (raw.session_id != null && raw.session_id !== asNonEmptyString(raw.session_id))) {
     return undefined;
   }
   const session_id = raw.session_id === null ? null : asNonEmptyString(raw.session_id);
@@ -268,13 +293,17 @@ export function parseToolOutputRef(raw: unknown): ToolOutputRef | undefined {
 
 export function parseCommandReceipt(raw: unknown): CommandReceipt | null {
   if (!isRecord(raw)) return null;
+  if (raw.scope !== undefined && raw.scope !== 'command') return null;
+  if (raw.local_fallback !== undefined && typeof raw.local_fallback !== 'boolean') return null;
   const schema = asNonEmptyString(raw.schema);
   if (!schema || schema !== RECEIPT_SCHEMA) return null;
   const command_id = asNonEmptyString(raw.command_id);
   const run_id = asNonEmptyString(raw.run_id);
   const attempt = asNonNegativeInt(raw.attempt);
   const rawState = raw.state;
-  if (!command_id || !run_id || attempt === undefined) return null;
+  if (!command_id || !run_id || command_id !== raw.command_id || run_id !== raw.run_id || attempt === undefined) return null;
+  if (isRecord(raw.execution_node) && raw.execution_node.id != null &&
+      asNonEmptyString(raw.execution_node.id) !== raw.execution_node.id) return null;
   if (typeof rawState !== 'string' || !VALID_STATES.has(rawState as CommandState)) return null;
 
   const runtime = asNonEmptyString(raw.runtime) ?? 'unknown';
@@ -290,7 +319,7 @@ export function parseCommandReceipt(raw: unknown): CommandReceipt | null {
     VALID_TERMINATION_REASONS.has(raw.termination_reason as TerminationReason)
       ? (raw.termination_reason as TerminationReason)
       : undefined;
-  const summary = clampSummary(raw.output_summary);
+  const summary = commandSummary(raw.output_summary, raw.log_artifact);
   const log_artifact = parseToolOutputRef(raw.log_artifact);
 
   const receipt: CommandReceipt = {
@@ -313,14 +342,15 @@ export function parseCommandReceipt(raw: unknown): CommandReceipt | null {
   if (summary !== undefined) receipt.output_summary = summary.text;
   if (raw.output_bounded === true || summary?.truncated === true) receipt.output_bounded = true;
   if (raw.log_artifact_unavailable === true) receipt.log_artifact_unavailable = true;
-  if (log_artifact !== undefined) receipt.log_artifact = log_artifact;
+  if (log_artifact?.run_id === run_id && !receipt.log_artifact_unavailable) receipt.log_artifact = log_artifact;
+  else if (raw.log_artifact != null) receipt.log_artifact_unavailable = true;
   if (typeof raw.local_fallback === 'boolean') receipt.local_fallback = raw.local_fallback;
 
   return receipt;
 }
 
-export function parseRunCommandsResponse(raw: unknown): RunCommandsResponse | null {
-  if (!isRecord(raw)) return null;
+export function parseRunCommandsResponse(raw: unknown, expectedRunId?: string): RunCommandsResponse | null {
+  if (!isRecord(raw) || (raw.local_fallback != null && raw.local_fallback !== false)) return null;
   const run_id = asNonEmptyString(raw.run_id);
   const session_id = asNonEmptyString(raw.session_id);
   const task_status = asNonEmptyString(raw.task_status);
@@ -330,13 +360,19 @@ export function parseRunCommandsResponse(raw: unknown): RunCommandsResponse | nu
   if (!run_id || !session_id || !task_status || attempts === undefined || event_cursor === undefined || !capability) {
     return null;
   }
-  if (!Array.isArray(raw.commands)) {
+  if (run_id !== raw.run_id || session_id !== raw.session_id ||
+      (expectedRunId !== undefined && run_id !== expectedRunId) || !Array.isArray(raw.commands)) {
     return null;
   }
   const parsed: CommandReceipt[] = [];
   for (const item of raw.commands) {
+    if (isRecord(item) && item.session_id != null && item.session_id !== session_id) return null;
     const receipt = parseCommandReceipt(item);
-    if (!receipt) return null;
+    if (!receipt || receipt.run_id !== run_id || receipt.attempt > attempts || receipt.local_fallback) return null;
+    if (receipt.log_artifact && (receipt.log_artifact.session_id !== session_id || !capability.supports_output_artifact)) {
+      delete receipt.log_artifact;
+      receipt.log_artifact_unavailable = true;
+    }
     parsed.push(receipt);
   }
   return {
@@ -351,7 +387,7 @@ export function parseRunCommandsResponse(raw: unknown): RunCommandsResponse | nu
 }
 
 /**
- * Deduplicate command receipts by `(command_id, attempt)` while preserving
+ * Deduplicate command receipts within a run and execution node while preserving
  * first-seen ordering. Prevents reconnect replay from regressing an already
  * terminal receipt back to `queued`/`running` or `unknown`.
  */
@@ -369,7 +405,7 @@ export function foldCommandReceipts(
     if (filter?.attempt !== undefined && receipt.attempt !== filter.attempt) {
       continue;
     }
-    const key = `${receipt.attempt}\0${receipt.command_id}`;
+    const key = receiptKey(receipt);
     const existingIdx = positions.get(key);
     if (existingIdx === undefined) {
       positions.set(key, ordered.length);
@@ -379,13 +415,18 @@ export function foldCommandReceipts(
     const existing = ordered[existingIdx];
     const existingTerminal = TERMINAL_STATES.has(existing.state);
     const incomingTerminal = TERMINAL_STATES.has(receipt.state);
-    if (existingTerminal && !incomingTerminal) {
+    if ((existingTerminal && !incomingTerminal) || (existing.state === 'running' && receipt.state === 'queued')) {
       continue;
     }
     ordered[existingIdx] = receipt;
   }
 
   return ordered;
+}
+
+export function receiptKey(receipt: CommandReceipt): string {
+  const { run_id, execution_node, command_id, attempt } = receipt;
+  return JSON.stringify([run_id, execution_node.kind, execution_node.id, command_id, attempt]);
 }
 
 export function extractReceiptsFromEvents(
@@ -409,6 +450,12 @@ export function formatExecutionNodeLabel(node: ExecutionNode): string {
 export function classifyCommandReceipt(receipt: CommandReceipt): CommandReceiptClassification {
   const nodeLabel = formatExecutionNodeLabel(receipt.execution_node);
   const localFallback = receipt.local_fallback === true;
+  if (receipt.termination_reason === 'transport_disconnect') {
+    return {
+      outcome: 'unknown', label: 'Unknown (disconnected)', isFailure: false, isTerminal: false,
+      canDiagnose: true, canRetry: false, localFallback, nodeLabel,
+    };
+  }
 
   switch (receipt.state) {
     case 'queued':
@@ -470,7 +517,7 @@ export function classifyCommandReceipt(receipt: CommandReceipt): CommandReceiptC
       // Transport disconnect is never proof of command failure or safe auto-retry.
       return {
         outcome: 'unknown',
-        label: 'Unknown (disconnected)',
+        label: 'Outcome unknown',
         isFailure: false,
         isTerminal: false,
         canDiagnose: true,
@@ -566,7 +613,7 @@ export function classifyCommandReceipt(receipt: CommandReceipt): CommandReceiptC
       }
       return {
         outcome: 'unknown',
-        label: 'Exited (unknown outcome)',
+        label: receipt.schema === 'prompt.tool' ? 'Tool completed (exit unknown)' : 'Exited (unknown outcome)',
         isFailure: false,
         isTerminal: true,
         canDiagnose: true,
@@ -611,7 +658,8 @@ export function buildCommandDiagnosticPrompt(receipt: CommandReceipt): string {
   if (receipt.elapsed_ms !== undefined) lines.push(`- Elapsed: ${formatCommandDuration(receipt.elapsed_ms)}`);
   if (receipt.local_fallback) lines.push('- Notice: `local_fallback=true` was reported by the server');
   if (receipt.output_summary) {
-    lines.push('', 'Bounded output summary:', '```', receipt.output_summary, '```');
+    const summary = commandSummary(receipt.output_summary, receipt.log_artifact);
+    lines.push('', 'Bounded output summary:', '```', summary?.text ?? '', '```');
   }
   return lines.join('\n');
 }

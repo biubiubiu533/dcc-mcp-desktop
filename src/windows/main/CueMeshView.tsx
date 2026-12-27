@@ -4,6 +4,8 @@ import { MessageNotSentError } from '@assistant-ui/react';
 import { Blocks, Bot, ChevronDown, Circle, ListChecks, PanelRight, Settings2, UsersRound, Waypoints } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import CueMeshReports from './cuemesh/Reports';
+import { bindCommandReview, confirmReviewTarget, workspaceLink, type WorkspaceLink } from './remote/workspaceClient';
+import type { ReviewRequest } from '../../lib/workspaceReceipts';
 import AgentAvatar from './cuemesh/Avatar';
 import { useTranslation } from 'react-i18next';
 import { agentSkin, buddyName } from '../../lib/buddyIdentity';
@@ -239,7 +241,8 @@ export interface CueMeshModelControlState {
 }
 
 export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible, modelControlsActive = false, chatRequest,
-  quickPanelLocation, onQuickPanelLocationHandled, onModelStateChange }: {
+  quickPanelLocation, onQuickPanelLocationHandled, onModelStateChange, onWorkspaceChange }: {
+  onWorkspaceChange?: (link?: WorkspaceLink) => void;
   onManageLocal: (section: 'agents' | 'connectors') => void;
   onDesktopNavigate?: (route: 'dcc' | 'plugins' | 'artifacts' | 'daemon') => void;
   visible: boolean;
@@ -347,6 +350,9 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const conversationEpoch = useRef(0);
   const liveApprovalGeneration = useRef(0);
   const appliedChatRequest = useRef<CueMeshRequest | undefined>(undefined);
+  const reviewDraft = useRef<ReviewRequest | undefined>(undefined);
+  const viewVisible = useRef(visible);
+  viewVisible.current = visible;
   const connectionAttempt = useRef(0);
   const currentConnection = useRef<Connection | null>(null);
   const currentScopeKey = useRef('');
@@ -451,6 +457,29 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const mainAgent = preferredChatAgent(agents, preferredAgentId, runtimes);
   const knownSubagentSessionIds = knownSubagentSessions?.connection === connection
     && knownSubagentSessions.mainAgentId === mainAgent?.id ? knownSubagentSessions.ids : emptySubagentSessionIds;
+  const workspace = useMemo(() => {
+    if (!onWorkspaceChange || !connection || !activeInstance || !quickPanelContext || connectingId) return;
+    const scope = quickPanelContext.id;
+    const link = workspaceLink((operation) => read(connection, operation), scope, activeInstance.name, sessionId,
+      () => currentConnection.current === connection && quickPanelContextRef.current?.id === scope);
+    link.canReview = (task) => {
+      const owner = agents.find((item) => item.id === task.agent);
+      const runtime = runtimes.find((item) => item.agent_id === task.agent);
+      return !task.execution && task.node.isLocal && !isRemoteRuntimeProvider(runtime) &&
+        (!task.dcc || !hasRuntimeProvider(runtime) || supportsRuntimeProviderFeature(runtime, 'dcc_context')) &&
+        !workbuddyLocalAgentIds.has(task.agent) && !knownSubagentSessionIds.has(task.session) &&
+        supportsCueMeshConversation(owner, runtime) &&
+        sessions.some((item) => item.id === task.session && item.agent_id === task.agent);
+    };
+    return link;
+  }, [connection, activeInstance, quickPanelContext, connectingId, sessionId, onWorkspaceChange,
+    agents, runtimes, sessions, knownSubagentSessionIds, workbuddyLocalAgentIds]);
+
+  useEffect(() => {
+    onWorkspaceChange?.(workspace);
+    return () => onWorkspaceChange?.(undefined);
+  }, [onWorkspaceChange, workspace]);
+
   const configurationAgent = agents.find(({ id }) => id === configurationAgentId) ?? agent ?? mainAgent ?? agents[0];
   const isMainAgent = !!mainAgent && agentId === mainAgent.id;
   const specialists = available.filter(({ id }) => id !== mainAgent?.id);
@@ -1034,6 +1063,29 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   useEffect(() => {
     if (!visible || !chatRequest || locked || appliedChatRequest.current === chatRequest) return;
     appliedChatRequest.current = chatRequest;
+    if (chatRequest.kind === 'commandReview') {
+      const { task, scope, prompt } = chatRequest;
+      if (!connection || !activeInstance || scope !== workspace?.scope || !workspace?.canReview?.(task)) {
+        setError('原会话或连接已变化，未创建草稿。');
+        return;
+      }
+      const current = () => viewVisible.current && currentConnection.current === connection && quickPanelContextRef.current?.id === scope
+        && appliedChatRequest.current === chatRequest;
+      void perform(async () => {
+        const epoch = conversationEpoch.current;
+        await confirmReviewTarget(workspace, task);
+        if (!current() || epoch !== conversationEpoch.current) return;
+        await openSession(task.session, { current, onOpened() {
+          setInstanceId(task.dcc?.instance);
+          if (prompt) {
+            reviewDraft.current = chatRequest;
+            queueDraft({ cueMeshId: activeInstance.id, baseUrl: connection.baseUrl, connectionScope: scopeKey,
+              agentId: task.agent, sessionId: task.session, draft: { prompt }, dccSkill: undefined });
+          }
+        } });
+      });
+      return;
+    }
     if (chatRequest.kind === 'skill' || chatRequest.kind === 'extensions') {
       if (chatRequest.kind === 'skill' && activeInstance && mainAgent) openDraft(mainAgent.id, skillGenerationDraft);
       else if (connection) openSettings('extensions');
@@ -1434,7 +1486,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     setTab('settings');
   }
 
-  async function openSession(id: string) {
+  async function openSession(id: string, review?: { current: () => boolean; onOpened: () => void }) {
     if (!connection) return;
     const request = connection;
     if (id === sessionId && pending) {
@@ -1447,7 +1499,8 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     if (id !== previousSessionId) setSelectedDccSkill(undefined);
     setActivity('idle');
     const epoch = ++conversationEpoch.current;
-    const isCurrent = () => epoch === conversationEpoch.current && currentConnection.current === request;
+    const isCurrent = () => epoch === conversationEpoch.current && currentConnection.current === request &&
+      (!review || review.current());
     const history = sessions.some((session) => session.id === id)
       ? sessions : (await read<{ sessions: Session[] }>(request, { kind: 'sessions' })).sessions;
     if (!isCurrent()) return;
@@ -1457,8 +1510,9 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       openSettings('agents', target.agent_id);
       return;
     }
-    const result = await read<MessageHistory>(request, { kind: 'messages', session_id: id });
+    const result = await read<MessageHistory & { session_id?: string }>(request, { kind: 'messages', session_id: id });
     if (!isCurrent()) return;
+    if (review && result.session_id != null && result.session_id !== id) throw new Error('原会话已变化，未创建草稿。');
     if (id !== previousSessionId) {
       runMonitor.current = null;
       setPending(undefined);
@@ -1482,6 +1536,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     setMessages(sessionMessages(result.messages, id));
     setTab('chat');
     setPanel('conversation');
+    review?.onOpened();
   }
 
   async function send(content: string) {
@@ -1577,6 +1632,18 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
           ? await read<NonNullable<Message['context']>>(request, { kind: 'dcc_context', instance_id: boundId })
           : { kind: 'runtime', app: 'dcc-mcp-desktop', captured_at: new Date().toISOString() };
       assertCurrent();
+      const review = reviewDraft.current;
+      const reviewIdentity = review?.origin && JSON.stringify(review.origin);
+      const reviewIntent = review?.prompt?.split('\n')[0];
+      // A modified or stale review must not fall through to a fresh, unbound chat.
+      if (reviewIdentity && (content.includes(reviewIdentity) || (reviewIntent && content.includes(reviewIntent)))) {
+        if (!content.includes(reviewIdentity) || !workspace?.canReview?.(review.task) || !viewVisible.current) {
+          throw new Error('原命令或执行目标已变化，请从工作区重新选择命令。');
+        }
+        await bindCommandReview(review, workspace, id, requestAgentId, context);
+        assertCurrent();
+        if (!viewVisible.current || reviewDraft.current !== review) throw new Error('原命令的会话已变化，未发送。');
+      }
       if (requestedDccSkill) {
         const {target, name} = requestedDccSkill;
         if (context?.kind !== 'dcc' || context.app !== target.app
@@ -1642,6 +1709,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
         ...(context ? { context } : {}),
       });
       acceptedRunId = queued.id;
+      if (reviewDraft.current === review) reviewDraft.current = undefined;
       serverRunMayContinue = false;
       runIndexRevision.current += 1;
       rememberScopedRun(requestScope, queued);

@@ -1586,24 +1586,14 @@ export class CueMeshClient {
       };
     }
     if (!resp.ok) {
-      let detail = '';
-      try {
-        const errBody = (await resp.json()) as { error?: string };
-        if (errBody?.error) detail = `: ${errBody.error}`;
-      } catch {
-        // Ignore non-JSON error body
-      }
-      throw new Error(`CueMesh HTTP ${resp.status} (${path})${detail}`);
+      // A service error may contain command text or an artifact grant.
+      throw new Error(`CueMesh HTTP ${resp.status} (command receipts)`);
     }
-    const text = await resp.text();
-    let parsed: unknown = null;
-    try {
-      parsed = text ? JSON.parse(text) : null;
-    } catch {
-      parsed = null;
-    }
-    const data = parseRunCommandsResponse(parsed);
-    if (!data) {
+    const parsed: unknown = await resp.json().catch(() => null);
+    const data = parseRunCommandsResponse(parsed, runId);
+    if (!data || data.commands.some((row) =>
+      (opts?.commandId !== undefined && row.command_id !== opts.commandId) ||
+      (opts?.attempt !== undefined && row.attempt !== opts.attempt))) {
       const reason = 'Server returned an unsupported command receipts payload';
       return {
         status: 'unsupported',
