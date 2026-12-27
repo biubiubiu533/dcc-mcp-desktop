@@ -413,6 +413,86 @@ describe('RichMarkdown stream', () => {
   });
 });
 
+describe('RichMarkdown mermaid verification', () => {
+  it('tracks mermaid status, triggers MutationObserver re-checks, and copies diagram source', async () => {
+    const callbacks: MutationCallback[] = [];
+    const disconnect = vi.fn();
+    class MockMutationObserver {
+      constructor(cb: MutationCallback) {
+        callbacks.push(cb);
+      }
+      observe() {}
+      disconnect() {
+        disconnect();
+      }
+    }
+    vi.stubGlobal('MutationObserver', MockMutationObserver);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+
+    const mockNode = {
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getBoundingClientRect: () => ({ width: 100, height: 60 }),
+      textContent: '',
+    };
+    const element = createElement(
+      I18nextProvider,
+      { i18n },
+      createElement(RichMarkdown, {
+        content: '```mermaid\nflowchart TD\n  A --> B\n```',
+        streaming: false,
+        surface: 'report',
+      }),
+    );
+    act(() => {
+      tree = create(element, { createNodeMock: () => mockNode });
+    });
+
+    const wrapper = tree.root.find((node) => node.props['data-mermaid-block'] === '');
+    expect(wrapper.props['data-mermaid-surface']).toBe('report');
+    expect(wrapper.props['data-mermaid-type']).toBe('flowchart');
+    expect(callbacks.length).toBeGreaterThan(0);
+
+    act(() => {
+      for (const cb of callbacks) cb([], {} as MutationObserver);
+      tick(300);
+    });
+
+    const copyBtn = tree.root.findAllByType('button').find(
+      (btn) => typeof btn.props.onClick === 'function' && btn.props.title?.toString().includes('复制'),
+    );
+    if (copyBtn) {
+      await act(async () => {
+        copyBtn.props.onClick();
+      });
+    }
+
+    dispose();
+    expect(disconnect).toHaveBeenCalled();
+  });
+
+  it('marks invalid mermaid blocks without starting observers and falls back for empty fences', () => {
+    const observe = vi.fn();
+    class MockMutationObserver {
+      observe() {
+        observe();
+      }
+      disconnect() {}
+    }
+    vi.stubGlobal('MutationObserver', MockMutationObserver);
+
+    render('```mermaid\n%%{init: invalid\n```', { streaming: false });
+    const invalidWrapper = tree.root.find((node) => node.props['data-mermaid-block'] === '');
+    expect(invalidWrapper.props['data-mermaid-status']).toBe('parse_error');
+    expect(observe).not.toHaveBeenCalled();
+
+    render('```mermaid\n   \n```', { streaming: false });
+    const wrappers = tree.root.findAll((node) => node.props['data-mermaid-block'] === '');
+    expect(wrappers).toHaveLength(0);
+  });
+});
+
 // Set DCC_MARKDOWN_BENCH=1 for a local CPU comparison. Virtual time drives the
 // stream; node:perf_hooks measures actual work, including React reconciliation.
 it.runIf(process.env.DCC_MARKDOWN_BENCH === '1')('profiles streamed Markdown', () => {

@@ -520,4 +520,98 @@ describe('MainWorkbench interface actions', () => {
       source: 'system',
     });
   });
+
+  it('reports action receipts for all other callable Surface Bridge actions', async () => {
+    const openBrowserTab = vi.fn(() => {
+      useWorkbenchStore.setState({ activeRightTabId: 'tab-browser-1' });
+    });
+    const openFileInRightPane = vi.fn(async () => {
+      useWorkbenchStore.setState({ activeRightTabId: 'tab-file-1' });
+    });
+    const openReportTab = vi.fn(() => {
+      useWorkbenchStore.setState({ activeRightTabId: 'tab-report-1' });
+    });
+    const openArtifactTab = vi.fn(() => {
+      useWorkbenchStore.setState({ activeRightTabId: 'tab-art-1' });
+    });
+    const openSessionTab = vi.fn(() => {
+      useWorkbenchStore.setState({ activeRightTabId: 'tab-sess-1' });
+    });
+    const loadFeed = vi.fn(async () => {});
+    const refreshFeedWithPrompt = vi.fn(async () => {});
+
+    useWorkbenchStore.setState({
+      cuemeshOnline: true,
+      railView: 'home',
+      sidebarCollapsed: false,
+      rightPaneCollapsed: false,
+      openBrowserTab,
+      openFileInRightPane,
+      openReportTab,
+      openArtifactTab,
+      openSessionTab,
+      loadFeed,
+      refreshFeedWithPrompt,
+      bootstrapEcosystem: vi.fn(),
+      refreshNeedsYouCount: vi.fn(async () => {}),
+    });
+
+    act(() => {
+      view = create(createElement(MainWorkbench));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(360);
+    });
+
+    const onAction = vi.mocked(subscribeClientSurfaceActions).mock.calls[0]?.[0];
+    const now = new Date().toISOString();
+
+    const cases: Array<{ seq: number; id: string; action: string; params: Record<string, unknown> }> = [
+      { seq: 1, id: 'r_url_miss', action: 'open_url', params: {} },
+      { seq: 2, id: 'r_url_ok', action: 'open_url', params: { url: 'https://example.org', title: 'Docs' } },
+      { seq: 3, id: 'r_file_miss', action: 'open_file', params: {} },
+      { seq: 4, id: 'r_file_ok', action: 'open_file', params: { filePath: 'README.md' } },
+      { seq: 5, id: 'r_report_miss', action: 'open_report', params: {} },
+      { seq: 6, id: 'r_report_ok', action: 'open_report', params: { markdown: '# Hi', title: 'R' } },
+      { seq: 7, id: 'r_art_ok', action: 'open_artifact', params: { artifactId: 'a1' } },
+      { seq: 8, id: 'r_sess_miss', action: 'open_session_tab', params: {} },
+      { seq: 9, id: 'r_sess_ok', action: 'open_session_tab', params: { session_id: 's1' } },
+      { seq: 10, id: 'r_nav_miss', action: 'navigate_view', params: {} },
+      { seq: 11, id: 'r_nav_ok', action: 'navigate_view', params: { view: 'feed' } },
+      { seq: 12, id: 'r_right', action: 'toggle_right_pane', params: { open: false } },
+      { seq: 13, id: 'r_left', action: 'toggle_sidebar', params: { open: false } },
+      { seq: 14, id: 'r_mode_bad', action: 'switch_workspace_mode', params: { mode: 'unknown_mode' } },
+      { seq: 15, id: 'r_mode_ok', action: 'switch_workspace_mode', params: { mode: 'studio' } },
+      { seq: 16, id: 'r_feed_ok', action: 'refresh_feed', params: {} },
+    ];
+
+    for (const c of cases) {
+      act(() => {
+        onAction!({ ...c, createdAt: now });
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+
+    const results = new Map(
+      vi.mocked(pushClientSurfaceActionResult).mock.calls.map(([payload]) => [payload.actionId, payload]),
+    );
+    expect(results.get('r_url_miss')).toMatchObject({ ok: false, error: 'missing_url' });
+    expect(results.get('r_url_ok')).toMatchObject({ ok: true, result: { tabId: 'tab-browser-1', rightPaneCollapsed: false } });
+    expect(results.get('r_file_miss')).toMatchObject({ ok: false, error: 'missing_file_path' });
+    expect(results.get('r_file_ok')).toMatchObject({ ok: true, result: { tabId: 'tab-file-1', filePath: 'README.md' } });
+    expect(results.get('r_report_miss')).toMatchObject({ ok: false, error: 'missing_markdown' });
+    expect(results.get('r_report_ok')).toMatchObject({ ok: true, result: { tabId: 'tab-report-1', diagramRenderingVerified: false } });
+    expect(results.get('r_art_ok')).toMatchObject({ ok: true, result: { tabId: 'tab-art-1', artifactId: 'a1' } });
+    expect(results.get('r_sess_miss')).toMatchObject({ ok: false, error: 'missing_session_id' });
+    expect(results.get('r_sess_ok')).toMatchObject({ ok: true, result: { tabId: 'tab-sess-1', sessionId: 's1' } });
+    expect(results.get('r_nav_miss')).toMatchObject({ ok: false, error: 'missing_view' });
+    expect(results.get('r_nav_ok')).toMatchObject({ ok: true, result: { view: 'feed' } });
+    expect(results.get('r_right')).toMatchObject({ ok: true, result: { rightPaneCollapsed: true } });
+    expect(results.get('r_left')).toMatchObject({ ok: true, result: { sidebarCollapsed: true } });
+    expect(results.get('r_mode_bad')).toMatchObject({ ok: false, error: 'invalid_workspace_mode' });
+    expect(results.get('r_mode_ok')).toMatchObject({ ok: true });
+    expect(results.get('r_feed_ok')).toMatchObject({ ok: true, result: { refreshed: true, query: null } });
+  });
 });

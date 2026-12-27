@@ -580,29 +580,65 @@ export default function MainWorkbench() {
           case 'open_url': {
             const url = typeof params.url === 'string' ? params.url : '';
             const title = typeof params.title === 'string' ? params.title : undefined;
-            if (url) {
-              st.openBrowserTab(url, title);
-              ensureRightPaneVisible(useWorkbenchStore.getState());
-              st.showToast(`已在右侧分栏打开：${title || url}`);
+            if (!url) {
+              reportResult(ev, false, undefined, 'missing_url');
+              break;
             }
+            st.openBrowserTab(url, title);
+            ensureRightPaneVisible(useWorkbenchStore.getState());
+            const after = useWorkbenchStore.getState();
+            reportResult(ev, true, {
+              tabId: after.activeRightTabId,
+              url,
+              rightPaneCollapsed: after.rightPaneCollapsed,
+            });
+            st.showToast(`已在右侧分栏打开：${title || url}`);
             break;
           }
           case 'open_file': {
             const fp = typeof params.filePath === 'string' ? params.filePath : '';
             const title = typeof params.title === 'string' ? params.title : undefined;
-            if (fp) {
-              ensureRightPaneVisible(useWorkbenchStore.getState());
-              void st.openFileInRightPane(fp, title);
+            if (!fp) {
+              reportResult(ev, false, undefined, 'missing_file_path');
+              break;
             }
+            ensureRightPaneVisible(useWorkbenchStore.getState());
+            void st.openFileInRightPane(fp, title).then(
+              () => {
+                const after = useWorkbenchStore.getState();
+                reportResult(ev, true, {
+                  tabId: after.activeRightTabId,
+                  filePath: fp,
+                  rightPaneCollapsed: after.rightPaneCollapsed,
+                });
+              },
+              (err: unknown) => {
+                reportResult(
+                  ev,
+                  false,
+                  { filePath: fp },
+                  err instanceof Error ? err.message : String(err),
+                );
+              },
+            );
             break;
           }
           case 'open_report': {
             const title = typeof params.title === 'string' ? params.title : 'Agent 报告';
             const md = typeof params.markdown === 'string' ? params.markdown : '';
-            if (md) {
-              st.openReportTab(title, md);
-              ensureRightPaneVisible(useWorkbenchStore.getState());
+            if (!md) {
+              reportResult(ev, false, undefined, 'missing_markdown');
+              break;
             }
+            st.openReportTab(title, md);
+            ensureRightPaneVisible(useWorkbenchStore.getState());
+            const after = useWorkbenchStore.getState();
+            reportResult(ev, true, {
+              tabId: after.activeRightTabId,
+              title,
+              rightPaneCollapsed: after.rightPaneCollapsed,
+              diagramRenderingVerified: false,
+            });
             break;
           }
           case 'open_artifact': {
@@ -610,6 +646,12 @@ export default function MainWorkbench() {
             const title = typeof params.title === 'string' ? params.title : undefined;
             st.openArtifactTab({ artifactId, title });
             ensureRightPaneVisible(useWorkbenchStore.getState());
+            const after = useWorkbenchStore.getState();
+            reportResult(ev, true, {
+              tabId: after.activeRightTabId,
+              artifactId: artifactId ?? null,
+              rightPaneCollapsed: after.rightPaneCollapsed,
+            });
             break;
           }
           case 'open_session_tab': {
@@ -640,31 +682,52 @@ export default function MainWorkbench() {
             const model = typeof params.model === 'string' ? params.model : undefined;
             const effort = typeof params.effort === 'string' ? params.effort : undefined;
             const role = typeof params.role === 'string' ? params.role : undefined;
-            if (sessionId) {
-              st.openSessionTab({
-                sessionId,
-                parentSessionId,
-                agentId,
-                label,
-                role,
-                model,
-                effort,
-              });
-              ensureRightPaneVisible(useWorkbenchStore.getState());
-              st.showToast(`已在右侧分屏打开子代理：${label || sessionId}`);
+            if (!sessionId) {
+              reportResult(ev, false, undefined, 'missing_session_id');
+              break;
             }
+            st.openSessionTab({
+              sessionId,
+              parentSessionId,
+              agentId,
+              label,
+              role,
+              model,
+              effort,
+            });
+            ensureRightPaneVisible(useWorkbenchStore.getState());
+            const after = useWorkbenchStore.getState();
+            reportResult(ev, true, {
+              tabId: after.activeRightTabId,
+              sessionId,
+              rightPaneCollapsed: after.rightPaneCollapsed,
+            });
+            st.showToast(`已在右侧分屏打开子代理：${label || sessionId}`);
             break;
           }
           case 'navigate_view': {
             const view = typeof params.view === 'string' ? (params.view as RailViewId) : null;
-            if (view) {
-              st.setRailView(view);
+            if (!view) {
+              reportResult(ev, false, undefined, 'missing_view');
+              break;
             }
+            st.setRailView(view);
+            reportResult(ev, true, {
+              view: useWorkbenchStore.getState().railView,
+            });
             break;
           }
           case 'toggle_right_pane': {
             if (detectPlatformCapabilities(window.innerWidth).isMobileWeb) {
-              setMobileTab(tab => (params.open ?? (tab !== 'artifacts')) ? 'artifacts' : 'chat');
+              const nextOpen =
+                typeof params.open === 'boolean'
+                  ? params.open
+                  : mobileTabRef.current !== 'artifacts';
+              setMobileTab(nextOpen ? 'artifacts' : 'chat');
+              reportResult(ev, true, {
+                rightPaneCollapsed: !nextOpen,
+                mobile: true,
+              });
               break;
             }
             const wantOpen = typeof params.open === 'boolean' ? params.open : null;
@@ -675,12 +738,23 @@ export default function MainWorkbench() {
             } else if (!wantOpen && !st.rightPaneCollapsed) {
               st.toggleRightPane();
             }
+            reportResult(ev, true, {
+              rightPaneCollapsed: useWorkbenchStore.getState().rightPaneCollapsed,
+            });
             break;
           }
           case 'toggle_sidebar': {
             if (detectPlatformCapabilities(window.innerWidth).isMobileWeb) {
               returnToChat();
-              setMobileThreads(open => typeof params.open === 'boolean' ? params.open : !open);
+              const nextOpen =
+                typeof params.open === 'boolean'
+                  ? params.open
+                  : !mobileThreadsRef.current;
+              setMobileThreads(nextOpen);
+              reportResult(ev, true, {
+                sidebarCollapsed: !nextOpen,
+                mobile: true,
+              });
               break;
             }
             const wantOpen = typeof params.open === 'boolean' ? params.open : null;
@@ -691,6 +765,9 @@ export default function MainWorkbench() {
             } else if (!wantOpen && !st.sidebarCollapsed) {
               st.toggleSidebar();
             }
+            reportResult(ev, true, {
+              sidebarCollapsed: useWorkbenchStore.getState().sidebarCollapsed,
+            });
             break;
           }
           case 'collapse_side_panels': {
@@ -786,18 +863,32 @@ export default function MainWorkbench() {
           }
           case 'switch_workspace_mode': {
             const normalized = normalizeWorkspaceModeId(params.mode);
-            if (normalized) {
-              st.setWorkspaceMode(normalized, { applyDefaults: true });
+            if (!normalized) {
+              reportResult(ev, false, undefined, 'invalid_workspace_mode');
+              break;
             }
+            st.setWorkspaceMode(normalized, { applyDefaults: true });
+            reportResult(ev, true, {
+              workspaceMode: useWorkbenchStore.getState().workspaceMode,
+            });
             break;
           }
           case 'refresh_feed': {
             const query = typeof params.query === 'string' ? params.query : '';
-            if (query) {
-              void st.refreshFeedWithPrompt(query);
-            } else {
-              void st.loadFeed(true);
-            }
+            const req = query ? st.refreshFeedWithPrompt(query) : st.loadFeed(true);
+            void Promise.resolve(req).then(
+              () => {
+                reportResult(ev, true, { refreshed: true, query: query || null });
+              },
+              (err: unknown) => {
+                reportResult(
+                  ev,
+                  false,
+                  { refreshed: false, query: query || null },
+                  err instanceof Error ? err.message : String(err),
+                );
+              },
+            );
             break;
           }
           case 'schedules_updated': {
