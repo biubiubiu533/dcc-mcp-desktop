@@ -158,6 +158,91 @@ export function checkDraft(release, { id, tag, commit, nightly }) {
   }
 }
 
+/**
+ * Pure precondition check for promoting an existing verified Beta prerelease/draft
+ * to Stable while reusing exact asset IDs, SHA-256 digests, and signatures with zero
+ * re-upload, overwrite, rebuild, or re-sign.
+ */
+export function verifyBetaPromotionPreconditions({
+  betaRelease,
+  tag,
+  commit,
+  hashes,
+  expectedAssetIds = {},
+  expectedSignatures = {},
+}) {
+  const reasons = [];
+  if (!betaRelease || typeof betaRelease !== 'object') {
+    return {
+      eligible: false,
+      reasons: ['Beta release object is required'],
+      reused_asset_ids: [],
+      reupload_required: false,
+      overwrite_allowed: false,
+      rebuild_required: false,
+      resign_required: false,
+    };
+  }
+  if (!betaRelease.prerelease && !betaRelease.draft) {
+    reasons.push('Source Beta release must be a prerelease or draft before promoting to Stable');
+  }
+  if (betaRelease.tag_name !== tag) {
+    reasons.push(`Beta release tag mismatch (expected ${tag}, got ${String(betaRelease.tag_name)})`);
+  }
+  if (!sha.test(commit) || betaRelease.target_commitish !== commit) {
+    reasons.push(`Beta release commit mismatch (expected ${String(commit)}, got ${String(betaRelease.target_commitish)})`);
+  }
+  const verified = hashes instanceof Map
+    ? new Map([...hashes].map(([name, digest]) => [name, String(digest).replace(/^sha256:/, '')]))
+    : new Map(Object.entries(hashes ?? {}).map(([name, digest]) => [name, String(digest).replace(/^sha256:/, '')]));
+  const assets = Array.isArray(betaRelease.assets) ? betaRelease.assets : [];
+  if (!verified.size) {
+    reasons.push('Verified SHA-256 hashes map must be non-empty');
+  }
+  if (assets.length !== verified.size || new Set(assets.map(a => a.name)).size !== verified.size) {
+    reasons.push('Beta release asset set does not match the verified manifest set');
+  }
+  const reusedAssetIds = [];
+  for (const asset of assets) {
+    const id = String(asset?.id ?? '');
+    if (!positiveId.test(id)) {
+      reasons.push(`Beta asset ${String(asset?.name)} has invalid asset ID`);
+      continue;
+    }
+    if (!verified.has(asset.name)) {
+      reasons.push(`Unexpected Beta asset not in verified hashes: ${asset.name}`);
+      continue;
+    }
+    if (asset.state !== 'uploaded' || !(asset.size > 0)) {
+      reasons.push(`Beta asset ${asset.name} is not in uploaded state with positive size`);
+      continue;
+    }
+    const expectedDigest = `sha256:${verified.get(asset.name)}`;
+    if (asset.digest !== expectedDigest) {
+      reasons.push(`Beta asset ${asset.name} digest mismatch (expected ${expectedDigest}, got ${String(asset.digest)})`);
+      continue;
+    }
+    if (Object.hasOwn(expectedAssetIds, asset.name) && String(expectedAssetIds[asset.name]) !== id) {
+      reasons.push(`Beta asset ${asset.name} ID mismatch (expected ${String(expectedAssetIds[asset.name])}, got ${id})`);
+      continue;
+    }
+    if (Object.hasOwn(expectedSignatures, asset.name) && asset.signature !== expectedSignatures[asset.name]) {
+      reasons.push(`Beta asset ${asset.name} signature mismatch`);
+      continue;
+    }
+    reusedAssetIds.push(id);
+  }
+  return {
+    eligible: reasons.length === 0,
+    reasons,
+    reused_asset_ids: reasons.length === 0 ? reusedAssetIds.sort((a, b) => Number(a) - Number(b)) : [],
+    reupload_required: false,
+    overwrite_allowed: false,
+    rebuild_required: false,
+    resign_required: false,
+  };
+}
+
 export async function stageRelease(api, { tag, commit, draftId, nightly, releasePr }, hashes) {
   const current = api.find(tag);
   if (nightly) {

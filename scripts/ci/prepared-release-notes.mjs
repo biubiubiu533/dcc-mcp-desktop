@@ -20,7 +20,7 @@ async function sourceIdentity(channel, tag) {
   const { version } = await readJson('package.json');
   if (releaseVersion(version) !== version) throw new Error('package.json needs a canonical semantic version');
   const correctTag = channel === 'nightly' ? tag === 'nightly' : releaseVersion(tag) === version;
-  if (!['stable', 'nightly'].includes(channel) || !correctTag) {
+  if (!['stable', 'beta', 'nightly'].includes(channel) || !correctTag) {
     throw new Error(`Release channel/tag ${channel}/${tag} does not match package ${version}`);
   }
   return { channel, tag, version, commit: git('rev-parse', '--verify', 'HEAD^{commit}') };
@@ -112,5 +112,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   if (cmd === 'prepare' && args.length === 3) await prepare(...args);
   else if (cmd === 'verify' && (args.length === 4 || args.length === 5)) await verify(...args);
   else if (cmd === 'validate' && !args.length) await validateAuthoring();
-  else throw new Error('Usage: prepared-release-notes.mjs validate | prepare <stable|nightly|dry-run> <tag> <prepared.json> | verify <channel> <tag> <prepared.json> <manifest.json> [owner/repo]');
+  else throw new Error('Usage: prepared-release-notes.mjs validate | prepare <stable|beta|nightly|dry-run> <tag> <prepared.json> | verify <channel> <tag> <prepared.json> <manifest.json> [owner/repo]');
 }

@@ -133,3 +133,15 @@ test('malformed platform and localized note structures do not yield verified rec
     await rejectMetadata({ ...manifest(), notes_i18n });
   }
 });
+
+test('beta public feed URL requires exact version and preview is always rejected', async () => {
+  const betaUrl = publicFeedUrl('beta', version);
+  assert.equal(betaUrl, `${releases}/download/v${version}/latest-beta.json`);
+  const bytes = encode(manifest('beta'));
+  const trusted = expectation(bytes, 'beta');
+  const receipt = verifyPublicFeed(bytes, trusted);
+  assert.equal(receipt.channel, 'beta');
+  assert.equal(receipt.endpoint, betaUrl);
+  assert.throws(() => publicFeedUrl('preview'), /team-private/);
+  assert.throws(() => publicFeedUrl('preview', version), /team-private/);
+});

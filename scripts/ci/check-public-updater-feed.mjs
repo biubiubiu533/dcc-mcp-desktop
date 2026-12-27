@@ -9,15 +9,24 @@ import { releaseVersion } from './release-notes.mjs';
 const releaseRoot = 'https://github.com/dcc-mcp/dcc-mcp-desktop/releases';
 const byteLimit = 1024 * 1024;
 
-export function publicFeedUrl(channel) {
+export function publicFeedUrl(channel, version) {
   if (channel === 'stable') return `${releaseRoot}/latest/download/latest.json`;
   if (channel === 'nightly') return `${releaseRoot}/download/nightly/latest-nightly.json`;
-  throw new Error('Expected stable or nightly');
+  if (channel === 'beta') {
+    if (typeof version !== 'string' || releaseVersion(version) !== version) {
+      throw new Error('Beta public feed requires exact package SemVer (without v)');
+    }
+    return `${releaseRoot}/download/v${version}/latest-beta.json`;
+  }
+  if (channel === 'preview') {
+    throw new Error('Preview channel is team-private and must never be used as a public updater feed');
+  }
+  throw new Error('Expected stable, beta, or nightly');
 }
 
 function expectation({channel, version, sha256}) {
-  const endpoint = publicFeedUrl(channel);
   if (typeof version !== 'string' || releaseVersion(version) !== version) throw new Error('Expected exact package SemVer (without v)');
+  const endpoint = publicFeedUrl(channel, version);
   if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(sha256)) throw new Error('Expected the SHA-256 of the pre-publication manifest');
   return {endpoint, digest: sha256.toLowerCase()};
 }
@@ -52,7 +61,7 @@ export function verifyPublicFeed(bytes, options) {
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try {
     const [channel, version, sha256, ...extra] = process.argv.slice(2);
-    if (extra.length || !sha256) throw new Error('Usage: check-public-updater-feed.mjs <stable|nightly> <package-version> <expected-sha256>');
+    if (extra.length || !sha256) throw new Error('Usage: check-public-updater-feed.mjs <stable|beta|nightly> <package-version> <expected-sha256>');
     const options = {channel, version, sha256};
     const {endpoint} = expectation(options);
     // -q must be the first option: ignore local curl startup files (e.g. auth, cookies).

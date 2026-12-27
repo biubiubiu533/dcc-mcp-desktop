@@ -5,7 +5,10 @@ import { readPreparedNotes } from './prepared-release-notes.mjs';
 
 const args = process.argv.slice(2);
 const positional = [];
-let outputName = 'latest.json';
+let outputName;
+let outputExplicit = false;
+let channelOverride;
+let commitOverride;
 let changelogPath;
 let preparedPath;
 let allowOptionalTargets = false;
@@ -17,6 +20,13 @@ let diskSchemaVersion;
 for (let i = 0; i < args.length; i += 1) {
   if (args[i] === '--output' && args[i + 1]) {
     outputName = args[i + 1];
+    outputExplicit = true;
+    i += 1;
+  } else if (args[i] === '--channel' && args[i + 1]) {
+    channelOverride = args[i + 1];
+    i += 1;
+  } else if (args[i] === '--commit' && args[i + 1]) {
+    commitOverride = args[i + 1];
     i += 1;
   } else if (args[i] === '--prepared') {
     preparedPath = args[++i];
@@ -101,14 +111,25 @@ const fallbackDarwinApp = (f) => f.endsWith('.app.tar.gz');
 
 // A rolling tag is a download address, not a version. Use the very same
 // checkout/package identity that check-version verified before bundling.
+const channel = channelOverride ?? (tag === 'nightly' ? 'nightly' : 'stable');
+if (!['stable', 'beta', 'nightly'].includes(channel)) {
+  throw new Error(`Invalid updater manifest channel: ${channel}`);
+}
+if (!outputExplicit) {
+  outputName = channel === 'beta' ? 'latest-beta.json' : 'latest.json';
+}
 const version = releaseVersion(tag === 'nightly'
   ? JSON.parse(await readFile('package.json', 'utf8')).version
   : tag);
 if (preparedPath && changelogPath) throw new Error('Cannot override prepared release notes with --changelog');
 const fields = preparedPath
-  ? await readPreparedNotes(preparedPath, tag === 'nightly' ? 'nightly' : 'stable', tag)
+  ? await readPreparedNotes(preparedPath, channel, tag)
   : await resolveReleaseNotes(version, { changelog: changelogPath }); // Legacy/offline callers.
+const betaCommit = channel === 'beta'
+  ? commitOverride ?? (preparedPath ? JSON.parse(await readFile(preparedPath, 'utf8')).source?.commit : undefined)
+  : undefined;
 const manifest = {
+  ...(channel === 'beta' ? { channel: 'beta', tag, ...(betaCommit ? { commit: betaCommit } : {}) } : {}),
   version,
   ...fields,
   pub_date: new Date().toISOString(),

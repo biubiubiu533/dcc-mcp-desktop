@@ -12,17 +12,21 @@ import {
   UNVERIFIED_ARM64_TARGETS,
   VERIFIED_NATIVE_TARGETS,
   buildBetaOptInPointer,
+  buildFrozenCandidate,
   compareSemver,
   computeAssetsDigest,
   evaluateDataCompatibility,
   evaluateStablePromotion,
   loadExpectedSidecarVersions,
+  parseSha256Sums,
   simulateRollbackStop,
   simulateStablePromotion,
   validateE2EReceipts,
   validateFrozenCandidate,
+  validatePreviewAccessPolicy,
   verifyPreviewIsolation,
 } from '../scripts/ci/release-promotion.mjs';
+import { verifyBetaPromotionPreconditions } from '../scripts/ci/release-draft.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CLI_PATH = join(REPO_ROOT, 'scripts', 'ci', 'release-promotion.mjs');
@@ -831,4 +835,198 @@ test('CLI validate and dry-run entry points stay offline and return deterministi
   const dryRunFailOut = JSON.parse(dryRunFail.stdout);
   assert.equal(dryRunFailOut.promoted, false);
   assert.equal(dryRunFailOut.stable_pointer.version, '0.1.17');
+});
+
+test('Slice 2a: validatePreviewAccessPolicy enforces review binding, auth policy, retention, and 401/403 vs 200', () => {
+  const commit = 'a'.repeat(40);
+  const { candidate: rawPreview } = makeCandidate({
+    channel: 'preview',
+    tag: 'preview-2026-12-27-aaaa',
+    version: '0.1.18',
+    commit,
+    retentionDays: 14,
+  });
+  const basePreview = {
+    ...rawPreview,
+    expires_at: '2099-01-01T00:00:00Z',
+    review: {
+      status: 'approved',
+      reviewer: 'release-reviewer',
+      reviewed_commit: commit,
+      approved_at: '2026-12-27T00:00:00Z',
+    },
+    auth_policy: {
+      allow_anonymous: false,
+      scheme: 'sso-bearer',
+    },
+  };
+
+  assert.equal(
+    validatePreviewAccessPolicy(basePreview, {
+      simulatedStatus: 401,
+      requireReview: true,
+      requireAuthPolicy: true,
+      now: '2026-12-27T01:00:00Z',
+    }).valid,
+    true,
+  );
+  assert.equal(
+    validatePreviewAccessPolicy(basePreview, { simulatedStatus: 403 }).valid,
+    true,
+  );
+  assert.equal(
+    validatePreviewAccessPolicy(basePreview, { simulatedStatus: 200 }).valid,
+    false,
+  );
+  assert.equal(
+    validatePreviewAccessPolicy(
+      { ...basePreview, expires_at: '2020-01-01T00:00:00Z' },
+      { now: '2026-12-27T01:00:00Z' },
+    ).valid,
+    false,
+  );
+  assert.equal(
+    validatePreviewAccessPolicy(
+      { ...basePreview, review: { ...basePreview.review, reviewed_commit: 'b'.repeat(40) } },
+      { requireReview: true },
+    ).valid,
+    false,
+  );
+  assert.equal(
+    validatePreviewAccessPolicy(
+      { ...basePreview, auth_policy: { allow_anonymous: true, scheme: 'sso-bearer' } },
+      { requireAuthPolicy: true },
+    ).valid,
+    false,
+  );
+  assert.equal(
+    validatePreviewAccessPolicy({ ...basePreview, fallback_channel: 'nightly' }).valid,
+    false,
+  );
+});
+
+test('Slice 2a: buildFrozenCandidate round-trips through validateFrozenCandidate and evaluateStablePromotion', () => {
+  const version = '0.1.18';
+  const tag = `v${version}`;
+  const commit = 'c'.repeat(40);
+  const { assets, bytesByName } = makeAssets(tag, version);
+  const sha256sums = assets.map((a) => `${a.sha256}  ${a.name}`).join('\n');
+  assert.equal(parseSha256Sums(sha256sums).size, assets.length);
+
+  const preparedNotes = {
+    schemaVersion: 1,
+    source: { channel: 'beta', tag, version, commit },
+    notes: defaultNotes.notes,
+  };
+  const platforms = {};
+  for (const asset of assets) {
+    if (asset.target) platforms[asset.target] = { url: asset.url, signature: asset.signature };
+  }
+  const updaterManifest = { channel: 'beta', tag, version, commit, platforms };
+
+  const candidate = buildFrozenCandidate({
+    channel: 'beta',
+    tag,
+    version,
+    source_commit: commit,
+    artifacts: assets.map((a) => ({
+      asset_id: a.asset_id,
+      name: a.name,
+      size: a.size,
+      url: a.url,
+    })),
+    sha256sums,
+    preparedNotes,
+    updaterManifest,
+    sidecars,
+    provenance: {
+      workflow: 'release.yml',
+      run_id: 987654,
+      builder_ref: 'refs/heads/main',
+      built_at: '2026-12-27T00:00:00Z',
+    },
+    schema_compatibility: {
+      disk_schema_version: 3,
+      min_reader_schema_version: 1,
+      min_writer_schema_version: 1,
+    },
+  });
+
+  const validated = validateFrozenCandidate(candidate, {
+    expectedSidecars: sidecars,
+    pubkey: TEST_PUBKEY,
+    artifactBytesByName: bytesByName,
+  });
+  assert.equal(validated.valid, true, validated.errors.join('; '));
+
+  const promoted = evaluateStablePromotion({
+    candidate,
+    currentStable: makeStablePointer('0.1.17'),
+    targetStates: makeTargetStates(),
+    receipts: makeReceipts(candidate),
+    notes: defaultNotes,
+    pubkey: TEST_PUBKEY,
+    artifactBytesByName: bytesByName,
+    expectedSidecars: sidecars,
+  });
+  assert.equal(promoted.promoted, true, promoted.reasons.join('; '));
+  assert.equal(promoted.invariants.rebuilt, false);
+  assert.equal(promoted.invariants.resigned, false);
+});
+
+test('Slice 2a: verifyBetaPromotionPreconditions requires exact asset IDs, digests, and signatures', () => {
+  const version = '0.1.18';
+  const tag = `v${version}`;
+  const commit = 'd'.repeat(40);
+  const { assets } = makeAssets(tag, version);
+  const hashes = new Map(assets.map((a) => [a.name, a.sha256]));
+  const expectedAssetIds = Object.fromEntries(assets.map((a) => [a.name, a.asset_id]));
+  const expectedSignatures = Object.fromEntries(assets.map((a) => [a.name, a.signature]));
+
+  const betaRelease = {
+    id: 500,
+    tag_name: tag,
+    target_commitish: commit,
+    draft: false,
+    prerelease: true,
+    assets: assets.map((a) => ({
+      id: Number(a.asset_id),
+      name: a.name,
+      state: 'uploaded',
+      size: a.size,
+      digest: `sha256:${a.sha256}`,
+      signature: a.signature,
+    })),
+  };
+
+  const ok = verifyBetaPromotionPreconditions({
+    betaRelease,
+    tag,
+    commit,
+    hashes,
+    expectedAssetIds,
+    expectedSignatures,
+  });
+  assert.equal(ok.eligible, true, ok.reasons.join('; '));
+  assert.equal(ok.reupload_required, false);
+  assert.equal(ok.rebuild_required, false);
+  assert.equal(ok.resign_required, false);
+  assert.equal(ok.reused_asset_ids.length, assets.length);
+
+  const badId = verifyBetaPromotionPreconditions({
+    betaRelease,
+    tag,
+    commit,
+    hashes,
+    expectedAssetIds: { ...expectedAssetIds, [assets[0].name]: '999999' },
+  });
+  assert.equal(badId.eligible, false);
+
+  const notBeta = verifyBetaPromotionPreconditions({
+    betaRelease: { ...betaRelease, draft: false, prerelease: false },
+    tag,
+    commit,
+    hashes,
+  });
+  assert.equal(notBeta.eligible, false);
 });
