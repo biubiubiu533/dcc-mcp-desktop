@@ -785,7 +785,7 @@ const TurnItem = memo(function TurnItem({
                 pictures={turn.replyPictures}
                 streaming={turn.streaming}
                 onOpenFile={async (filePath) => {
-                  const media = resolvePreviewableMediaUrl(filePath);
+                  const media = resolvePreviewableMediaUrl(filePath, { isDecodedPath: true });
                   if (media) {
                     openMediaInRightPane(
                       media.url,
@@ -796,7 +796,7 @@ const TurnItem = memo(function TurnItem({
                     return;
                   }
                   const prevToast = useWorkbenchStore.getState().toastMessage;
-                  await openFileInRightPane(filePath);
+                  await openFileInRightPane(filePath, undefined, { isDecodedPath: true });
                   const afterToast = useWorkbenchStore.getState().toastMessage;
                   if (
                     afterToast &&

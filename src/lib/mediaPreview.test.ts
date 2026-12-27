@@ -13,6 +13,9 @@ describe('mediaPreview helpers', () => {
     expect(detectMediaKind('renders/clip.mp4#t=5')).toBe('video');
     expect(detectMediaKind('renders/my%23clip.mp4')).toBe('video');
     expect(detectMediaKind('renders/my#clip.mp4')).toBe('video');
+    expect(detectMediaKind('renders/demo.mp4#2.mp4', { isDecodedPath: true })).toBe('video');
+    expect(detectMediaKind('renders/demo.mp4#2.txt', { isDecodedPath: true })).toBeNull();
+    expect(detectMediaKind('renders/shot%20A.mp4', { isDecodedPath: true })).toBe('video');
     expect(detectMediaKind('shots/frame.png')).toBe('image');
     expect(detectMediaKind('shots/frame#2.png?v=1')).toBe('image');
     expect(detectMediaKind('notes/readme.md')).toBeNull();
@@ -54,6 +57,12 @@ describe('mediaPreview helpers', () => {
     expect(resolveRelativeMediaPath('sub/../renders/clip.mp4', '/home/user/proj')).toBe(
       '/home/user/proj/renders/clip.mp4',
     );
+    expect(
+      resolveRelativeMediaPath('renders/demo.mp4#2.mp4', '/home/user/proj', { isDecodedPath: true }),
+    ).toBe('/home/user/proj/renders/demo.mp4#2.mp4');
+    expect(
+      resolveRelativeMediaPath('renders/shot%20A.mp4', '/home/user/proj', { isDecodedPath: true }),
+    ).toBe('/home/user/proj/renders/shot%20A.mp4');
   });
 
   it('rejects path traversal that escapes the workspace root', () => {

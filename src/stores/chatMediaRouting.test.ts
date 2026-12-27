@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../api/cuemeshClient';
+import { parseFileReference } from '../lib/fileUri';
 import type { LoadedWorkspaceFile, WorkbenchThread, WorkspaceFileItem } from '../types/workbench';
 import { useWorkbenchStore } from './useWorkbenchStore';
 
@@ -185,5 +186,43 @@ describe('chat relative media link routing to right pane', () => {
     expect(tab?.filePath).toBe('P:/ws/renders/demo.mp4');
     expect(tab?.mediaError).toBe(true);
     expect(tab?.mediaErrorStatus).toBeUndefined();
+  });
+
+  it('preserves hash after an extension and literal %20 from chat link parse through pre-read 403 and retry', async () => {
+    useWorkbenchStore.setState({ workspaceFiles: [] });
+    const err = new Error('Read file HTTP 403') as Error & { status?: number };
+    err.status = 403;
+    const readSpy = vi.spyOn(cuemeshClient, 'readWorkspaceFile').mockRejectedValue(err);
+
+    const cases = [
+      { rawHref: 'renders/demo.mp4%232.mp4', expected: 'P:/ws/renders/demo.mp4#2.mp4' },
+      { rawHref: 'renders/shot%2520A.mp4', expected: 'P:/ws/renders/shot%20A.mp4' },
+    ];
+
+    for (const { rawHref, expected } of cases) {
+      readSpy.mockClear();
+      const parsed = parseFileReference(rawHref);
+      expect(parsed).not.toBeNull();
+
+      await useWorkbenchStore
+        .getState()
+        .openFileInRightPane(parsed!.path, undefined, { isDecodedPath: true });
+
+      expect(readSpy).toHaveBeenLastCalledWith(expected);
+      const tab = useWorkbenchStore
+        .getState()
+        .rightTabs.find((t) => t.id === useWorkbenchStore.getState().activeRightTabId);
+      expect(tab?.kind).toBe('media');
+      expect(tab?.filePath).toBe(expected);
+      expect(tab?.mediaError).toBe(true);
+      expect(tab?.mediaErrorStatus).toBe(403);
+
+      // Retry uses the persisted native filePath with isDecodedPath: true.
+      await useWorkbenchStore
+        .getState()
+        .openFileInRightPane(tab!.filePath!, tab!.title, { isDecodedPath: true });
+      expect(readSpy).toHaveBeenLastCalledWith(expected);
+      expect(readSpy).toHaveBeenCalledTimes(2);
+    }
   });
 });

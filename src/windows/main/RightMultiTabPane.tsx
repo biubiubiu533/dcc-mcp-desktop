@@ -661,7 +661,9 @@ export function RightMultiTabPane({
               onReload={
                 activeTab.filePath && (activeTab.mediaError || activeTab.mediaErrorStatus)
                   ? () => {
-                      void openFileInRightPane(activeTab.filePath!, activeTab.title);
+                      void openFileInRightPane(activeTab.filePath!, activeTab.title, {
+                        isDecodedPath: true,
+                      });
                       return true;
                     }
                   : undefined

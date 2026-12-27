@@ -206,7 +206,9 @@ describe('RightMultiTabPane video frame reporting', () => {
       expect(props.initialError).toBe(true);
       expect(props.initialErrorStatus).toBeUndefined();
       expect(props.onReload?.()).toBe(true);
-      expect(openFileSpy).toHaveBeenCalledWith('P:/ws/restricted.mp4', 'clip-a.mp4');
+      expect(openFileSpy).toHaveBeenCalledWith('P:/ws/restricted.mp4', 'clip-a.mp4', {
+        isDecodedPath: true,
+      });
 
       // Also cover the status-only branch (mediaError undefined, mediaErrorStatus 403).
       await act(async () => {

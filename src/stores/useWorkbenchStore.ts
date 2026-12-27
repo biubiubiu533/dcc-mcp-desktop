@@ -1457,7 +1457,11 @@ export interface WorkbenchState {
   // Right Pane & Companion Actions
   selectRightTab: (tabId: string) => void;
   closeRightTab: (tabId: string) => void;
-  openFileInRightPane: (filePath: string, title?: string) => Promise<void>;
+  openFileInRightPane: (
+    filePath: string,
+    title?: string,
+    options?: { isDecodedPath?: boolean },
+  ) => Promise<void>;
   openMarkdownEditorTab: (params: {
     path: string;
     title?: string;
@@ -6079,22 +6083,28 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return { rightTabs: next, activeRightTabId: nextActive };
     }),
 
-  openFileInRightPane: async (filePath, title) => {
+  openFileInRightPane: async (filePath, title, options) => {
     let requestedMediaPath = '';
     let requestedMediaKind: 'image' | 'video' | null = null;
+    const isDecodedPath = Boolean(options?.isDecodedPath);
     try {
       const rawInput = filePath.trim();
-      const directResourceKind = classifyDirectResourceUrl(rawInput);
-      if (directResourceKind === 'presentation') {
-        get().openPresentationInRightPane(rawInput, title);
-        return;
-      }
-      if (directResourceKind === 'media') {
-        get().openMediaInRightPane(rawInput, title);
-        return;
+      if (!isDecodedPath) {
+        const directResourceKind = classifyDirectResourceUrl(rawInput);
+        if (directResourceKind === 'presentation') {
+          get().openPresentationInRightPane(rawInput, title);
+          return;
+        }
+        if (directResourceKind === 'media') {
+          get().openMediaInRightPane(rawInput, title);
+          return;
+        }
       }
       // Normalize `file://`, `vscode://file/`, `:line:col`, `#L1-L20`, and `.../` prefixes cleanly
-      const normalizedReq = normalizeWorkspaceFileRequest(filePath);
+      // unless the caller already holds a decoded native filesystem path.
+      const normalizedReq = isDecodedPath
+        ? { path: rawInput.replace(/\\/g, '/').trim(), line: undefined, isEllipsisTruncated: false }
+        : normalizeWorkspaceFileRequest(filePath);
       let trimmed = normalizedReq.path;
       if (!trimmed) return;
 
@@ -6105,8 +6115,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const workspaceRoot = activeThread?.projectDir || state.draftProjectDir || undefined;
         const normalizedRel = trimmed.replace(/\\/g, '/');
 
-        if (!normalizedReq.isEllipsisTruncated && isRelativeMediaPath(rawInput)) {
-          const resolvedMedia = resolveRelativeMediaPath(rawInput, workspaceRoot);
+        if (
+          !normalizedReq.isEllipsisTruncated &&
+          isRelativeMediaPath(rawInput, { isDecodedPath })
+        ) {
+          const resolvedMedia = resolveRelativeMediaPath(rawInput, workspaceRoot, {
+            isDecodedPath,
+          });
           if (!resolvedMedia) {
             state.showToast('无效的媒体路径或超出工作区范围');
             return;
@@ -6172,7 +6187,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
 
       requestedMediaPath = trimmed;
-      requestedMediaKind = detectMediaKind(rawInput) ?? detectMediaKind(trimmed);
+      requestedMediaKind =
+        detectMediaKind(rawInput, { isDecodedPath }) ??
+        detectMediaKind(trimmed, { isDecodedPath });
       const loaded = await cuemeshClient.readWorkspaceFile(trimmed);
       void cuemeshClient.postTraceLog({
         category: 'file',

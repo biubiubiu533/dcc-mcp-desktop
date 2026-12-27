@@ -8,6 +8,16 @@ export interface ClassifiedMediaError {
   detail: string;
 }
 
+export interface MediaPathOptions {
+  /**
+   * Set to true when the caller already holds a decoded native filesystem path
+   * (for example from `parseFileReference` or a persisted `RightTab.filePath`),
+   * so `?`/`#` and `%XX` sequences are treated as literal filename characters
+   * rather than URL fragments or percent-encoding.
+   */
+  isDecodedPath?: boolean;
+}
+
 const VIDEO_EXT_RE = /\.(mp4|webm|mov)$/i;
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|svg)$/i;
 const URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
@@ -21,7 +31,16 @@ function safeDecodePath(raw: string): string {
   }
 }
 
-export function detectMediaKind(filePath: string): MediaPreviewKind | null {
+export function detectMediaKind(
+  filePath: string,
+  options?: MediaPathOptions,
+): MediaPreviewKind | null {
+  if (options?.isDecodedPath) {
+    const clean = filePath.trim();
+    if (VIDEO_EXT_RE.test(clean)) return 'video';
+    if (IMAGE_EXT_RE.test(clean)) return 'image';
+    return null;
+  }
   const withoutQuery = filePath.split('?')[0];
   const withoutQueryOrHash = withoutQuery.split('#')[0];
   const candidates = [safeDecodePath(withoutQueryOrHash).trim(), safeDecodePath(withoutQuery).trim()];
@@ -32,13 +51,13 @@ export function detectMediaKind(filePath: string): MediaPreviewKind | null {
   return null;
 }
 
-export function isRelativeMediaPath(raw: string): boolean {
+export function isRelativeMediaPath(raw: string, options?: MediaPathOptions): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
   if (URL_SCHEME_RE.test(trimmed) || DRIVE_PATH_RE.test(trimmed)) return false;
   if (trimmed.startsWith('/') || trimmed.startsWith('\\\\') || trimmed.startsWith('//')) return false;
   if (trimmed.startsWith('#')) return false;
-  return detectMediaKind(trimmed) !== null;
+  return detectMediaKind(trimmed, options) !== null;
 }
 
 function normalizePosixSegments(input: string): string[] {
@@ -62,18 +81,24 @@ function normalizePosixSegments(input: string): string[] {
 export function resolveRelativeMediaPath(
   rawHref: string,
   workspaceRoot?: string | null,
+  options?: MediaPathOptions,
 ): string | null {
-  if (!isRelativeMediaPath(rawHref)) return null;
+  if (!isRelativeMediaPath(rawHref, options)) return null;
 
-  const withoutQuery = rawHref.trim().split('?')[0];
-  const withoutQueryOrHash = withoutQuery.split('#')[0];
-  const decodedNoHash = safeDecodePath(withoutQueryOrHash);
-  const decodedNoQuery = safeDecodePath(withoutQuery);
-  const decoded = (
-    VIDEO_EXT_RE.test(decodedNoHash.trim()) || IMAGE_EXT_RE.test(decodedNoHash.trim())
-      ? decodedNoHash
-      : decodedNoQuery
-  ).replace(/\\/g, '/');
+  let decoded: string;
+  if (options?.isDecodedPath) {
+    decoded = rawHref.trim().replace(/\\/g, '/');
+  } else {
+    const withoutQuery = rawHref.trim().split('?')[0];
+    const withoutQueryOrHash = withoutQuery.split('#')[0];
+    const decodedNoHash = safeDecodePath(withoutQueryOrHash);
+    const decodedNoQuery = safeDecodePath(withoutQuery);
+    decoded = (
+      VIDEO_EXT_RE.test(decodedNoHash.trim()) || IMAGE_EXT_RE.test(decodedNoHash.trim())
+        ? decodedNoHash
+        : decodedNoQuery
+    ).replace(/\\/g, '/');
+  }
 
   // Count whether path traversal escapes root
   const relSegments = decoded.split('/');

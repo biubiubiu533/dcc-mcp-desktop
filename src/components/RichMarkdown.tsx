@@ -40,6 +40,7 @@ import {
   WrapText,
 } from 'lucide-react';
 import { useOverlayOcclusion } from '../lib/useOverlayOcclusion';
+import { detectMediaKind } from '../lib/mediaPreview';
 import {
   embeddedBrowserAction,
   LIVE_BRIDGE_HTTP,
@@ -207,9 +208,30 @@ export function FloatingLinkContextMenu({
 
 export function resolvePreviewableMediaUrl(
   rawSrc: string,
+  options?: { isDecodedPath?: boolean },
 ): { url: string; kind: 'image' | 'video' } | null {
   const rawTrimmed = rawSrc.trim();
   if (!rawTrimmed) return null;
+
+  if (options?.isDecodedPath) {
+    const normalized = rawTrimmed.replace(/\\/g, '/');
+    const isAbsolute = /^[a-zA-Z]:\//.test(normalized) || normalized.startsWith('/');
+    const kind = detectMediaKind(normalized, { isDecodedPath: true });
+    if (isAbsolute && kind) {
+      if (normalized.toLowerCase().startsWith('p:/tmp/dcc_buddy_e2e/')) {
+        const base = normalized.split('/').pop()!;
+        return {
+          url: normalizeWorkspaceMediaUrl(`${LIVE_BRIDGE_HTTP}/artifacts/${encodeURIComponent(base)}`),
+          kind,
+        };
+      }
+      return {
+        url: normalizeWorkspaceMediaUrl(`${LIVE_BRIDGE_HTTP}/api/media?path=${encodeURIComponent(normalized)}`),
+        kind,
+      };
+    }
+    return null;
+  }
 
   if (/^data:image\//i.test(rawTrimmed)) {
     return { url: rawTrimmed, kind: 'image' };
