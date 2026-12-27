@@ -41,9 +41,12 @@ describe('shared diagram rendering in the transcript and report pane', () => {
   it.each(['chat', 'report'] as const)('tracks real SVG output in both themes on %s', surface => {
     const code = 'flowchart TD\n  A[Start] --> B[Done]';
     let visible = false;
+    let expanded = false;
     const host = {
-      querySelector: (selector: string) => selector === 'svg.av-diagram-svg' && visible && output().length
-        ? { innerHTML: '<g></g>' } : null,
+      querySelector(selector: string) {
+        if (selector === '.av-diagram-lightbox') return expanded ? {} : null;
+        return selector === 'svg.av-diagram-svg' && visible && output().length ? { innerHTML: '<g></g>' } : null;
+      },
     };
     act(() => {
       tree = create(createElement(RichMarkdown, { surface, content: diagram(code) }), {
@@ -56,6 +59,12 @@ describe('shared diagram rendering in the transcript and report pane', () => {
     visible = true;
     act(() => { notify?.(); });
     expect(card().props['data-mermaid-status']).toBe('rendered');
+    expanded = true;
+    act(() => { notify?.(); });
+    expect(useWorkbenchStore.getState().overlayOcclusionCount).toBe(1);
+    expanded = false;
+    act(() => { notify?.(); });
+    expect(useWorkbenchStore.getState().overlayOcclusionCount).toBe(0);
     for (const theme of ['light', 'dark'] as const) {
       act(() => { useWorkbenchStore.setState({ theme }); });
       act(() => { vi.advanceTimersByTime(260); });

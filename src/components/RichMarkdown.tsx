@@ -482,6 +482,7 @@ function CodeBlockCard({
   const { t } = useTranslation();
   const [wrapLines, setWrapLines] = useState(true);
   const mermaidRef = useRef<HTMLDivElement | null>(null);
+  const [diagramExpanded, setDiagramExpanded] = useState(false);
   const theme = useWorkbenchStore((s) => s.theme);
   const lowLang = lang.toLowerCase();
   const lines = useMemo(() => code.split('\n'), [code]);
@@ -494,6 +495,7 @@ function CodeBlockCard({
     if (!mermaidClassification) return 'pending';
     return mermaidClassification.status === 'ok' ? 'pending' : mermaidClassification.status;
   });
+  useOverlayOcclusion(diagramExpanded && mermaidClassification?.status === 'ok');
 
   useEffect(() => {
     if (lowLang !== 'mermaid' || !mermaidClassification) return undefined;
@@ -502,6 +504,7 @@ function CodeBlockCard({
       return undefined;
     }
     const check = () => {
+      setDiagramExpanded(Boolean(mermaidRef.current?.querySelector('.av-diagram-lightbox')));
       const result = verifyRenderedMermaidBlock(mermaidRef.current, code, theme, surface);
       setMermaidStatus(result.status);
     };
