@@ -55,7 +55,7 @@ export function isRelativeMediaPath(raw: string, options?: MediaPathOptions): bo
   const trimmed = raw.trim();
   if (!trimmed) return false;
   if (URL_SCHEME_RE.test(trimmed) || DRIVE_PATH_RE.test(trimmed)) return false;
-  if (trimmed.startsWith('/') || trimmed.startsWith('\\\\') || trimmed.startsWith('//')) return false;
+  if (trimmed.startsWith('/') || trimmed.startsWith('\\')) return false;
   if (trimmed.startsWith('#')) return false;
   return detectMediaKind(trimmed, options) !== null;
 }

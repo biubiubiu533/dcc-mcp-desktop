@@ -91,7 +91,7 @@ export interface RichMarkdownProps {
   pictures?: readonly Picture[];
   variant?: 'assistant' | 'user';
   streaming?: boolean;
-  onOpenFile?: (filePath: string) => void;
+  onOpenFile?: (filePath: string, options?: { isDecodedPath?: boolean }) => void;
   onOpenWebLink?: (url: string, label?: string) => void;
   onDccDeepLink?: (uri: string) => void;
   onZoomImage?: (imageUrl: string) => void;
@@ -488,7 +488,7 @@ function CodeBlockCard({
   lang: string;
   code: string;
   onSelectAgUiChoice?: (value: string, mode?: 'send' | 'draft') => void;
-  onOpenFile?: (filePath: string) => void;
+  onOpenFile?: (filePath: string, options?: { isDecodedPath?: boolean }) => void;
   onOpenWebLink?: (url: string, label?: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -1230,7 +1230,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           return (
             <button
               type="button"
-              onClick={() => cbRef.current.onOpenFile?.(cleanHref)}
+              onClick={() => cbRef.current.onOpenFile?.(cleanHref, { isDecodedPath: false })}
               title="点击在右侧内置容器中打开文件"
               className="mx-0.5 inline-flex items-center gap-1 rounded-[5px] bg-[var(--dcc-code-pill)] px-2 py-0.5 font-mono-tabular text-[12.2px] text-[var(--dcc-file-link)] hover:underline"
             >

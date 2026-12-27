@@ -31,6 +31,8 @@ describe('mediaPreview helpers', () => {
     expect(isRelativeMediaPath('C:/renders/demo.mp4')).toBe(false);
     expect(isRelativeMediaPath('/artifacts/demo.mp4')).toBe(false);
     expect(isRelativeMediaPath('/absolute/demo.mp4')).toBe(false);
+    expect(isRelativeMediaPath('\\renders\\demo.mp4')).toBe(false);
+    expect(isRelativeMediaPath('\\demo.mp4')).toBe(false);
     expect(isRelativeMediaPath('\\\\server\\share\\demo.mp4')).toBe(false);
     expect(isRelativeMediaPath('//server/share/demo.mp4')).toBe(false);
   });
@@ -68,6 +70,8 @@ describe('mediaPreview helpers', () => {
   it('rejects path traversal that escapes the workspace root', () => {
     expect(resolveRelativeMediaPath('../../secret.mp4', '/home/user/proj')).toBeNull();
     expect(resolveRelativeMediaPath('sub/../../escape.mp4', '/home/user/proj')).toBeNull();
+    expect(resolveRelativeMediaPath('\\renders\\demo.mp4', '/home/user/proj')).toBeNull();
+    expect(resolveRelativeMediaPath('\\\\server\\share\\demo.mp4', '/home/user/proj')).toBeNull();
   });
 
   it('classifies missing, access, network, and unsupported media errors', () => {

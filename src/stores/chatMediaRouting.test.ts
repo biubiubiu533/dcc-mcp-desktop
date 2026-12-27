@@ -225,4 +225,37 @@ describe('chat relative media link routing to right pane', () => {
       expect(readSpy).toHaveBeenCalledTimes(2);
     }
   });
+
+  it('strips time fragments on raw fallback relative media links from chat to read', async () => {
+    useWorkbenchStore.setState({ workspaceFiles: [] });
+    const readSpy = vi
+      .spyOn(cuemeshClient, 'readWorkspaceFile')
+      .mockImplementation(async (path) => makeLoaded(path));
+
+    // Fallback relative links with non-line hash fragments (e.g. `#t=5`) are not decoded
+    // by parseFileReference, so RichMarkdown forwards them with `{ isDecodedPath: false }`.
+    await useWorkbenchStore
+      .getState()
+      .openFileInRightPane('renders/clip.mp4#t=5', undefined, { isDecodedPath: false });
+
+    expect(readSpy).toHaveBeenCalledWith('P:/ws/renders/clip.mp4');
+    const tab = useWorkbenchStore
+      .getState()
+      .rightTabs.find((t) => t.id === useWorkbenchStore.getState().activeRightTabId);
+    expect(tab?.kind).toBe('media');
+    expect(tab?.mediaKind).toBe('video');
+    expect(tab?.filePath).toBe('P:/ws/renders/clip.mp4');
+  });
+
+  it('does not treat a single leading backslash path as relative to the workspace root', async () => {
+    useWorkbenchStore.setState({ workspaceFiles: [] });
+    const readSpy = vi
+      .spyOn(cuemeshClient, 'readWorkspaceFile')
+      .mockImplementation(async (path) => makeLoaded(path));
+
+    await useWorkbenchStore.getState().openFileInRightPane('\\renders\\demo.mp4');
+
+    expect(readSpy).toHaveBeenCalledWith('/renders/demo.mp4');
+    expect(readSpy).not.toHaveBeenCalledWith('P:/ws/renders/demo.mp4');
+  });
 });
