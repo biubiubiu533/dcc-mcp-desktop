@@ -139,7 +139,7 @@ describe('surfaceBridgeClient', () => {
       'data: {"seq":1,"id":"act_sse_1","action":"get_appearance","params":{},"createdAt":"2026-12-27T00:00:00Z"}\n\n' +
       'data: {"seq":1,"id":"act_dup","action":"get_appearance","params":{},"createdAt":"2026-12-27T00:00:00Z"}\n\n';
     let delivered = false;
-    const fetchMock = vi.fn(async (url: string) => {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
       if (url.includes('/api/v1/daemon/status')) {
         return {
           ok: true,
@@ -178,5 +178,149 @@ describe('surfaceBridgeClient', () => {
 
     expect(onConnected).toHaveBeenCalledWith({ reconnected: false, instanceReset: false });
     expect(received).toEqual(['act_sse_1']);
+  });
+
+  it('handles storage errors, blank tokens, and invalid SSE origins gracefully', async () => {
+    storage.set('cuemesh_token', '   ');
+    mockLoopbackFetch.mockResolvedValueOnce({ ok: true });
+    await expect(pushClientSurfaceState(SAMPLE_SNAPSHOT)).resolves.toBe(true);
+    expect(mockLoopbackFetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:4321/api/v1/client/state',
+      expect.objectContaining({
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: () => {
+          throw new Error('storage blocked');
+        },
+      },
+    });
+    mockIsTauriShell.mockReturnValue(true);
+    mockGetCueMeshHostStatus.mockResolvedValueOnce({ port: 80, sse_token: 'tok_80' });
+    await expect(
+      resolveScopedCueMeshSseHeaders('http://localhost', { Accept: 'text/event-stream' }),
+    ).resolves.toEqual({
+      Accept: 'text/event-stream',
+      Authorization: 'Bearer tok_80',
+    });
+
+    mockGetCueMeshHostStatus.mockResolvedValueOnce({ port: 80, sse_token: 'tok_80' });
+    await expect(resolveScopedCueMeshSseHeaders('https://localhost')).resolves.toEqual({});
+
+    mockGetCueMeshHostStatus.mockResolvedValueOnce({ port: 80, sse_token: 'tok_80' });
+    await expect(resolveScopedCueMeshSseHeaders('http://example.com:80')).resolves.toEqual({});
+
+    mockGetCueMeshHostStatus.mockResolvedValueOnce({ port: 80, sse_token: 'tok_80' });
+    await expect(resolveScopedCueMeshSseHeaders('not-a-url')).resolves.toEqual({});
+
+    mockGetCueMeshHostStatus.mockResolvedValueOnce({ port: 0, sse_token: 'tok_zero' });
+    await expect(resolveScopedCueMeshSseHeaders('http://127.0.0.1:4321')).resolves.toEqual({});
+  });
+
+  it('detects daemon instance resets, ignores non-JSON frames, and reconnects after SSE failures', async () => {
+    vi.useFakeTimers();
+    const encoder = new TextEncoder();
+    let connectAttempt = 0;
+
+    const makeStreamBody = (chunks: string[]) => {
+      let idx = 0;
+      return {
+        getReader: () => ({
+          read: async () => {
+            if (idx < chunks.length) {
+              const value = encoder.encode(chunks[idx]);
+              idx += 1;
+              return { value, done: false };
+            }
+            return { value: undefined, done: true };
+          },
+        }),
+      };
+    };
+
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url.includes('/api/v1/daemon/status')) {
+        if (connectAttempt === 1) {
+          return {
+            ok: true,
+            json: async () => ({ instance_id: 'inst-1', started_at: 't1', pid: 10 }),
+          };
+        }
+        if (connectAttempt === 2) {
+          return {
+            ok: true,
+            json: async () => ({ instance_id: 'inst-2', started_at: 't2', pid: 20 }),
+          };
+        }
+        if (connectAttempt === 3) {
+          return { ok: false, status: 404 };
+        }
+        throw new Error('status probe offline');
+      }
+      if (url.includes('/api/v1/client/state')) {
+        return { ok: true, json: async () => ({ snapshot: null }) };
+      }
+      if (connectAttempt === 1) {
+        return {
+          ok: true,
+          body: makeStreamBody([
+            'data: :keepalive\n\n',
+            'data: {"seq":5,"id":"act_5","action":"get_appearance","params":{},"createdAt":"2026-12-27T00:00:00Z"}\n\n',
+          ]),
+        };
+      }
+      if (connectAttempt === 2) {
+        return {
+          ok: true,
+          body: makeStreamBody([
+            'data: {"seq":1,"id":"act_reset_1","action":"get_appearance","params":{},"createdAt":"2026-12-27T00:00:00Z"}\n\n',
+          ]),
+        };
+      }
+      if (connectAttempt === 3) {
+        return { ok: false, status: 503, body: null };
+      }
+      return {
+        ok: true,
+        body: makeStreamBody([
+          'data: {"seq":2,"id":"act_after_err","action":"get_appearance","params":{},"createdAt":"2026-12-27T00:00:00Z"}\n\n',
+        ]),
+      };
+    });
+
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      if (url.includes('/api/v1/daemon/status')) {
+        connectAttempt += 1;
+      }
+      return fetchMock(url, init);
+    });
+
+    const received: string[] = [];
+    const connected: Array<{ reconnected: boolean; instanceReset: boolean }> = [];
+    const stop = subscribeClientSurfaceActions(
+      (event) => {
+        received.push(event.id);
+      },
+      {
+        onConnected: (info) => connected.push(info),
+      },
+    );
+
+    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(1600);
+    await vi.advanceTimersByTimeAsync(1600);
+    await vi.advanceTimersByTimeAsync(3200);
+    stop();
+    vi.useRealTimers();
+
+    expect(connected).toEqual([
+      { reconnected: false, instanceReset: false },
+      { reconnected: true, instanceReset: true },
+      { reconnected: true, instanceReset: false },
+    ]);
+    expect(received).toEqual(['act_5', 'act_reset_1', 'act_after_err']);
   });
 });

@@ -603,22 +603,49 @@ export default function MainWorkbench() {
             }
             break;
           case 'open_url': {
-            const url = typeof params.url === 'string' ? params.url : '';
+            const url = typeof params.url === 'string' ? params.url.trim() : '';
             const title = typeof params.title === 'string' ? params.title : undefined;
-            if (url) {
-              st.openBrowserTab(url, title);
-              ensureRightPaneVisible(useWorkbenchStore.getState());
-              st.showToast(`已在右侧分栏打开：${title || url}`);
+            if (!url) {
+              report({ ok: false, error: 'missing_url' });
+              break;
             }
+            if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) {
+              report({ ok: false, error: 'invalid_url' });
+              break;
+            }
+            const target = new URL(url);
+            if (target.username || target.password) {
+              report({ ok: false, error: 'invalid_url' });
+              break;
+            }
+            st.openBrowserTab(url, title);
+            const after = useWorkbenchStore.getState();
+            ensureRightPaneVisible(after);
+            report({ ok: true, result: {
+              tabId: after.activeRightTabId, url, rightPaneCollapsed: useWorkbenchStore.getState().rightPaneCollapsed,
+            } });
+            st.showToast(`已在右侧分栏打开：${title || url}`);
             break;
           }
           case 'open_file': {
-            const fp = typeof params.filePath === 'string' ? params.filePath : '';
+            const fp = typeof params.filePath === 'string' ? params.filePath.trim() : '';
             const title = typeof params.title === 'string' ? params.title : undefined;
-            if (fp) {
-              ensureRightPaneVisible(useWorkbenchStore.getState());
-              void st.openFileInRightPane(fp, title);
+            if (!fp) {
+              report({ ok: false, error: 'missing_file_path' });
+              break;
             }
+            ensureRightPaneVisible(st);
+            run(st.openFileInRightPane(fp, title).then(() => {
+              if (!sameSession()) return { ok: false, error: 'stale' };
+              const after = useWorkbenchStore.getState();
+              const tabId = after.activeRightTabId;
+              const tab = after.rightTabs.find(item => item.id === tabId);
+              if (!tabId || (tabId === st.activeRightTabId && after.rightTabs === st.rightTabs) ||
+                  (tab && 'mediaError' in tab && tab.mediaError)) {
+                return { ok: false, error: 'file_not_opened' };
+              }
+              return { ok: true, result: { tabId, filePath: fp, rightPaneCollapsed: after.rightPaneCollapsed } };
+            }));
             break;
           }
           case 'open_report': {
@@ -629,9 +656,19 @@ export default function MainWorkbench() {
               const opened = useWorkbenchStore.getState();
               ensureRightPaneVisible(opened);
               const diagram = /^\s*(?:\x60{3,}|~{3,})\s*mermaid\b/im.test(md);
-              run(verifyReport(opened.activeRightTabId, diagram, sameSession));
+              const receipt = {
+                tabId: opened.activeRightTabId, title, rightPaneCollapsed: useWorkbenchStore.getState().rightPaneCollapsed,
+              };
+              if (diagram) {
+                run(verifyReport(receipt.tabId, true, sameSession).then(verification => ({
+                  ...verification,
+                  result: { ...receipt, ...verification.result, diagramRenderingVerified: verification.ok },
+                })));
+              } else {
+                report({ ok: true, result: { ...receipt, diagramRenderingVerified: false } });
+              }
             } else {
-              report({ ok: false, error: 'invalid_markdown' });
+              report({ ok: false, error: 'missing_markdown' });
             }
             break;
           }
@@ -640,6 +677,10 @@ export default function MainWorkbench() {
             const title = typeof params.title === 'string' ? params.title : undefined;
             st.openArtifactTab({ artifactId, title });
             ensureRightPaneVisible(useWorkbenchStore.getState());
+            const after = useWorkbenchStore.getState();
+            report({ ok: true, result: {
+              tabId: after.activeRightTabId, artifactId: artifactId ?? null, rightPaneCollapsed: after.rightPaneCollapsed,
+            } });
             break;
           }
           case 'open_session_tab': {
@@ -681,14 +722,22 @@ export default function MainWorkbench() {
                 effort,
               });
               ensureRightPaneVisible(useWorkbenchStore.getState());
+              const after = useWorkbenchStore.getState();
+              report({ ok: true, result: {
+                tabId: after.activeRightTabId, sessionId, rightPaneCollapsed: after.rightPaneCollapsed,
+              } });
               st.showToast(`已在右侧分屏打开子代理：${label || sessionId}`);
+            } else {
+              report({ ok: false, error: 'missing_session_id' });
             }
             break;
           }
           case 'navigate_view': {
             const view = params.view === 'library' ? 'files'
               : params.view === 'collaboration' || params.view === 'trackers' ? 'work' : params.view;
-            if (view === 'inbox') {
+            if (!view) {
+              report({ ok: false, error: 'missing_view' });
+            } else if (view === 'inbox') {
               run(import('./assistant/desktopActions').then(({ navigateCollaborationInbox }) => {
                 if (!sameSession() || !navigateCollaborationInbox()) return { ok: false, error: 'unavailable' };
                 return { ok: true, result: { view: useWorkbenchStore.getState().railView, tab: 'needs_you' } };
@@ -719,16 +768,22 @@ export default function MainWorkbench() {
             const normalized = normalizeWorkspaceModeId(params.mode);
             if (normalized) {
               st.setWorkspaceMode(normalized, { applyDefaults: true });
+              const workspaceMode = useWorkbenchStore.getState().workspaceMode;
+              report({ ok: workspaceMode === normalized, result: { workspaceMode } });
+            } else {
+              report({ ok: false, error: 'invalid_workspace_mode' });
             }
             break;
           }
           case 'refresh_feed': {
             const query = typeof params.query === 'string' ? params.query : '';
-            if (query) {
-              void st.refreshFeedWithPrompt(query);
-            } else {
-              void st.loadFeed(true);
-            }
+            const request = query ? st.refreshFeedWithPrompt(query) : st.loadFeed(true);
+            run(Promise.resolve(request).then(
+              () => sameSession()
+                ? { ok: true, result: { refreshed: true, query: query || null } }
+                : { ok: false, error: 'stale' },
+              () => ({ ok: false, result: { refreshed: false, query: query || null }, error: 'feed_refresh_failed' }),
+            ));
             break;
           }
           case 'schedules_updated': {
