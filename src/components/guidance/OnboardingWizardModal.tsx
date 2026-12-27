@@ -146,8 +146,8 @@ export function OnboardingWizardModal() {
   const {
     workspaceMode,
     setWorkspaceMode,
-    theme,
-    setTheme,
+    themePreference,
+    setThemePreference,
     chatSkin,
     setChatSkin,
     reasoningDisplayMode,
@@ -163,7 +163,7 @@ export function OnboardingWizardModal() {
 
   useOverlayOcclusion(wizardOpen);
 
-  const [themeChoice, setThemeChoice] = useState<ThemeChoice>(theme);
+  const [themeChoice, setThemeChoice] = useState<ThemeChoice>(themePreference);
   const locales = useMemo(() => getAvailableLocales(), []);
 
   useEffect(() => {
@@ -205,14 +205,7 @@ export function OnboardingWizardModal() {
 
   const applyThemeChoice = (choice: ThemeChoice) => {
     setThemeChoice(choice);
-    if (choice === 'system') {
-      const prefersLight =
-        typeof window !== 'undefined' &&
-        window.matchMedia?.('(prefers-color-scheme: light)').matches;
-      setTheme(prefersLight ? 'light' : 'dark');
-    } else {
-      setTheme(choice);
-    }
+    setThemePreference(choice);
   };
 
   const cycleLanguage = () => {
