@@ -166,6 +166,15 @@ fn negotiated_receiver() -> bool {
     false
 }
 
+fn voice_executable(local: &std::path::Path) -> Option<PathBuf> {
+    let dir = local.join("DccBuddy").join("Voice");
+    // Prefer the current MSI target, retaining the original receiver for older installs.
+    ["dcc-skydive.exe", "dcc-buddy-voice.exe"]
+        .into_iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file())
+}
+
 fn start(req: Request) -> Result<(), String> {
     let (url, requires_auth, lan) =
         crate::cuemesh_host::hosted_loopback_endpoint().ok_or("service_unavailable")?;
@@ -179,13 +188,8 @@ fn start(req: Request) -> Result<(), String> {
     let expects_acceptance = negotiated_receiver();
     let mut payload = handoff(req, port)?;
     payload.push(b'\n');
-    let exe = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("install_required")?)
-        .join("DccBuddy")
-        .join("Voice")
-        .join("dcc-buddy-voice.exe");
-    if !exe.is_file() {
-        return Err("install_required".into());
-    }
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("install_required")?);
+    let exe = voice_executable(&local).ok_or("install_required")?;
     let mut lock = ACTIVE.lock().map_err(|_| "unavailable")?;
     if let Some(active) = lock.as_mut() {
         if active
@@ -279,6 +283,26 @@ pub async fn open_voice_control(webview: tauri::Webview, request: Request) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolves_only_installed_voice_receivers_in_msi_order() {
+        let local = tempfile::tempdir().unwrap();
+        let root = local.path();
+        let dir = root.join("DccBuddy").join("Voice");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(root.join("dcc-skydive.exe"), b"outside").unwrap();
+        std::fs::write(dir.join("dcc-voice-bridge.exe"), b"bridge").unwrap();
+        assert_eq!(voice_executable(root), None);
+
+        let legacy = dir.join("dcc-buddy-voice.exe");
+        let current = dir.join("dcc-skydive.exe");
+        std::fs::write(&legacy, b"legacy").unwrap();
+        assert_eq!(voice_executable(root).as_ref(), Some(&legacy));
+        std::fs::write(&current, b"current").unwrap();
+        assert_eq!(voice_executable(root).as_ref(), Some(&current));
+        std::fs::remove_file(legacy).unwrap();
+        assert_eq!(voice_executable(root), Some(current));
+    }
 
     fn sample() -> Request {
         Request {
