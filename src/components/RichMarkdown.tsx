@@ -507,11 +507,11 @@ function CodeBlockCard({
     check();
     const timer = window.setTimeout(check, 250);
     const node = mermaidRef.current;
-    const observer =
-      node && typeof MutationObserver !== 'undefined'
-        ? new MutationObserver(() => check())
-        : null;
-    if (node) observer?.observe(node, { childList: true, subtree: true, characterData: true, attributes: true });
+    const observer = node && typeof MutationObserver !== 'undefined' ? new MutationObserver(check) : null;
+    if (node) observer?.observe(node, {
+      childList: true, subtree: true, characterData: true,
+      attributes: true, attributeFilter: ['data-diagram-kind', 'data-view-mode', 'data-diagram-error'],
+    });
     return () => {
       window.clearTimeout(timer);
       observer?.disconnect();

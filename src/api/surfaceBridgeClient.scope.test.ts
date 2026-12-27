@@ -39,6 +39,56 @@ afterEach(() => {
 });
 
 describe('surface results', () => {
+  it('restarts the cursor after a missing server snapshot and an account switch', async () => {
+    const frames = (...events: unknown[]) => new Response(events.map(value =>
+      'data: ' + JSON.stringify(value) + '\n\n').join(''));
+    const status = () => new Response(null, { status: 404 });
+    const network = vi.fn()
+      .mockResolvedValueOnce(Response.json({ started_at: 'now', pid: 42 }))
+      .mockResolvedValueOnce(frames({ ...event, seq: 0 }, { ...event, seq: 2 }))
+      .mockResolvedValueOnce(status())
+      .mockResolvedValueOnce(Response.json({ snapshot: null }))
+      .mockResolvedValueOnce(frames({ ...event, id: 'after-restart' }))
+      .mockResolvedValueOnce(status())
+      .mockResolvedValueOnce(frames({ ...event, id: 'after-auth' }));
+    vi.stubGlobal('fetch', network);
+    const actions = vi.fn();
+    const onConnected = vi.fn();
+    const stop = subscribeClientSurfaceActions(actions, { onConnected });
+    try {
+      await vi.advanceTimersByTimeAsync(1510);
+      expect(network.mock.calls[3][0]).toBe(url + '/api/v1/client/state');
+      expect(network.mock.calls[4][0]).toBe(url + '/api/v1/client/actions/stream?after=0');
+      vi.stubGlobal('window', { localStorage: { getItem: () => 'next-account' } });
+      await vi.advanceTimersByTimeAsync(1510);
+      expect(network.mock.calls[6][0]).toBe(url + '/api/v1/client/actions/stream?after=0');
+      expect(actions.mock.calls.map(([item]) => item.id)).toEqual(['cmd', 'after-restart', 'after-auth']);
+      expect(onConnected.mock.calls.map(([item]) => item.instanceReset)).toEqual([false, true, true]);
+    } finally {
+      stop();
+    }
+  });
+
+  it('retains the last cursor after a failed probe and never accepts incomplete events', async () => {
+    const stream = new Response([null, {}, { id: 'no-action', seq: 1 }, { ...event, id: '' }, event]
+      .map(item => 'data: ' + JSON.stringify(item) + '\n\n').join(''));
+    const network = vi.fn()
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(stream)
+      .mockRejectedValueOnce(new Error('starting'))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', network);
+    const consume = vi.fn();
+    const stop = subscribeClientSurfaceActions(consume);
+    try {
+      await vi.advanceTimersByTimeAsync(1510);
+      expect(consume).toHaveBeenCalledOnce();
+      expect(network.mock.calls[3][0]).toBe(url + '/api/v1/client/actions/stream?after=1');
+    } finally {
+      stop();
+    }
+  });
+
   it('sends one scoped result and never republishes the requested content', async () => {
     const controller = new AbortController();
     const send = () => pushClientSurfaceActionResult(result, {

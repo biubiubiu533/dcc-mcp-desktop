@@ -19,7 +19,9 @@ describe('mermaidVerification', () => {
     });
 
     const seq = classifyMermaidSource('sequenceDiagram\n  Alice->>Bob: Hi');
-    expect(seq.status).toBe('unsupported');
+    expect(seq.status).toBe('ok');
+    expect(classifyMermaidSource('sequenceDiagram\n  incomplete').status).toBe('parse_error');
+    expect(classifyMermaidSource('pie\n  "A" : 1').status).toBe('unsupported');
     expect(seq.diagramType).toBe('sequenceDiagram');
 
     expect(classifyMermaidSource('').status).toBe('parse_error');

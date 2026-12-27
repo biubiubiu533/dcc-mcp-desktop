@@ -4,6 +4,8 @@
  * parse failures so opening a tab alone never counts as rendering success.
  */
 
+import { parseMermaidDiagram } from '@auroraview/agent-ui/diagrams';
+
 export type MermaidRenderStatus = 'pending' | 'rendered' | 'unsupported' | 'parse_error';
 
 export type MermaidSurface = 'chat' | 'report';
@@ -99,12 +101,19 @@ export function classifyMermaidSource(source: string): MermaidClassification {
 
   const header = lines[0];
   const nonFlowMatch = KNOWN_NON_FLOWCHART_RE.exec(header);
+  if (nonFlowMatch?.[1].toLowerCase() === 'sequencediagram') {
+    const parsed = parseMermaidDiagram(source);
+    return {
+      supported: true, diagramType: 'sequenceDiagram',
+      status: parsed?.kind === 'sequence' ? 'ok' : 'parse_error',
+    };
+  }
   if (nonFlowMatch) {
     return {
       supported: false,
       diagramType: nonFlowMatch[1],
       status: 'unsupported',
-      message: `Unsupported Mermaid diagram type: ${nonFlowMatch[1]}. Only flowchart/graph diagrams are verified.`,
+      message: `Unsupported Mermaid diagram type: ${nonFlowMatch[1]}.`,
     };
   }
 
