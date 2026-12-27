@@ -784,18 +784,20 @@ const TurnItem = memo(function TurnItem({
                 content={turn.replyMarkdown}
                 pictures={turn.replyPictures}
                 streaming={turn.streaming}
-                onOpenFile={async (filePath) => {
-                  const media = resolvePreviewableMediaUrl(filePath);
+                onOpenFile={async (filePath, options) => {
+                  const isDecodedPath = options?.isDecodedPath ?? true;
+                  const media = resolvePreviewableMediaUrl(filePath, { isDecodedPath });
                   if (media) {
                     openMediaInRightPane(
                       media.url,
                       filePath.split(/[/\\]/).pop() || 'Media',
                       media.kind,
+                      filePath,
                     );
                     return;
                   }
                   const prevToast = useWorkbenchStore.getState().toastMessage;
-                  await openFileInRightPane(filePath);
+                  await openFileInRightPane(filePath, undefined, { isDecodedPath });
                   const afterToast = useWorkbenchStore.getState().toastMessage;
                   if (
                     afterToast &&
