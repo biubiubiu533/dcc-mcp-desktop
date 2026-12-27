@@ -12,17 +12,21 @@ import {
   UNVERIFIED_ARM64_TARGETS,
   VERIFIED_NATIVE_TARGETS,
   buildBetaOptInPointer,
+  buildFrozenCandidate,
   compareSemver,
   computeAssetsDigest,
   evaluateDataCompatibility,
   evaluateStablePromotion,
   loadExpectedSidecarVersions,
+  parseSha256Sums,
   simulateRollbackStop,
   simulateStablePromotion,
   validateE2EReceipts,
   validateFrozenCandidate,
+  validatePreviewAccessPolicy,
   verifyPreviewIsolation,
 } from '../scripts/ci/release-promotion.mjs';
+import { verifyBetaPromotionPreconditions } from '../scripts/ci/release-draft.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CLI_PATH = join(REPO_ROOT, 'scripts', 'ci', 'release-promotion.mjs');
@@ -185,9 +189,27 @@ test('compareSemver orders final and prerelease versions accurately', () => {
 });
 
 test('preview stays team-private, retention-bounded, non-anonymous, and absent from public feeds', () => {
-  const { candidate, bytesByName } = makeCandidate({ channel: 'preview', version: '0.1.18-preview.1', commit: 'c'.repeat(40) });
+  const commit = 'c'.repeat(40);
+  const { candidate: rawCandidate, bytesByName } = makeCandidate({ channel: 'preview', version: '0.1.18-preview.1', commit });
+  const candidate = {
+    ...rawCandidate,
+    expires_at: '2027-01-05T00:00:00Z',
+    review: {
+      status: 'approved',
+      reviewer: 'release-reviewer',
+      reviewed_commit: commit,
+      approved_at: '2026-12-27T00:00:00Z',
+    },
+    auth_policy: {
+      allow_anonymous: false,
+      scheme: 'sso-bearer',
+    },
+  };
+  const now = '2026-12-27T01:00:00Z';
   const isolated = verifyPreviewIsolation(candidate, {
     anonymousAccessible: false,
+    simulatedStatus: 403,
+    now,
     publicFeeds: {
       stable: makeStablePointer('0.1.17'),
       nightly: { tag: 'nightly', version: '0.1.17', assets: [] },
@@ -195,35 +217,48 @@ test('preview stays team-private, retention-bounded, non-anonymous, and absent f
     pubkey: TEST_PUBKEY,
     artifactBytesByName: bytesByName,
   });
-  assert.equal(isolated.isolated, true);
+  assert.equal(isolated.isolated, true, isolated.errors.join('; '));
   assert.equal(isolated.access_scope, 'team-private');
   assert.equal(isolated.retention_days, 14);
   assert.equal(isolated.anonymous_accessible, false);
 
+  // Missing review or auth_policy fails closed by default
+  assert.equal(verifyPreviewIsolation({ ...candidate, review: undefined }, { anonymousAccessible: false, simulatedStatus: 403, now }).isolated, false);
+  assert.equal(verifyPreviewIsolation({ ...candidate, auth_policy: undefined }, { anonymousAccessible: false, simulatedStatus: 403, now }).isolated, false);
+
   // Anonymous access fails
-  assert.equal(verifyPreviewIsolation(candidate, { anonymousAccessible: true }).isolated, false);
+  assert.equal(verifyPreviewIsolation(candidate, { anonymousAccessible: true, simulatedStatus: 403, now }).isolated, false);
 
   // Public GitHub release URLs (including /releases/latest/download/) or nightly tag fail
   const publicUrlCandidate = structuredClone(candidate);
   publicUrlCandidate.assets[0].url = `${RELEASE_DOWNLOAD_BASE}/preview-abcdef1/${publicUrlCandidate.assets[0].name}`;
-  assert.equal(verifyPreviewIsolation(publicUrlCandidate, { anonymousAccessible: false }).isolated, false);
+  const publicUrlResult = verifyPreviewIsolation(publicUrlCandidate, { anonymousAccessible: false, simulatedStatus: 403, now });
+  assert.equal(publicUrlResult.isolated, false);
+  assert.match(publicUrlResult.errors.join('; '), /public GitHub|release/i);
 
   const latestReleaseUrlCandidate = structuredClone(candidate);
   latestReleaseUrlCandidate.assets[0].url = `https://github.com/dcc-mcp/dcc-mcp-desktop/releases/latest/download/${latestReleaseUrlCandidate.assets[0].name}`;
-  assert.equal(verifyPreviewIsolation(latestReleaseUrlCandidate, { anonymousAccessible: false }).isolated, false);
+  const latestReleaseResult = verifyPreviewIsolation(latestReleaseUrlCandidate, { anonymousAccessible: false, simulatedStatus: 403, now });
+  assert.equal(latestReleaseResult.isolated, false);
+  assert.match(latestReleaseResult.errors.join('; '), /public GitHub|release/i);
 
   const nightlyTagCandidate = structuredClone(candidate);
   nightlyTagCandidate.tag = 'nightly';
-  assert.equal(verifyPreviewIsolation(nightlyTagCandidate, { anonymousAccessible: false }).isolated, false);
+  const nightlyTagResult = verifyPreviewIsolation(nightlyTagCandidate, { anonymousAccessible: false, simulatedStatus: 403, now });
+  assert.equal(nightlyTagResult.isolated, false);
+  assert.match(nightlyTagResult.errors.join('; '), /nightly/i);
 
   // Unbounded or missing retention fails
   const unbounded = structuredClone(candidate);
   unbounded.retention_days = 365;
-  assert.equal(verifyPreviewIsolation(unbounded, { anonymousAccessible: false }).isolated, false);
+  const unboundedResult = verifyPreviewIsolation(unbounded, { anonymousAccessible: false, simulatedStatus: 403, now });
+  assert.equal(unboundedResult.isolated, false);
+  assert.match(unboundedResult.errors.join('; '), /retention_days/);
 
   // Public feed leak fails
   const leaked = verifyPreviewIsolation(candidate, {
     anonymousAccessible: false,
+    now,
     publicFeeds: { stable: { tag: 'v0.1.17', leaked_digest: candidate.assets[0].sha256 } },
   });
   assert.equal(leaked.isolated, false);
@@ -831,4 +866,397 @@ test('CLI validate and dry-run entry points stay offline and return deterministi
   const dryRunFailOut = JSON.parse(dryRunFail.stdout);
   assert.equal(dryRunFailOut.promoted, false);
   assert.equal(dryRunFailOut.stable_pointer.version, '0.1.17');
+});
+
+test('Slice 2a: validatePreviewAccessPolicy enforces review binding, auth policy, retention, and 401/403 vs 200', () => {
+  const commit = 'a'.repeat(40);
+  const { candidate: rawPreview } = makeCandidate({
+    channel: 'preview',
+    tag: 'preview-2026-12-27-aaaa',
+    version: '0.1.18',
+    commit,
+    retentionDays: 14,
+  });
+  const basePreview = {
+    ...rawPreview,
+    expires_at: '2027-01-05T00:00:00Z',
+    review: {
+      status: 'approved',
+      reviewer: 'release-reviewer',
+      reviewed_commit: commit,
+      approved_at: '2026-12-27T00:00:00Z',
+    },
+    auth_policy: {
+      allow_anonymous: false,
+      scheme: 'sso-bearer',
+    },
+  };
+
+  assert.equal(
+    validatePreviewAccessPolicy(basePreview, {
+      simulatedStatus: 401,
+      requireReview: true,
+      requireAuthPolicy: true,
+      now: '2026-12-27T01:00:00Z',
+    }).valid,
+    true,
+  );
+  assert.equal(
+    validatePreviewAccessPolicy(basePreview, {
+      simulatedStatus: 403,
+      now: '2026-12-27T01:00:00Z',
+    }).valid,
+    true,
+  );
+  assert.equal(
+    validatePreviewAccessPolicy(basePreview, {
+      simulatedStatus: 200,
+      now: '2026-12-27T01:00:00Z',
+    }).valid,
+    false,
+  );
+  const missingExpires = validatePreviewAccessPolicy(
+    { ...basePreview, expires_at: undefined },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
+  );
+  assert.equal(missingExpires.valid, false);
+  assert.match(missingExpires.errors.join('; '), /expires_at/);
+  const overlongExpires = validatePreviewAccessPolicy(
+    { ...basePreview, expires_at: '2099-01-01T00:00:00Z' },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
+  );
+  assert.equal(overlongExpires.valid, false);
+  assert.match(overlongExpires.errors.join('; '), /retention_days window/);
+  const expired = validatePreviewAccessPolicy(
+    { ...basePreview, expires_at: '2020-01-01T00:00:00Z' },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
+  );
+  assert.equal(expired.valid, false);
+  assert.match(expired.errors.join('; '), /expired/);
+  const mismatchedCommit = validatePreviewAccessPolicy(
+    { ...basePreview, review: { ...basePreview.review, reviewed_commit: 'b'.repeat(40) } },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
+  );
+  assert.equal(mismatchedCommit.valid, false);
+  assert.match(mismatchedCommit.errors.join('; '), /reviewed_commit/);
+  const allowAnon = validatePreviewAccessPolicy(
+    { ...basePreview, auth_policy: { allow_anonymous: true, scheme: 'sso-bearer' } },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
+  );
+  assert.equal(allowAnon.valid, false);
+  assert.match(allowAnon.errors.join('; '), /allow_anonymous/);
+  const fallbackChannel = validatePreviewAccessPolicy(
+    { ...basePreview, fallback_channel: 'nightly' },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
+  );
+  assert.equal(fallbackChannel.valid, false);
+  assert.match(fallbackChannel.errors.join('; '), /fall back/);
+  // Fail closed on invalid `now`, impossible calendar dates, missing review/auth_policy, and anonymous scheme.
+  const invalidNowFormat = validatePreviewAccessPolicy(basePreview, {
+    now: 'not-a-date',
+    simulatedStatus: 401,
+  });
+  assert.equal(invalidNowFormat.valid, false);
+  assert.match(invalidNowFormat.errors.join('; '), /now/);
+  const missingProbe = validatePreviewAccessPolicy(basePreview, {
+    now: '2026-12-27T01:00:00Z',
+  });
+  assert.equal(missingProbe.valid, false);
+  assert.match(missingProbe.errors.join('; '), /simulatedStatus/);
+  assert.equal(
+    validatePreviewAccessPolicy(
+      { ...basePreview, expires_at: '2027-02-30T00:00:00Z' },
+      { now: '2027-02-20T00:00:00Z', simulatedStatus: 401 },
+    ).valid,
+    false,
+  );
+  const invalidNow = validatePreviewAccessPolicy(
+    { ...basePreview, expires_at: '2027-03-03T00:00:00Z' },
+    { now: '2027-02-30T00:00:00Z', simulatedStatus: 401 },
+  );
+  assert.equal(invalidNow.valid, false);
+  assert.match(invalidNow.errors.join('; '), /now/);
+  const invalidApprovedAt = validatePreviewAccessPolicy(
+    { ...basePreview, review: { ...basePreview.review, approved_at: '2027-02-30T00:00:00Z' } },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
+  );
+  assert.equal(invalidApprovedAt.valid, false);
+  assert.match(invalidApprovedAt.errors.join('; '), /approved_at/);
+  const missingReview = validatePreviewAccessPolicy(
+    { ...basePreview, review: undefined },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
+  );
+  assert.equal(missingReview.valid, false);
+  assert.match(missingReview.errors.join('; '), /review metadata/);
+  const missingAuthPolicy = validatePreviewAccessPolicy(
+    { ...basePreview, auth_policy: undefined },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
+  );
+  assert.equal(missingAuthPolicy.valid, false);
+  assert.match(missingAuthPolicy.errors.join('; '), /auth_policy/);
+  const anonymousScheme = validatePreviewAccessPolicy(
+    {
+      ...basePreview,
+      auth_policy: { allow_anonymous: false, scheme: 'anonymous' },
+    },
+    { now: '2026-12-27T01:00:00Z', simulatedStatus: 401 },
+  );
+  assert.equal(anonymousScheme.valid, false);
+  assert.match(anonymousScheme.errors.join('; '), /scheme/);
+});
+
+test('Slice 2a: buildFrozenCandidate round-trips through validateFrozenCandidate and evaluateStablePromotion', () => {
+  const version = '0.1.18';
+  const tag = `v${version}`;
+  const commit = 'c'.repeat(40);
+  const { assets, bytesByName } = makeAssets(tag, version);
+  const sha256sums = assets.map((a) => `${a.sha256}  ${a.name}`).join('\n');
+  assert.equal(parseSha256Sums(sha256sums).size, assets.length);
+
+  const preparedNotes = {
+    schemaVersion: 1,
+    source: { channel: 'beta', tag, version, commit },
+    notes: defaultNotes.notes,
+  };
+  const platforms = {};
+  for (const asset of assets) {
+    if (asset.target) platforms[asset.target] = { url: asset.url, signature: asset.signature };
+  }
+  const updaterManifest = { channel: 'beta', tag, version, commit, platforms };
+
+  const candidate = buildFrozenCandidate({
+    channel: 'beta',
+    tag,
+    version,
+    source_commit: commit,
+    artifacts: assets.map((a) => ({
+      asset_id: a.asset_id,
+      name: a.name,
+      size: a.size,
+      url: a.url,
+    })),
+    sha256sums,
+    preparedNotes,
+    updaterManifest,
+    sidecars,
+    provenance: {
+      workflow: 'release.yml',
+      run_id: 987654,
+      builder_ref: 'refs/heads/main',
+      built_at: '2026-12-27T00:00:00Z',
+    },
+    schema_compatibility: {
+      disk_schema_version: 3,
+      min_reader_schema_version: 1,
+      min_writer_schema_version: 1,
+    },
+  });
+
+  const validated = validateFrozenCandidate(candidate, {
+    expectedSidecars: sidecars,
+    pubkey: TEST_PUBKEY,
+    artifactBytesByName: bytesByName,
+  });
+  assert.equal(validated.valid, true, validated.errors.join('; '));
+
+  const promoted = evaluateStablePromotion({
+    candidate,
+    currentStable: makeStablePointer('0.1.17'),
+    targetStates: makeTargetStates(),
+    receipts: makeReceipts(candidate),
+    notes: defaultNotes,
+    pubkey: TEST_PUBKEY,
+    artifactBytesByName: bytesByName,
+    expectedSidecars: sidecars,
+  });
+  assert.equal(promoted.promoted, true, promoted.reasons.join('; '));
+  assert.equal(promoted.invariants.rebuilt, false);
+  assert.equal(promoted.invariants.resigned, false);
+
+  // Reject missing preparedNotes, cross-input identity mismatch, and signature conflict.
+  const baseArgs = {
+    channel: 'beta',
+    tag,
+    version,
+    source_commit: commit,
+    artifacts: assets.map((a) => ({ asset_id: a.asset_id, name: a.name, size: a.size, url: a.url })),
+    sha256sums,
+    preparedNotes,
+    updaterManifest,
+    sidecars,
+    provenance: { workflow: 'release.yml', run_id: 987654, builder_ref: 'refs/heads/main', built_at: '2026-12-27T00:00:00Z' },
+    schema_compatibility: { disk_schema_version: 3, min_reader_schema_version: 1, min_writer_schema_version: 1 },
+  };
+  assert.throws(() => buildFrozenCandidate({ ...baseArgs, preparedNotes: undefined }), /requires preparedNotes/);
+  assert.throws(
+    () => buildFrozenCandidate({ ...baseArgs, source_commit: 'e'.repeat(40) }),
+    /preparedNotes\.source\.commit mismatch/,
+  );
+  assert.throws(
+    () => buildFrozenCandidate({ ...baseArgs, updaterManifest: { ...updaterManifest, channel: 'stable' } }),
+    /updaterManifest\.channel mismatch/,
+  );
+  assert.throws(
+    () => buildFrozenCandidate({
+      ...baseArgs,
+      artifacts: baseArgs.artifacts.map((a, i) => (i === 0 ? { ...a, signature: 'conflicting-sig' } : a)),
+    }),
+    /Signature mismatch/,
+  );
+  assert.throws(
+    () => buildFrozenCandidate({
+      ...baseArgs,
+      artifacts: baseArgs.artifacts.map((a, i) => (i === 0 ? { ...a, target: assets[0].target, signature: assets[0].signature } : a)),
+      updaterManifest: {
+        ...updaterManifest,
+        platforms: {
+          ...updaterManifest.platforms,
+          [assets[0].target]: {
+            url: assets[0].url.replace(assets[0].name, `other-${assets[0].name}`),
+            signature: assets[0].signature,
+          },
+        },
+      },
+    }),
+    /has no matching artifact/,
+  );
+  const extraName = `DCC.Buddy_${version}_arm64-setup.exe`;
+  const extraSha = 'f'.repeat(64);
+  assert.throws(
+    () => buildFrozenCandidate({
+      ...baseArgs,
+      sha256sums: `${sha256sums}\n${extraSha}  ${extraName}`,
+      artifacts: [
+        ...baseArgs.artifacts,
+        {
+          asset_id: '9999',
+          name: extraName,
+          size: 123,
+          url: `${RELEASE_DOWNLOAD_BASE}/${tag}/${extraName}`,
+          target: 'windows-aarch64',
+        },
+      ],
+    }),
+    /missing from updaterManifest\.platforms/,
+  );
+  const dupName = `DCC.Buddy_${version}_x64-dup-setup.exe`;
+  const dupSha = 'e'.repeat(64);
+  assert.throws(
+    () => buildFrozenCandidate({
+      ...baseArgs,
+      sha256sums: `${sha256sums}\n${dupSha}  ${dupName}`,
+      artifacts: [
+        ...baseArgs.artifacts,
+        {
+          asset_id: '9998',
+          name: dupName,
+          size: 123,
+          url: `${RELEASE_DOWNLOAD_BASE}/${tag}/${dupName}`,
+          target: 'windows-x86_64',
+        },
+      ],
+    }),
+    /Multiple artifacts declare updater target windows-x86_64/,
+  );
+});
+
+test('Slice 2a: verifyBetaPromotionPreconditions requires exact asset IDs, digests, and signatures', () => {
+  const version = '0.1.18';
+  const tag = `v${version}`;
+  const commit = 'd'.repeat(40);
+  const { assets } = makeAssets(tag, version);
+  const hashes = new Map(assets.map((a) => [a.name, a.sha256]));
+  const expectedAssetIds = Object.fromEntries(assets.map((a) => [a.name, a.asset_id]));
+  const expectedSignatures = Object.fromEntries(assets.map((a) => [a.name, a.signature]));
+
+  const betaRelease = {
+    id: 500,
+    tag_name: tag,
+    target_commitish: commit,
+    draft: false,
+    prerelease: true,
+    assets: assets.map((a) => ({
+      id: Number(a.asset_id),
+      name: a.name,
+      state: 'uploaded',
+      size: a.size,
+      digest: `sha256:${a.sha256}`,
+      signature: a.signature,
+    })),
+  };
+
+  const ok = verifyBetaPromotionPreconditions({
+    betaRelease,
+    tag,
+    commit,
+    hashes,
+    expectedAssetIds,
+    expectedSignatures,
+  });
+  assert.equal(ok.eligible, true, ok.reasons.join('; '));
+  assert.equal(ok.reupload_required, false);
+  assert.equal(ok.rebuild_required, false);
+  assert.equal(ok.resign_required, false);
+  assert.equal(ok.reused_asset_ids.length, assets.length);
+
+  const badId = verifyBetaPromotionPreconditions({
+    betaRelease,
+    tag,
+    commit,
+    hashes,
+    expectedAssetIds: { ...expectedAssetIds, [assets[0].name]: '999999' },
+    expectedSignatures,
+  });
+  assert.equal(badId.eligible, false);
+
+  const missingMaps = verifyBetaPromotionPreconditions({
+    betaRelease,
+    tag,
+    commit,
+    hashes,
+  });
+  assert.equal(missingMaps.eligible, false);
+
+  const badTag = verifyBetaPromotionPreconditions({
+    betaRelease: { ...betaRelease, tag_name: 'nightly' },
+    tag: 'nightly',
+    commit,
+    hashes,
+    expectedAssetIds,
+    expectedSignatures,
+  });
+  assert.equal(badTag.eligible, false);
+
+  const badReleaseId = verifyBetaPromotionPreconditions({
+    betaRelease: { ...betaRelease, id: 0 },
+    tag,
+    commit,
+    hashes,
+    expectedAssetIds,
+    expectedSignatures,
+  });
+  assert.equal(badReleaseId.eligible, false);
+
+  const emptySig = verifyBetaPromotionPreconditions({
+    betaRelease: {
+      ...betaRelease,
+      assets: betaRelease.assets.map((a, i) => (i === 0 ? { ...a, signature: '' } : a)),
+    },
+    tag,
+    commit,
+    hashes,
+    expectedAssetIds,
+    expectedSignatures: { ...expectedSignatures, [assets[0].name]: '' },
+  });
+  assert.equal(emptySig.eligible, false);
+
+  const notBeta = verifyBetaPromotionPreconditions({
+    betaRelease: { ...betaRelease, draft: false, prerelease: false },
+    tag,
+    commit,
+    hashes,
+    expectedAssetIds,
+    expectedSignatures,
+  });
+  assert.equal(notBeta.eligible, false);
 });

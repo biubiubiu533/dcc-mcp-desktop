@@ -15,9 +15,11 @@ const locales = { 'en-US': 'Release highlights.', 'zh-CN': '更新亮点。', 'j
 const windows = 'windows-x86_64';
 const linux = 'linux-x86_64';
 
+const betaCommit = 'a'.repeat(40);
 function manifest(channel = 'stable') {
   const base = `${releases}/download/${channel === 'nightly' ? 'nightly' : `v${version}`}`;
   return {
+    ...(channel === 'beta' ? { channel: 'beta', tag: `v${version}`, commit: betaCommit } : {}),
     version, notes: locales['en-US'], notes_i18n: { ...locales }, pub_date: '2026-01-01T00:00:00Z',
     platforms: {
       [windows]: { url: `${base}/DCC.Buddy_${version}_x64-setup.exe`, signature: 'test-signature-windows' },
@@ -132,4 +134,37 @@ test('malformed platform and localized note structures do not yield verified rec
   for (const notes_i18n of [[], {}, { 'fr-FR': 'unsupported' }, { 'zh-CN': 42 }, { 'ja-JP': 'あ'.repeat(5500) }]) {
     await rejectMetadata({ ...manifest(), notes_i18n });
   }
+});
+
+test('beta public feed URL requires exact version and preview is always rejected', async () => {
+  const betaUrl = publicFeedUrl('beta', version);
+  assert.equal(betaUrl, `${releases}/download/v${version}/latest-beta.json`);
+  const bytes = encode(manifest('beta'));
+  const trusted = expectation(bytes, 'beta');
+  const receipt = verifyPublicFeed(bytes, trusted);
+  assert.equal(receipt.channel, 'beta');
+  assert.equal(receipt.endpoint, betaUrl);
+
+  // Reject cross-channel confusion between stable and beta.
+  const stableBytes = encode(manifest('stable'));
+  assert.throws(() => verifyPublicFeed(stableBytes, expectation(stableBytes, 'beta')), /channel "beta"/);
+  assert.throws(() => verifyPublicFeed(bytes, expectation(bytes, 'stable')), /must not declare channel/);
+
+  // Reject missing or malformed beta tag/commit.
+  for (const bad of [
+    { ...manifest('beta'), tag: 'nightly' },
+    { ...manifest('beta'), commit: 'not-a-sha' },
+  ]) {
+    const badBytes = encode(bad);
+    assert.throws(() => verifyPublicFeed(badBytes, expectation(badBytes, 'beta')));
+  }
+
+  // Reject untagged platform URLs for Beta (must use v${version}).
+  const untaggedBeta = manifest('beta');
+  untaggedBeta.platforms[linux].url = untaggedBeta.platforms[linux].url.replace(`/v${version}/`, `/${version}/`);
+  const untaggedBetaBytes = encode(untaggedBeta);
+  assert.throws(() => verifyPublicFeed(untaggedBetaBytes, expectation(untaggedBetaBytes, 'beta')));
+
+  assert.throws(() => publicFeedUrl('preview'), /team-private/);
+  assert.throws(() => publicFeedUrl('preview', version), /team-private/);
 });

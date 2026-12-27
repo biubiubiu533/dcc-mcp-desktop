@@ -651,17 +651,359 @@ export function validateE2EReceipts(candidate, receipts) {
   return { valid: errors.length === 0, errors };
 }
 
+const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/;
+
+function parseStrictIsoTimestamp(value) {
+  if (typeof value !== 'string') return NaN;
+  const match = ISO_TIMESTAMP_RE.exec(value);
+  if (!match) return NaN;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return NaN;
+  }
+  const probe = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (
+    probe.getUTCFullYear() !== year
+    || probe.getUTCMonth() !== month - 1
+    || probe.getUTCDate() !== day
+  ) {
+    return NaN;
+  }
+  const tz = match[8];
+  if (tz !== 'Z') {
+    const tzHour = Number(tz.slice(1, 3));
+    const tzMinute = Number(tz.slice(4, 6));
+    if (tzHour > 23 || tzMinute > 59) return NaN;
+  }
+  return Date.parse(value);
+}
+
+/**
+ * Validates the team-private Preview access contract (auth policy, review binding,
+ * bounded retention, and HTTP status simulation).
+ */
+export function validatePreviewAccessPolicy(candidate, options = {}) {
+  const errors = [];
+  const {
+    simulatedStatus,
+    now,
+  } = options;
+
+  if (!isRecord(candidate)) {
+    return { valid: false, errors: ['Preview candidate must be an object'] };
+  }
+  if (candidate.access_scope !== 'team-private') {
+    errors.push('preview candidate must declare access_scope "team-private"');
+  }
+  if (candidate.public_feed_url !== undefined) {
+    errors.push('preview candidate must not declare a public_feed_url');
+  }
+  if (candidate.fallback_channel !== undefined || candidate.public_fallback !== undefined) {
+    errors.push('preview candidate must not fall back to a public release or nightly channel');
+  }
+  if (!isPositiveInt(candidate.retention_days) || candidate.retention_days > PREVIEW_MAX_RETENTION_DAYS) {
+    errors.push(`preview candidate must declare bounded retention_days (1..${PREVIEW_MAX_RETENTION_DAYS})`);
+  }
+  if (candidate.expires_at === undefined) {
+    errors.push('preview candidate must declare expires_at');
+  } else {
+    const expiresMs = parseStrictIsoTimestamp(candidate.expires_at);
+    const nowMs = now !== undefined ? parseStrictIsoTimestamp(now) : Date.now();
+    if (Number.isNaN(nowMs)) {
+      errors.push('preview validation now timestamp must be a valid ISO timestamp');
+    } else if (Number.isNaN(expiresMs)) {
+      errors.push('preview candidate expires_at must be a valid ISO timestamp');
+    } else if (expiresMs <= nowMs) {
+      errors.push('preview candidate retention has expired');
+    } else if (isPositiveInt(candidate.retention_days)) {
+      const maxWindowDays = Math.min(candidate.retention_days, PREVIEW_MAX_RETENTION_DAYS);
+      if (expiresMs > nowMs + maxWindowDays * 24 * 60 * 60 * 1000) {
+        errors.push(`preview candidate expires_at exceeds retention_days window (${maxWindowDays} days)`);
+      }
+    }
+  }
+
+  // Review metadata binding: source_commit must be explicitly reviewed and approved.
+  const review = candidate.review;
+  if (review !== undefined) {
+    if (!isRecord(review)) {
+      errors.push('preview candidate review metadata must be an object');
+    } else {
+      if (review.status !== 'approved') {
+        errors.push(`preview candidate review status must be "approved" (got ${String(review.status)})`);
+      }
+      if (typeof review.reviewer !== 'string' || !review.reviewer.trim()) {
+        errors.push('preview candidate review.reviewer is required');
+      }
+      if (typeof review.reviewed_commit !== 'string' || !SHA1_RE.test(review.reviewed_commit)) {
+        errors.push('preview candidate review.reviewed_commit must be a 40-character lowercase hex SHA');
+      } else if (review.reviewed_commit !== candidate.source_commit) {
+        errors.push('preview candidate review.reviewed_commit does not match source_commit');
+      }
+      if (typeof review.approved_at !== 'string' || Number.isNaN(parseStrictIsoTimestamp(review.approved_at))) {
+        errors.push('preview candidate review.approved_at must be a valid ISO timestamp');
+      }
+    }
+  } else {
+    errors.push('preview candidate requires explicit review metadata binding source_commit');
+  }
+
+  // Explicit non-public auth policy descriptor.
+  const authPolicy = candidate.auth_policy;
+  if (authPolicy !== undefined) {
+    if (!isRecord(authPolicy)) {
+      errors.push('preview candidate auth_policy must be an object');
+    } else {
+      if (authPolicy.allow_anonymous !== false) {
+        errors.push('preview candidate auth_policy.allow_anonymous must be false');
+      }
+      const scheme = typeof authPolicy.scheme === 'string' ? authPolicy.scheme.trim().toLowerCase() : '';
+      if (!scheme || ['none', 'public', 'anonymous'].includes(scheme)) {
+        errors.push('preview candidate auth_policy.scheme must declare a non-public auth mechanism');
+      }
+    }
+  } else {
+    errors.push('preview candidate requires an explicit non-public auth_policy descriptor');
+  }
+
+  // Anonymous access probe simulation: required; only 401/403 are accepted; 200 is a leak.
+  if (simulatedStatus === undefined) {
+    errors.push('preview anonymous probe result (simulatedStatus) is required (expected 401 or 403)');
+  } else if (simulatedStatus === 200 || (simulatedStatus >= 200 && simulatedStatus < 300)) {
+    errors.push(`preview anonymous probe returned public status ${simulatedStatus} (expected 401 or 403)`);
+  } else if (simulatedStatus !== 401 && simulatedStatus !== 403) {
+    errors.push(`preview anonymous probe returned unexpected status ${simulatedStatus} (expected 401 or 403)`);
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+  };
+}
+
+/**
+ * Parses a SHA256SUMS.txt file into a Map<filename, lowercaseHexSha256>.
+ */
+export function parseSha256Sums(content) {
+  if (typeof content !== 'string' || !content.trim()) {
+    throw new Error('SHA256SUMS content must be a non-empty string');
+  }
+  const map = new Map();
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = line.match(/^([a-fA-F0-9]{64})\s+\*?(.+)$/);
+    if (!match) throw new Error(`Malformed SHA256SUMS line: ${line}`);
+    const digest = match[1].toLowerCase();
+    const name = match[2].trim();
+    if (map.has(name)) throw new Error(`Duplicate SHA256SUMS entry for ${name}`);
+    map.set(name, digest);
+  }
+  return map;
+}
+
+/**
+ * Pure offline builder that assembles a Slice 1 FROZEN_MANIFEST_SCHEMA_VERSION = 1
+ * candidate from local/injected inputs with zero network, rebuild, or re-sign steps.
+ */
+export function buildFrozenCandidate({
+  channel,
+  tag,
+  version,
+  source_commit,
+  artifacts,
+  sha256sums,
+  preparedNotes,
+  updaterManifest,
+  sidecars,
+  provenance,
+  schema_compatibility,
+  supported_native_targets = [...VERIFIED_NATIVE_TARGETS],
+  access_scope,
+  retention_days,
+  expires_at,
+  review,
+  auth_policy,
+  requires_manual_acceptance = false,
+}) {
+  if (!['preview', 'beta'].includes(channel)) {
+    throw new Error(`buildFrozenCandidate expects channel "preview" or "beta" (got ${String(channel)})`);
+  }
+  const sumsMap = typeof sha256sums === 'string'
+    ? parseSha256Sums(sha256sums)
+    : sha256sums instanceof Map
+      ? sha256sums
+      : isRecord(sha256sums)
+        ? new Map(Object.entries(sha256sums).map(([k, v]) => [k, String(v).toLowerCase()]))
+        : null;
+  if (!sumsMap || sumsMap.size === 0) {
+    throw new Error('buildFrozenCandidate requires non-empty sha256sums');
+  }
+
+  if (preparedNotes === undefined || preparedNotes === null || (typeof preparedNotes === 'string' && !preparedNotes.trim())) {
+    throw new Error('buildFrozenCandidate requires preparedNotes');
+  }
+  const preparedObj = typeof preparedNotes === 'string' ? JSON.parse(preparedNotes) : preparedNotes;
+  if (!isRecord(preparedObj)) {
+    throw new Error('buildFrozenCandidate requires preparedNotes to be an object or JSON object string');
+  }
+  const preparedBytes = typeof preparedNotes === 'string'
+    ? Buffer.from(preparedNotes, 'utf8')
+    : Buffer.from(`${JSON.stringify(preparedObj, null, 2)}\n`, 'utf8');
+  const prepared_notes_sha256 = createHash('sha256').update(preparedBytes).digest('hex');
+
+  const resolvedVersion = version ?? preparedObj?.source?.version ?? updaterManifest?.version;
+  const resolvedTag = tag ?? preparedObj?.source?.tag;
+  const resolvedCommit = source_commit ?? preparedObj?.source?.commit;
+
+  if (preparedObj?.source !== undefined) {
+    if (!isRecord(preparedObj.source)) {
+      throw new Error('buildFrozenCandidate preparedNotes.source must be an object');
+    }
+    if (preparedObj.source.channel !== undefined && preparedObj.source.channel !== channel) {
+      throw new Error(`preparedNotes.source.channel mismatch (expected ${channel}, got ${String(preparedObj.source.channel)})`);
+    }
+    if (preparedObj.source.tag !== undefined && preparedObj.source.tag !== resolvedTag) {
+      throw new Error(`preparedNotes.source.tag mismatch (expected ${String(resolvedTag)}, got ${String(preparedObj.source.tag)})`);
+    }
+    if (preparedObj.source.version !== undefined && preparedObj.source.version !== resolvedVersion) {
+      throw new Error(`preparedNotes.source.version mismatch (expected ${String(resolvedVersion)}, got ${String(preparedObj.source.version)})`);
+    }
+    if (preparedObj.source.commit !== undefined && preparedObj.source.commit !== resolvedCommit) {
+      throw new Error(`preparedNotes.source.commit mismatch (expected ${String(resolvedCommit)}, got ${String(preparedObj.source.commit)})`);
+    }
+  }
+  if (updaterManifest !== undefined) {
+    if (!isRecord(updaterManifest)) {
+      throw new Error('buildFrozenCandidate updaterManifest must be an object');
+    }
+    if (updaterManifest.channel !== undefined && updaterManifest.channel !== channel) {
+      throw new Error(`updaterManifest.channel mismatch (expected ${channel}, got ${String(updaterManifest.channel)})`);
+    }
+    if (updaterManifest.tag !== undefined && updaterManifest.tag !== resolvedTag) {
+      throw new Error(`updaterManifest.tag mismatch (expected ${String(resolvedTag)}, got ${String(updaterManifest.tag)})`);
+    }
+    if (updaterManifest.version !== undefined && updaterManifest.version !== resolvedVersion) {
+      throw new Error(`updaterManifest.version mismatch (expected ${String(resolvedVersion)}, got ${String(updaterManifest.version)})`);
+    }
+    if (updaterManifest.commit !== undefined && updaterManifest.commit !== resolvedCommit) {
+      throw new Error(`updaterManifest.commit mismatch (expected ${String(resolvedCommit)}, got ${String(updaterManifest.commit)})`);
+    }
+  }
+
+  const sidecarVersions = (() => {
+    if (!sidecars) return loadExpectedSidecarVersions();
+    if (Array.isArray(sidecars.binaries)) {
+      const map = {};
+      for (const bin of sidecars.binaries) {
+        map[bin.name] = bin.releaseTag;
+      }
+      return map;
+    }
+    if (isRecord(sidecars)) return clone(sidecars);
+    throw new Error('buildFrozenCandidate received invalid sidecars config');
+  })();
+
+  const platforms = updaterManifest?.platforms ?? {};
+  const urlToTarget = new Map();
+  for (const [target, entry] of Object.entries(platforms)) {
+    if (entry?.url) urlToTarget.set(entry.url, { target, signature: entry.signature });
+  }
+
+  if (!Array.isArray(artifacts) || !artifacts.length) {
+    throw new Error('buildFrozenCandidate requires a non-empty artifacts array');
+  }
+
+  const builtAssets = artifacts.map((artifact) => {
+    const expectedSha = sumsMap.get(artifact.name);
+    if (!expectedSha) {
+      throw new Error(`Missing SHA-256 checksum in SHA256SUMS for ${artifact.name}`);
+    }
+    const sha256 = artifact.sha256 ? artifact.sha256.toLowerCase() : expectedSha;
+    if (sha256 !== expectedSha) {
+      throw new Error(`SHA-256 mismatch for ${artifact.name} between artifact and SHA256SUMS`);
+    }
+    const manifestEntry = urlToTarget.get(artifact.url);
+    const target = artifact.target ?? manifestEntry?.target;
+    if (artifact.signature !== undefined && manifestEntry?.signature !== undefined && artifact.signature !== manifestEntry.signature) {
+      throw new Error(`Signature mismatch for ${artifact.name} between artifact and updater manifest`);
+    }
+    const signature = artifact.signature ?? manifestEntry?.signature;
+    const native_target = artifact.native_target ?? (target ? UPDATER_NATIVE_TARGET[target] : undefined);
+    return {
+      asset_id: normalizeId(artifact.asset_id),
+      name: artifact.name,
+      sha256,
+      size: artifact.size,
+      url: artifact.url,
+      ...(target !== undefined ? { target } : {}),
+      ...(native_target !== undefined ? { native_target } : {}),
+      ...(signature !== undefined ? { signature } : {}),
+    };
+  });
+
+  if (updaterManifest !== undefined) {
+    for (const [target, entry] of Object.entries(platforms)) {
+      const matched = builtAssets.find((asset) =>
+        asset.target === target && asset.url === entry?.url && asset.signature === entry?.signature,
+      );
+      if (!matched) {
+        throw new Error(`updaterManifest.platforms.${target} has no matching artifact with identical url and signature`);
+      }
+    }
+    for (const asset of builtAssets) {
+      if (asset.target !== undefined && !Object.hasOwn(platforms, asset.target)) {
+        throw new Error(`Artifact ${asset.name} declares target ${asset.target} missing from updaterManifest.platforms`);
+      }
+      if (asset.target !== undefined && builtAssets.filter((other) => other.target === asset.target).length > 1) {
+        throw new Error(`Multiple artifacts declare updater target ${asset.target}`);
+      }
+    }
+  }
+
+  const resolvedScope = access_scope ?? (channel === 'preview' ? 'team-private' : 'public-opt-in');
+
+  return {
+    schemaVersion: FROZEN_MANIFEST_SCHEMA_VERSION,
+    channel,
+    version: resolvedVersion,
+    tag: resolvedTag,
+    source_commit: resolvedCommit,
+    access_scope: resolvedScope,
+    ...(retention_days !== undefined ? { retention_days } : {}),
+    ...(expires_at !== undefined ? { expires_at } : {}),
+    ...(review !== undefined ? { review: clone(review) } : {}),
+    ...(auth_policy !== undefined ? { auth_policy: clone(auth_policy) } : {}),
+    prepared_notes_sha256,
+    provenance: clone(provenance),
+    supported_native_targets: [...supported_native_targets],
+    sidecar_versions: sidecarVersions,
+    schema_compatibility: clone(schema_compatibility),
+    requires_manual_acceptance: Boolean(requires_manual_acceptance),
+    assets: builtAssets,
+  };
+}
+
 /**
  * Verifies Preview remains team-private, retention-bounded, non-anonymous,
  * and absent from all public updater feeds.
  */
-export function verifyPreviewIsolation(candidate, { anonymousAccessible, publicFeeds = {}, ...validateOptions } = {}) {
+export function verifyPreviewIsolation(candidate, { anonymousAccessible, simulatedStatus, publicFeeds = {}, now, ...validateOptions } = {}) {
   const checked = validateFrozenCandidate(candidate, {
     ...validateOptions,
     allowedChannels: ['preview'],
     requireAllUpdaterTargets: false,
   });
-  const errors = [...checked.errors];
+  const accessCheck = validatePreviewAccessPolicy(candidate, {
+    simulatedStatus,
+    now,
+  });
+  const errors = [...checked.errors, ...accessCheck.errors.filter((e) => !checked.errors.includes(e))];
   if (anonymousAccessible !== false) {
     errors.push('Preview channel must not be anonymously accessible');
   }

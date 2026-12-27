@@ -20,7 +20,7 @@ async function sourceIdentity(channel, tag) {
   const { version } = await readJson('package.json');
   if (releaseVersion(version) !== version) throw new Error('package.json needs a canonical semantic version');
   const correctTag = channel === 'nightly' ? tag === 'nightly' : releaseVersion(tag) === version;
-  if (!['stable', 'nightly'].includes(channel) || !correctTag) {
+  if (!['stable', 'beta', 'nightly'].includes(channel) || !correctTag) {
     throw new Error(`Release channel/tag ${channel}/${tag} does not match package ${version}`);
   }
   return { channel, tag, version, commit: git('rev-parse', '--verify', 'HEAD^{commit}') };
@@ -73,10 +73,16 @@ async function prepare(channel, tag, output) {
 
 async function verify(channel, tag, input, manifestPath, repo) {
   const expected = await readPreparedNotes(input, channel, tag);
+  const prepared = await readJson(input);
   const manifest = await readJson(manifestPath);
   const { version } = await readJson('package.json');
   if (manifest?.version !== version || !isDeepStrictEqual(notesFields(manifest), expected)) {
     throw new Error('Updater manifest version, default notes, or exact localized notes differ from the prepared release');
+  }
+  if (channel === 'beta') {
+    if (manifest.channel !== 'beta' || manifest.tag !== tag || manifest.commit !== prepared.source?.commit) {
+      throw new Error('Beta updater manifest channel, tag, or commit differs from the prepared release');
+    }
   }
   // The same SemVer and text can legitimately appear on both channels. Asset URLs
   // must still target this release, not signed assets from another tag/channel.
@@ -112,5 +118,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   if (cmd === 'prepare' && args.length === 3) await prepare(...args);
   else if (cmd === 'verify' && (args.length === 4 || args.length === 5)) await verify(...args);
   else if (cmd === 'validate' && !args.length) await validateAuthoring();
-  else throw new Error('Usage: prepared-release-notes.mjs validate | prepare <stable|nightly|dry-run> <tag> <prepared.json> | verify <channel> <tag> <prepared.json> <manifest.json> [owner/repo]');
+  else throw new Error('Usage: prepared-release-notes.mjs validate | prepare <stable|beta|nightly|dry-run> <tag> <prepared.json> | verify <channel> <tag> <prepared.json> <manifest.json> [owner/repo]');
 }
