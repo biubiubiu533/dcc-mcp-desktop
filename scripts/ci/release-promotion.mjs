@@ -773,13 +773,13 @@ export function validatePreviewAccessPolicy(candidate, options = {}) {
     errors.push('preview candidate requires an explicit non-public auth_policy descriptor');
   }
 
-  // Anonymous access probe simulation: only 401/403 are accepted; 200 is a leak.
-  if (simulatedStatus !== undefined) {
-    if (simulatedStatus === 200 || (simulatedStatus >= 200 && simulatedStatus < 300)) {
-      errors.push(`preview anonymous probe returned public status ${simulatedStatus} (expected 401 or 403)`);
-    } else if (simulatedStatus !== 401 && simulatedStatus !== 403) {
-      errors.push(`preview anonymous probe returned unexpected status ${simulatedStatus} (expected 401 or 403)`);
-    }
+  // Anonymous access probe simulation: required; only 401/403 are accepted; 200 is a leak.
+  if (simulatedStatus === undefined) {
+    errors.push('preview anonymous probe result (simulatedStatus) is required (expected 401 or 403)');
+  } else if (simulatedStatus === 200 || (simulatedStatus >= 200 && simulatedStatus < 300)) {
+    errors.push(`preview anonymous probe returned public status ${simulatedStatus} (expected 401 or 403)`);
+  } else if (simulatedStatus !== 401 && simulatedStatus !== 403) {
+    errors.push(`preview anonymous probe returned unexpected status ${simulatedStatus} (expected 401 or 403)`);
   }
 
   return {

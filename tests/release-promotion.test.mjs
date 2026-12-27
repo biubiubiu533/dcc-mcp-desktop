@@ -208,6 +208,7 @@ test('preview stays team-private, retention-bounded, non-anonymous, and absent f
   const now = '2026-12-27T01:00:00Z';
   const isolated = verifyPreviewIsolation(candidate, {
     anonymousAccessible: false,
+    simulatedStatus: 403,
     now,
     publicFeeds: {
       stable: makeStablePointer('0.1.17'),
@@ -222,11 +223,11 @@ test('preview stays team-private, retention-bounded, non-anonymous, and absent f
   assert.equal(isolated.anonymous_accessible, false);
 
   // Missing review or auth_policy fails closed by default
-  assert.equal(verifyPreviewIsolation({ ...candidate, review: undefined }, { anonymousAccessible: false, now }).isolated, false);
-  assert.equal(verifyPreviewIsolation({ ...candidate, auth_policy: undefined }, { anonymousAccessible: false, now }).isolated, false);
+  assert.equal(verifyPreviewIsolation({ ...candidate, review: undefined }, { anonymousAccessible: false, simulatedStatus: 403, now }).isolated, false);
+  assert.equal(verifyPreviewIsolation({ ...candidate, auth_policy: undefined }, { anonymousAccessible: false, simulatedStatus: 403, now }).isolated, false);
 
   // Anonymous access fails
-  assert.equal(verifyPreviewIsolation(candidate, { anonymousAccessible: true, now }).isolated, false);
+  assert.equal(verifyPreviewIsolation(candidate, { anonymousAccessible: true, simulatedStatus: 403, now }).isolated, false);
 
   // Public GitHub release URLs (including /releases/latest/download/) or nightly tag fail
   const publicUrlCandidate = structuredClone(candidate);
@@ -953,20 +954,26 @@ test('Slice 2a: validatePreviewAccessPolicy enforces review binding, auth policy
     validatePreviewAccessPolicy(basePreview, { now: 'not-a-date' }).valid,
     false,
   );
+  const missingProbe = validatePreviewAccessPolicy(basePreview, {
+    requireReview: true,
+    requireAuthPolicy: true,
+    now: '2026-12-27T01:00:00Z',
+  });
+  assert.equal(missingProbe.valid, false);
+  assert.match(missingProbe.errors.join('; '), /simulatedStatus/);
   assert.equal(
     validatePreviewAccessPolicy(
       { ...basePreview, expires_at: '2027-02-30T00:00:00Z' },
-      { now: '2027-02-20T00:00:00Z' },
+      { now: '2027-02-20T00:00:00Z', simulatedStatus: 401 },
     ).valid,
     false,
   );
-  assert.equal(
-    validatePreviewAccessPolicy(
-      { ...basePreview, expires_at: '2027-03-01T00:00:00Z' },
-      { now: '2027-02-30T00:00:00Z' },
-    ).valid,
-    false,
+  const invalidNow = validatePreviewAccessPolicy(
+    { ...basePreview, expires_at: '2027-03-03T00:00:00Z' },
+    { now: '2027-02-30T00:00:00Z', simulatedStatus: 401 },
   );
+  assert.equal(invalidNow.valid, false);
+  assert.match(invalidNow.errors.join('; '), /now/);
   assert.equal(
     validatePreviewAccessPolicy(
       { ...basePreview, review: { ...basePreview.review, approved_at: '2027-02-30T00:00:00Z' } },
