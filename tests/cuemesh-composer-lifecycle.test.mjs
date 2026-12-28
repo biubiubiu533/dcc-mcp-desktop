@@ -42,7 +42,20 @@ export default i18n;`,
     builder.onLoad({ filter: /.*/, namespace: 'mock' }, ({ path }) => {
       const sources = {
         css: '',
-        tauri: 'export const invoke = (...args) => globalThis.__desktopTestInvoke(...args);',
+        tauri: `export const invoke = (command, args) => {
+          if (command !== 'cuemesh_request' || args.request.kind !== 'session_policy') {
+            return globalThis.__desktopTestInvoke(command, args);
+          }
+          if (globalThis.__desktopPolicyRead) return globalThis.__desktopPolicyRead(args);
+          const { session_id, agent_id } = args.request;
+          return Promise.resolve({ revision: null, data: {
+            account: { account_id: 'qa', subject_id: 'qa-owner' },
+            session: { id: session_id, agent_id, status: 'open' }, policy_status: 200,
+            policy: { session_id, account_id: 'qa', provider: 'generic-acp', revision: 0,
+              configured: null, effective: null, desired: null, sync_state: 'unsupported',
+              revoked: false, proven_callable: false, capabilities: { provider: 'generic-acp' } },
+          } });
+        };`,
         workspace: `import React from 'react';
           export function AgentWorkspace({history, children, preview}) { return React.createElement('test-workspace', null, history, children, preview); }`,
         Thread: `import React, {useState} from 'react';
@@ -92,87 +105,61 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-test('workspace command review checks the connected service and stages a draft only in the original visible session', async () => {
-  const previous = { window: globalThis.window, localStorage: globalThis.localStorage,
-    __desktopTestInvoke: globalThis.__desktopTestInvoke, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT };
+test('alternate policy proof is visible and unauthenticated or revoked submissions stop before create_run', async () => {
+  const previous = [globalThis.window, globalThis.localStorage, globalThis.__desktopTestInvoke,
+    globalThis.__desktopPolicyRead, globalThis.IS_REACT_ACT_ENVIRONMENT];
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   globalThis.window = { setTimeout: () => 1, clearTimeout() {}, addEventListener() {}, removeEventListener() {} };
   globalThis.localStorage = { getItem: () => null, setItem() {} };
   const operations = [];
-  const run = { id: 'run-1', kind: 'prompt', session_id: 'session-1', agent_id: 'agent', source: 'web', attempts: 2, status: 'failed' };
-  const node = { tenant_id: 'account', node_id: 'studio', instance_id: 'lifetime', status: 'online',
-    is_local: true, capabilities: ['execution_node:local'] };
+  const reads = [];
+  const session = { id: 'bound', agent_id: 'qa', status: 'open' };
+  const baseUrl = 'http://127.0.0.1:17475';
   globalThis.__desktopTestInvoke = async (command, args) => {
-    if (command === 'cuemesh_discover') return { base_url: 'http://127.0.0.1:7474', token_required: false };
-    const { request } = args;
-    operations.push(request);
-    const data = ({
-      agents: { agents: [{ id: 'agent', type: 'claude', name: 'Agent', capabilities: { acp: 'supported' } }] },
-      runtimes: { runtimes: [{ agent_id: 'agent', entrypoints: { acp: { available: true } } }] },
-      sessions: { sessions: [{ id: 'session-1', agent_id: 'agent' }, { id: 'session-2', agent_id: 'agent' }] },
-      runs: { runs: [run] }, dcc_instances: { instances: [] }, options: { models: [], efforts: [], tiers: [] },
-      create_run: { ...run, id: 'review-1', status: 'queued' },
-      run: { ...run, id: 'review-1', status: 'completed' },
-      messages: { messages: [{ id: 'm', role: 'user', content: request.session_id }], event_cursor: -1 },
-      events: { session_id: run.session_id, next_after: -1, events: [] },
-      workspace: request.op === 'nodes' ? { ok: true, tenant_id: 'account', nodes: [node] }
-        : request.op === 'commands' ? {
-          run_id: run.id, session_id: run.session_id, task_status: run.status, attempts: 2, event_cursor: 3,
-          capability: { status: 'supported', source: 'native', runtime: 'agent', supports_exit_code: true },
-          commands: [{ schema: 'cuemesh.command_receipt.v1', command_id: 'cmd-1', scope: 'command', run_id: run.id,
-            attempt: 2, execution_node: { kind: 'local' }, runtime: 'agent', state: 'exited', exit_code: 7 }],
-        } : run,
-    })[request.kind];
-    if (!data) throw new Error('Unexpected operation');
+    if (command === 'cuemesh_discover') return { base_url: baseUrl, token_required: false };
+    operations.push(args.request);
+    const data = {
+      agents: { agents: [{ id: 'qa', name: 'QA', type: 'generic', capabilities: { acp: 'supported' } }] },
+      runtimes: { runtimes: [{ agent_id: 'qa', entrypoints: { acp: { available: true, protocol: 'claude-cli' } } }] },
+      sessions: { sessions: [session] }, runs: { runs: [] }, dcc_instances: { instances: [] },
+      session_acp_options: { configOptions: [] }, messages: { messages: [], event_cursor: -1 },
+      events: { events: [], next_after: args.request.after },
+    }[args.request.kind];
+    if (!data) throw new Error('Unexpected request ' + args.request.kind);
     return { data, revision: null };
   };
+  globalThis.__desktopPolicyRead = async args => {
+    reads.push(args);
+    if (reads.length === 2) throw new Error('policy_forbidden');
+    const revoked = reads.length > 2;
+    return { data: { account: { account_id: 'qa', subject_id: 'qa-owner' }, session, policy_status: 200,
+      policy: { session_id: 'bound', account_id: 'qa', provider: 'claude-cli', revision: revoked ? 2 : 1,
+        desired: { permission_mode: 'plan' }, configured: revoked ? null : { permission_mode: 'plan' }, effective: null,
+        sync_state: revoked ? 'revoked' : 'configured', revoked, proven_callable: false,
+        capabilities: { provider: 'claude-cli', can_readback_native: true, can_apply_permission_mode: true,
+          supported_permission_modes: ['default', 'plan', 'acceptEdits'] } } }, revision: null };
+  };
   let renderer;
-  let workspace;
   try {
     const Component = await loadCueMeshComponent();
-    const props = { onManageLocal() {}, onWorkspaceChange: (link) => { workspace = link; } };
-    const view = (visible, chatRequest) => React.createElement(Component, { ...props, visible, chatRequest });
-    await act(async () => { renderer = create(view(true)); });
-    assert.ok(workspace?.scope);
-    assert.equal(operations.filter((op) => op.kind === 'workspace').length, 0);
-    const origin = { action: 'retry', command_id: 'cmd-1', attempt: 2, run_id: 'run-1', session_id: 'session-1',
-      node_id: 'studio', instance_id: 'lifetime', outcome: 'Exit 7', exit_code: 7 };
-    const request = { kind: 'commandReview', scope: workspace.scope, origin, prompt: 'Retry after approval\n' + JSON.stringify(origin), task: {
-      id: run.id, agent: run.agent_id, session: run.session_id, status: run.status, attempts: 2,
-      uncertain: false, node: { tenant: 'account', id: 'studio', instance: 'lifetime', isLocal: true, name: 'Studio',
-        status: 'online', target: { kind: 'local' }, capabilities: ['execution_node:local'], runtimes: ['agent'] },
-    } };
-    await act(async () => { renderer.update(view(false, request)); });
-    assert.equal(operations.filter((op) => op.kind === 'workspace').length, 0);
-    await act(async () => { renderer.update(view(true, request)); await flushTasks(); });
-    const thread = () => renderer.root.findByType('test-thread').props;
-    assert.equal(thread().draft?.prompt, request.prompt);
-    assert.equal(workspace.session, 'session-1');
-    assert.deepEqual(operations.filter((op) => op.kind === 'workspace').map((op) => op.op), ['nodes', 'task']);
-    assert.ok(!operations.some((op) => op.kind === 'create_run'));
-    await act(async () => {
-      await assert.rejects(thread().onSend(request.prompt.replace('cmd-1', 'cmd-2')), isMessageNotSentError);
-    });
-    assert.ok(!operations.some((op) => op.kind === 'create_run'));
-    node.instance_id = 'replaced';
-    await act(async () => { await assert.rejects(thread().onSend(request.prompt), isMessageNotSentError); });
-    assert.ok(!operations.some((op) => op.kind === 'create_run'));
-    node.instance_id = 'lifetime';
-    await act(async () => { await thread().onSend(request.prompt); });
-    const [sent] = operations.filter((op) => op.kind === 'create_run');
-    assert.equal(sent.session_id, 'session-1');
-    assert.deepEqual(sent.context.attrs.command_review, origin);
-    assert.equal(operations.filter((op) => op.kind === 'workspace' && op.op === 'commands' && op.run_id === run.id).length, 1);
-    await act(async () => { renderer.root.findByType('test-sidebar').props.onSession('session-2'); await flushTasks(); });
-    assert.equal(thread().draft, undefined);
-    await act(async () => { renderer.update(view(true, { ...request, scope: 'expired' })); await flushTasks(); });
-    assert.equal(workspace.session, 'session-2');
-    assert.equal(thread().draft, undefined);
-    assert.equal(operations.filter((op) => op.kind === 'create_run').length, 1);
-    assert.ok(!operations.some((op) => ['create_session', 'decide_run_approval'].includes(op.kind)));
+    await act(async () => { renderer = create(React.createElement(Component, { visible: true, onManageLocal() {} })); await flushTasks(); });
+    await act(async () => { renderer.root.findByType('test-sidebar').props.onSession('bound'); await flushTasks(); });
+    assert.equal(renderer.root.findAllByProps({ 'data-session-policy': 'configured' }).length, 1);
+    const reference = { name: 'sample.png', type: 'image/png' };
+    await act(async () => renderer.root.findByType('test-reference-picker').props.onChange(reference));
+    for (const text of ['first', 'retry']) {
+      await act(async () => { await assert.rejects(renderer.root.findByType('test-thread').props.onSend(text), isMessageNotSentError); });
+    }
+    assert.ok(reads.length >= 3);
+    assert.ok(reads.every(args => args.baseUrl === baseUrl && args.request.agent_id === 'qa' && args.request.session_id === 'bound'));
+    assert.ok(!operations.some(op => op.kind === 'create_run' || op.kind === 'set_session_acp_option'));
+    assert.ok(!operations.some(op => op.kind === 'upload_image'));
+    assert.equal(renderer.root.findByType('test-reference-picker').props.file, reference);
+    assert.equal(renderer.root.findAllByProps({ 'data-session-policy': 'revoked' }).length, 1);
   } finally {
     if (renderer) await act(async () => renderer.unmount());
-    Object.assign(globalThis, previous);
+    [globalThis.window, globalThis.localStorage, globalThis.__desktopTestInvoke,
+      globalThis.__desktopPolicyRead, globalThis.IS_REACT_ACT_ENVIRONMENT] = previous;
   }
 });
 

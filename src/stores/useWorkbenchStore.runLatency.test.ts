@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient as client, type CueMeshPromptEvent, type CueMeshRunRecord } from '../api/cuemeshClient';
 import { clearTelemetryLogs, getTelemetryLogs, getTelemetrySpans } from '../lib/telemetryLogger';
 import { publishedCatalog } from './modelCatalog.fixture';
+import { policyOnlyFetch } from './sessionPolicy.fixture';
 import { useWorkbenchStore as store } from './useWorkbenchStore';
 
 vi.mock('../api/workbenchCommands', async load => ({
@@ -35,8 +36,9 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(Date.parse('2026-12-28T10:00:00.000Z'));
   clearTelemetryLogs();
-  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Offline fixture')));
+  vi.stubGlobal('fetch', vi.fn(policyOnlyFetch));
   vi.spyOn(client, 'postTraceLog').mockResolvedValue(undefined);
+  vi.spyOn(client, 'isCurrentModelCatalog').mockReturnValue(true);
   vi.spyOn(client, 'startSessionRun').mockResolvedValue(run);
   store.setState({
     activeThreadId: run.session_id,

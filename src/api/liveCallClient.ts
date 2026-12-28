@@ -16,6 +16,7 @@ import {
 import { getCueMeshHostStatus, startEcosystemService } from './workbenchCommands';
 import { resolveScopedCueMeshSseHeaders } from './surfaceBridgeClient';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
+import { livePermissionChange, liveStartPermission } from './liveCallPolicy';
 import { invoke } from '@tauri-apps/api/core';
 import type { LiveDccTarget } from '@dcc-mcp/live-call/types';
 
@@ -25,17 +26,7 @@ export interface LiveCallConnection {
   readonly sameAccount: () => boolean;
 }
 
-/** Runtime evidence for a single admitted turn, separate from the next-turn selection. */
-export interface CueMeshLiveModelReceipt {
-  callId: string;
-  sourceCallId: string | null;
-  sessionId: string;
-  runId: string;
-  model: string | null;
-  modelRevision: number;
-  reportedModel: string | null;
-  status: 'verified' | 'unverified' | 'mismatch' | 'rejected';
-}
+
 
 export type CueMeshLiveVideoMode = 'webrtc_video' | 'image_frames' | 'none';
 export type CueMeshLiveVideoControlAction =
@@ -119,6 +110,19 @@ export interface CueMeshLiveVideoControlResult {
   reason?: string;
 }
 
+
+/** Runtime evidence for a single admitted turn, separate from the next-turn selection. */
+export interface CueMeshLiveModelReceipt {
+  callId: string;
+  sourceCallId: string | null;
+  sessionId: string;
+  runId: string;
+  model: string | null;
+  modelRevision: number;
+  reportedModel: string | null;
+  status: 'verified' | 'unverified' | 'mismatch' | 'rejected';
+}
+
 export interface CueMeshLiveOptionsReceipt {
   callId: string;
   sessionId?: string | null;
@@ -144,7 +148,6 @@ export interface CueMeshLiveSessionResponse extends CueMeshLiveOptionsReceipt {
   sdp: string;
   eventsUrl: string;
   voice: string;
-  liveVideo?: CueMeshLiveVideoAccepted | null;
   contextReceipt?: Record<string, unknown>;
 }
 
@@ -235,6 +238,10 @@ function readBearerToken(): string | null {
 function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
   const token = readBearerToken();
   return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
+}
+
+export function matchesLiveConnection(origin: string, headers: Record<string, string>): boolean {
+  return origin === resolveCueMeshOrigin() && headers.Authorization === authHeaders().Authorization;
 }
 
 async function parseError(response: Response): Promise<CueMeshLiveError> {
@@ -342,6 +349,7 @@ export async function startCueMeshLiveSession(params: {
   liveVideo?: CueMeshLiveVideoRequest | null;
 }): Promise<CueMeshLiveSessionResponse> {
   const { dccTarget: selected, sessionId, agentId, replaceExisting = false, previousCallId } = params;
+  const permissionMode = liveStartPermission(params.permissionMode);
   if (replaceExisting && (!targetIdentifier(sessionId) || !targetIdentifier(previousCallId) ||
       !/^[A-Za-z0-9_-]+$/.test(previousCallId))) {
     throw new CueMeshLiveError('session_unconfirmed', 'The voice conversation was not confirmed.', 0);
@@ -442,7 +450,7 @@ export async function startCueMeshLiveSession(params: {
       replaceExisting: false,
       model: cleanModel,
       effort: params.effort?.trim() || undefined,
-      permissionMode: params.permissionMode?.trim() || undefined,
+      permissionMode,
       liveVideo: params.liveVideo ?? undefined,
     }),
   }).catch(() => {
@@ -625,16 +633,14 @@ export async function updateCueMeshLiveSession(
     expectedModelRevision: params.expectedModelRevision,
     model: params.model !== undefined ? (params.model?.trim() || 'default') : undefined,
     effort: params.effort?.trim() || undefined,
-    permissionMode: params.permissionMode?.trim() || undefined,
+    permissionMode: livePermissionChange(params.permissionMode),
+    liveVideo: params.liveVideo ?? undefined,
   };
   if (params.sessionId !== undefined && params.sessionId?.trim()) {
     payload.sessionId = params.sessionId.trim();
   }
   if (params.context !== undefined && params.context?.trim()) {
     payload.context = params.context.trim();
-  }
-  if (params.liveVideo !== undefined) {
-    payload.liveVideo = params.liveVideo ?? undefined;
   }
   const response = await fetch(`${origin}/api/v1/live/sessions/${encodeURIComponent(callId)}`, {
     method: 'PATCH',
@@ -660,21 +666,6 @@ export async function updateCueMeshLiveSession(
   return liveOptions(result);
 }
 
-export function isLiveConnectionCurrent(connection?: LiveCallConnection | string): boolean {
-  try {
-    callOrigin(connection);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Stop or revoke a share without interrupting the audio call or its run.
- *
- * This is a transport helper only. The caller must obtain and validate the
- * liveVideoV1 capability, local consent, and the accepted call binding.
- */
 export async function controlCueMeshLiveVideo(
   callId: string,
   control: CueMeshLiveVideoControl,
@@ -683,6 +674,16 @@ export async function controlCueMeshLiveVideo(
   const result = await updateCueMeshLiveSession(callId, { liveVideo: control }, connection);
   if (!result?.liveVideo || !('accepted' in result.liveVideo)) return null;
   return result.liveVideo;
+}
+
+export function isLiveConnectionCurrent(connection?: LiveCallConnection | string): boolean {
+  try {
+    callOrigin(connection);
+    return true;
+  } catch {
+    return false;
+  }
+
 }
 
 function callOrigin(expected?: LiveCallConnection | string): string {
@@ -722,7 +723,7 @@ export async function postCueMeshLiveUtterance(
       final: params.final ?? true,
       model: cleanModel,
       effort: params.effort?.trim() || undefined,
-      permissionMode: params.permissionMode?.trim() || undefined,
+      permissionMode: livePermissionChange(params.permissionMode),
     }),
   });
   if (!response.ok) {
@@ -908,3 +909,6 @@ export function subscribeCueMeshLiveEvents(
     clearTimeout(watchdog);
   };
 }
+
+
+
