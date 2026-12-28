@@ -29,6 +29,7 @@ vi.mock('../../api/cuemeshNextClient', () => ({
 vi.mock('../../api/workbenchCommands', () => ({
   emitBuddyEvent: async () => {},
   isTauriRuntime: () => false,
+  scanDccInstallations: async () => [],
   subscribeBuddyEvents: async () => () => {},
   subscribeCloseRequestedEvents: async () => () => {},
   subscribeMainRouteEvents: async () => () => {},
@@ -426,6 +427,68 @@ describe('MainWorkbench interface actions', () => {
       seq: 1,
       ok: true,
     });
+  });
+
+  it('logs a warning when action result delivery exhausts retries', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(pushClientSurfaceActionResult).mockResolvedValue(false);
+
+    useWorkbenchStore.setState({
+      cuemeshOnline: true,
+      railView: 'home',
+      bootstrapEcosystem: vi.fn(),
+      refreshNeedsYouCount: vi.fn(async () => {}),
+    });
+
+    act(() => {
+      view = create(createElement(MainWorkbench));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(360);
+    });
+
+    const onAction = vi.mocked(subscribeClientSurfaceActions).mock.calls[0]?.[0];
+    act(() => {
+      onAction!({
+        seq: 1,
+        id: 'act_exhaust',
+        action: 'get_appearance',
+        createdAt: new Date().toISOString(),
+        params: {},
+      });
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+
+    expect(pushClientSurfaceActionResult).toHaveBeenCalledTimes(4);
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('act_exhaust'),
+    );
+
+    vi.mocked(pushClientSurfaceActionResult).mockReset();
+    vi.mocked(pushClientSurfaceActionResult).mockRejectedValue(new Error('network_down'));
+    act(() => {
+      onAction!({
+        seq: 2,
+        id: 'act_throw',
+        action: 'get_appearance',
+        createdAt: new Date().toISOString(),
+        params: {},
+      });
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+
+    expect(pushClientSurfaceActionResult).toHaveBeenCalledTimes(4);
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('act_throw'),
+      expect.any(Error),
+    );
+    warnSpy.mockRestore();
   });
 
   it('reports actual mobile collapsed state and propagates appearance persistence failures', async () => {
