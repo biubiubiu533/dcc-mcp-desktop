@@ -16,6 +16,8 @@ use crate::sidecar::{BuddySidecarManager, SidecarManager, SidecarState};
 use crate::skills::{self, HydratedSkill, SkillStub};
 use crate::tray;
 
+mod html_preview;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ServiceProbe {
     pub id: String,
@@ -1184,6 +1186,25 @@ pub async fn cuemesh_workbench_fetch(
     let req_method = reqwest::Method::from_bytes(verb.as_bytes())
         .map_err(|_| format!("Unsupported HTTP method: {verb}"))?;
 
+    let explicit_html_preview = headers.as_ref().is_some_and(|values| {
+        values.len() == 1
+            && values
+                .iter()
+                .any(|(key, value)| key.eq_ignore_ascii_case("x-dcc-html-preview") && value == "1")
+    });
+    if html_preview::handles(&parsed_url, &req_method, explicit_html_preview) {
+        if req_method != reqwest::Method::GET
+            || body.is_some()
+            || headers.as_ref().is_some_and(|values| {
+                values.iter().any(|(key, value)| {
+                    !(key.eq_ignore_ascii_case("x-dcc-html-preview") && value == "1")
+                })
+            })
+        {
+            return Err("HTML preview unavailable".into());
+        }
+        return html_preview::fetch(parsed_url, &base_origin).await;
+    }
     let workspace_file = parsed_url.path() == "/api/workspace/file";
     let preview_range = req_method == reqwest::Method::GET
         && parsed_url.path() == "/api/v1/files/stream"

@@ -2648,6 +2648,36 @@ export function classifyDirectResourceUrl(rawInput: string): 'presentation' | 'm
   return null;
 }
 
+let htmlOpenGeneration = 0;
+
+function htmlPaneOwner(state: WorkbenchState) {
+  const thread = state.threads.find(item => item.id === state.activeThreadId);
+  return JSON.stringify([
+    state.activeThreadId, state.activeAgentId, thread?.cuemeshSessionId, thread?.agentId,
+    thread ? thread.worktreePath : state.draftWorktreePath,
+    thread ? thread.projectDir : state.draftProjectDir,
+  ]);
+}
+
+// After publication, only this exact file in the active pane can refresh its static preview.
+function htmlPaneScope(get: () => WorkbenchState, path: string) {
+  const ticket = ++htmlOpenGeneration;
+  const owner = htmlPaneOwner(get());
+  const { activeRightTabId, railView } = get();
+  let issued: LoadedWorkspaceFile | undefined;
+  return {
+    current() {
+      const state = get();
+      if (htmlPaneOwner(state) !== owner) return false;
+      if (!issued) return ticket === htmlOpenGeneration && state.activeRightTabId === activeRightTabId &&
+        state.railView === railView;
+      return state.loadedFiles[path] === issued && state.rightTabs.some(tab =>
+        tab.id === state.activeRightTabId && tab.kind === 'asset' && tab.filePath === path);
+    },
+    bind(file: LoadedWorkspaceFile) { issued = file; },
+  };
+}
+
 // The canonical lazy launcher tab. Kept as a factory so a closed Magpie tab
 // can be rebuilt with the exact same shape on reopen.
 function magpieLauncherTab(): RightTab {
@@ -6701,7 +6731,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     };
     try {
       const rawInput = filePath.trim();
-      if (!isDecodedPath) {
+      const rawHtml = /\.html?$/i.test(rawInput) && cuemeshClient.canPreviewWorkspaceHtml();
+      if (!isDecodedPath && !rawHtml) {
         const directResourceKind = classifyDirectResourceUrl(rawInput);
         if (directResourceKind === 'presentation') {
           get().openPresentationInRightPane(rawInput, title);
@@ -6714,16 +6745,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
       // Normalize `file://`, `vscode://file/`, `:line:col`, `#L1-L20`, and `.../` prefixes cleanly
       // unless the caller already holds a decoded native filesystem path.
-      const normalizedReq = isDecodedPath
+      const normalizedReq = isDecodedPath || rawHtml
         ? { path: rawInput.replace(/\\/g, '/').trim(), line: undefined, isEllipsisTruncated: false }
         : normalizeWorkspaceFileRequest(filePath);
       let trimmed = normalizedReq.path;
       if (!trimmed) return;
-      const documentPreview = isWorkspaceDocument(trimmed);
+      const desktopHtml = rawHtml || (/\.html?$/i.test(trimmed) && cuemeshClient.canPreviewWorkspaceHtml());
+      const documentPreview = !desktopHtml && isWorkspaceDocument(trimmed);
 
       // Resolve relative and ellipsis-truncated paths against the originating workspace root or exact workspace files.
       const relativeMedia = !normalizedReq.isEllipsisTruncated && isRelativeMediaPath(rawInput, { isDecodedPath });
-      if (!documentPreview && (relativeMedia || normalizedReq.isEllipsisTruncated || !/^(?:[a-zA-Z]:\/|\/)/.test(trimmed))) {
+      if (!desktopHtml && !documentPreview && (relativeMedia || normalizedReq.isEllipsisTruncated || !/^(?:[a-zA-Z]:\/|\/)/.test(trimmed))) {
         const state = get();
         const workspaceRoot = origin.root;
         const normalizedRel = trimmed.replace(/\\/g, '/');
@@ -6788,7 +6820,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
 
       requestedMediaPath = trimmed;
-      requestedMediaKind =
+      requestedMediaKind = desktopHtml ? null :
         detectMediaKind(rawInput, { isDecodedPath }) ??
         detectMediaKind(trimmed, { isDecodedPath });
       if (requestedMediaKind && requestedMediaPath) {
@@ -6819,20 +6851,34 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
 
-      const loaded = documentPreview
-        ? await previewDocumentForPane(trimmed, normalizedReq.isEllipsisTruncated, get)
-        : await cuemeshClient.readWorkspaceFile(trimmed);
-      if (!loaded) return;
-      if (requestedMediaKind && !currentMedia()) return;
-      if (requestedMediaKind && loaded.exists === false) {
-        throw Object.assign(new Error('Workspace media not found'), { status: 404 });
+      let loaded: LoadedWorkspaceFile | undefined;
+      if (desktopHtml) {
+        const scope = htmlPaneScope(get, filePath);
+        try {
+          // Pass the untouched argument. Never promote a decoded URI or guessed path.
+          loaded = await cuemeshClient.previewWorkspaceHtml(filePath, scope.current);
+        } catch {
+          if (scope.current()) get().showToast('无法读取 HTML 预览，请确认文件和工作区权限。');
+          return;
+        }
+        if (!scope.current()) return;
+        scope.bind(loaded);
+      } else {
+        loaded = documentPreview
+          ? await previewDocumentForPane(trimmed, normalizedReq.isEllipsisTruncated, get)
+          : await cuemeshClient.readWorkspaceFile(trimmed);
+        if (!loaded) return;
+        if (requestedMediaKind && !currentMedia()) return;
+        if (requestedMediaKind && loaded.exists === false) {
+          throw Object.assign(new Error('Workspace media not found'), { status: 404 });
+        }
+        void cuemeshClient.postTraceLog({
+          category: 'file',
+          action: 'file.opened_in_container',
+          summary: 'Opened file in right container',
+          data: { mediaKind: loaded.mediaKind || 'text' },
+        });
       }
-      void cuemeshClient.postTraceLog({
-        category: 'file',
-        action: 'file.opened_in_container',
-        summary: 'Opened file in right container',
-        data: { mediaKind: loaded.mediaKind || 'text' },
-      });
 
       if (
         (loaded.mediaKind === 'image' || loaded.mediaKind === 'video') &&
