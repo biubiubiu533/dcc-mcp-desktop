@@ -1456,6 +1456,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             {sidebarCollapsed && (
               <button
                 type="button"
+                data-sidebar-toggle
                 onClick={toggleSidebar}
                 onMouseDown={event => event.preventDefault()}
                 title={t('conversationNav.open') + ' (Ctrl+B)'}
@@ -1544,6 +1545,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             {sidebarCollapsed && (
               <button
                 type="button"
+                data-sidebar-toggle
                 onClick={toggleSidebar}
                 title="展开 Bots 名册侧栏 (Ctrl+B)"
                 className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
