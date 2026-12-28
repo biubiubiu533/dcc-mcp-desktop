@@ -1042,6 +1042,8 @@
     "retry": "Retry"
   },
   "viewport": {
+    "standby": "Standby · no instances online",
+    "selectSource": "Choose a DCC window",
     "noFrame": "No live frame is available from {{dcc}}.",
     "retry": "Retry",
     "capturedToChat": "Captured {{dcc}} viewport frame to chat composer",

@@ -1042,6 +1042,8 @@
     "retry": "重试"
   },
   "viewport": {
+    "standby": "监看墙待机 · 0 实例在线",
+    "selectSource": "选择 DCC 窗口",
     "noFrame": "暂时无法获取 {{dcc}} 的实时画面。",
     "retry": "重试",
     "capturedToChat": "已截取 {{dcc}} 当前视口画面到输入框",

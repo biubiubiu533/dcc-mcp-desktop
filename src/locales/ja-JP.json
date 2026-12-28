@@ -1042,6 +1042,8 @@
     "retry": "再試行"
   },
   "viewport": {
+    "standby": "待機中 · 接続中のインスタンスなし",
+    "selectSource": "DCC ウィンドウを選択",
     "noFrame": "{{dcc}} のライブ映像を取得できません。",
     "retry": "再試行",
     "capturedToChat": "{{dcc}} ビューポートフレームをチャット入力欄にキャプチャしました",
