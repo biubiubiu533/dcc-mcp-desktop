@@ -887,16 +887,20 @@ mod tests {
 
     #[test]
     fn wait_child_with_timeout_kills_stalled_process() {
-        #[cfg(windows)]
-        let mut child = Command::new("cmd")
-            .args(["/D", "/C", "ping", "-n", "10", "127.0.0.1"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        #[cfg(not(windows))]
-        let mut child = Command::new("sh")
-            .args(["-c", "sleep 10"])
+        // Reuse this test binary so neither a shell nor a network utility can
+        // exit early or leave a grandchild running after the timeout.
+        const FIXTURE: &str = "DCC_BUDDY_STALLED_INSTALL_TEST_CHILD";
+        if std::env::var_os(FIXTURE).is_some() {
+            thread::sleep(Duration::from_secs(10));
+            return;
+        }
+        let mut child = command_for(&std::env::current_exe().unwrap(), &[])
+            .args([
+                "--exact",
+                "agent_install::tests::wait_child_with_timeout_kills_stalled_process",
+            ])
+            .env(FIXTURE, "1")
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -904,6 +908,7 @@ mod tests {
 
         let started = Instant::now();
         assert!(wait_child_with_timeout(&mut child, Duration::from_millis(200)).is_none());
+        assert!(child.try_wait().unwrap().is_some());
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
