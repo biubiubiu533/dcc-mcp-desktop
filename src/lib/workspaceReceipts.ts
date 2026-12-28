@@ -11,9 +11,16 @@ export interface NodeProgress {
   verified: boolean;
 }
 
+interface LocalPolicy {
+  sandbox: 'read-only' | 'workspace-write';
+  policy_revision: number;
+}
+
+type WorkspaceCommand = CommandReceipt & { localPolicy?: LocalPolicy };
+
 export interface WorkspaceEvidence {
   progress?: NodeProgress;
-  commands: CommandReceipt[];
+  commands: WorkspaceCommand[];
   capability: ReceiptCapability;
   files: Array<{ id: string; attempt: number; title: string; status: string }>;
 }
@@ -32,15 +39,48 @@ export interface ReviewRequest {
     node_id: string;
     instance_id: string;
     dcc_instance_id?: string;
+    sandbox?: LocalPolicy['sandbox'];
+    policy_revision?: number;
     outcome: string;
     exit_code?: number;
   };
 }
 
-function checkedReceipt(receipt: CommandReceipt | null, task: WorkspaceTask, allowOutput: boolean) {
+// Codex reports its runtime policy as a sandbox node even on the local controller.
+// Keep that label. Only a committed policy for this exact local attempt can explain it.
+function recordLocalPolicy(
+  policies: Map<number, LocalPolicy>, task: WorkspaceTask, data: Record<string, unknown>,
+  capability?: ReceiptCapability,
+) {
+  if (task.execution || !task.node.isLocal || !task.directory || data.cwd !== task.directory ||
+      capability?.status !== 'supported' || capability.runtime !== 'codex-app-server' ||
+      capability.source !== 'native-command-events' || data.provider !== capability.runtime ||
+      data.sync_state !== 'effective' || typeof data.attempt !== 'number' || !task.localAttempts?.includes(data.attempt) ||
+      (data.sandbox !== 'read-only' && data.sandbox !== 'workspace-write') ||
+      typeof data.policy_revision !== 'number' || !Number.isSafeInteger(data.policy_revision) || data.policy_revision < 1) return;
+  const previous = policies.get(data.attempt);
+  if (previous && (previous.sandbox !== data.sandbox || previous.policy_revision !== data.policy_revision)) {
+    throw new Error('Conflicting command policy');
+  }
+  policies.set(data.attempt, { sandbox: data.sandbox, policy_revision: data.policy_revision });
+}
+
+function matchesCommandOwner(task: WorkspaceTask, receipt: WorkspaceCommand): boolean {
+  if (!receipt.localPolicy) return matchesExecution(task.node, receipt.execution_node);
+  return task.node.isLocal && matchesExecution(task.node, 'local') && !task.execution &&
+    task.localAttempts?.includes(receipt.attempt) === true && receipt.runtime === 'codex-app-server' &&
+    receipt.execution_node.kind === 'sandbox' && receipt.execution_node.id === receipt.localPolicy.sandbox;
+}
+
+function checkedReceipt(
+  receipt: WorkspaceCommand | null, task: WorkspaceTask, allowOutput: boolean, policies: Map<number, LocalPolicy>,
+) {
+  if (receipt?.execution_node.kind === 'sandbox' && task.node.isLocal) {
+    receipt.localPolicy = policies.get(receipt.attempt);
+  }
   if (!receipt || !identifier(receipt.command_id) || receipt.run_id !== task.id ||
       receipt.attempt < 1 || receipt.attempt > task.attempts ||
-      !matchesExecution(task.node, receipt.execution_node) || receipt.local_fallback ||
+      !matchesCommandOwner(task, receipt) || receipt.local_fallback ||
       (task.execution ? receipt.runtime !== NODE_PROTOCOL || receipt.attempt !== task.attempts :
         !task.node.isLocal && receipt.local_fallback !== false)) throw new Error('Unconfirmed command owner');
   const ref = receipt.log_artifact;
@@ -49,7 +89,7 @@ function checkedReceipt(receipt: CommandReceipt | null, task: WorkspaceTask, all
     delete receipt.log_artifact;
     receipt.log_artifact_unavailable = true;
   }
-  if (task.node.isLocal) receipt.execution_node = { kind: 'local', id: task.node.id };
+  if (task.node.isLocal && !receipt.localPolicy) receipt.execution_node = { kind: 'local', id: task.node.id };
   return receipt;
 }
 
@@ -122,6 +162,7 @@ export function workspaceEvidence(task: WorkspaceTask, events: readonly unknown[
   const native = new Map<string, { start?: number; receipt: CommandReceipt }>();
   const files = new Map<string, WorkspaceEvidence['files'][number]>();
   const structured: CommandReceipt[] = [];
+  const policies = new Map<number, LocalPolicy>();
   for (const event of events) {
     if (!record(event) || !record(event.data) || event.data.run_id !== task.id) continue;
     const data = event.data;
@@ -133,6 +174,10 @@ export function workspaceEvidence(task: WorkspaceTask, events: readonly unknown[
         (data.execution_node != null && !matchesExecution(task.node, data.execution_node))) {
       throw new Error('Mismatched event owner');
     }
+    if (event.event_type === 'prompt.options.accepted') {
+      recordLocalPolicy(policies, task, data, api?.capability);
+      continue;
+    }
     if (typeof event.event_type === 'string' && event.event_type.startsWith('task.node.')) {
       if (!progress) throw new Error('Unexpected worker event');
       applyNodeEvent(task, progress, event.event_type, data);
@@ -141,7 +186,9 @@ export function workspaceEvidence(task: WorkspaceTask, events: readonly unknown[
     if (data.command_receipt != null) {
       const raw = data.command_receipt;
       if (record(raw) && raw.session_id != null && raw.session_id !== task.session) throw new Error('Mismatched receipt session');
-      const receipt = checkedReceipt(parseCommandReceipt(data.command_receipt), task, api?.capability.supports_output_artifact ?? true);
+      const receipt = checkedReceipt(
+        parseCommandReceipt(raw), task, api?.capability.supports_output_artifact ?? true, policies,
+      );
       if (data.attempt !== receipt.attempt || (data.tool_id != null && data.tool_id !== receipt.command_id)) {
         throw new Error('Mismatched command attempt');
       }
@@ -181,7 +228,7 @@ export function workspaceEvidence(task: WorkspaceTask, events: readonly unknown[
   }
   if (api) {
     for (const receipt of api.commands) {
-      structured.push(checkedReceipt(receipt, task, api.capability.supports_output_artifact));
+      structured.push(checkedReceipt(receipt, task, api.capability.supports_output_artifact, policies));
     }
   }
   // v1 carries local_fallback on task.node events, not inside CommandReceipt.
@@ -224,10 +271,10 @@ export function workspaceEvidence(task: WorkspaceTask, events: readonly unknown[
 }
 
 export function reviewRequest(
-  scope: string, task: WorkspaceTask, receipt: CommandReceipt, action: 'diagnose' | 'retry',
+  scope: string, task: WorkspaceTask, receipt: WorkspaceCommand, action: 'diagnose' | 'retry',
 ): ReviewRequest {
   const result = classifyCommandReceipt(receipt);
-  if (task.execution || !task.node.isLocal || receipt.run_id !== task.id || !matchesExecution(task.node, receipt.execution_node) ||
+  if (task.execution || !task.node.isLocal || receipt.run_id !== task.id || !matchesCommandOwner(task, receipt) ||
       receipt.attempt < 1 || receipt.attempt > task.attempts || !identifier(receipt.command_id) ||
       task.uncertain || receipt.local_fallback || !finishedTask(task) ||
       (action === 'retry' ? !result.canRetry || receipt.attempt !== task.attempts : !result.canDiagnose)) {
@@ -237,6 +284,9 @@ export function reviewRequest(
   const origin = {
     action, run_id: task.id, session_id: task.session, attempt: receipt.attempt, command_id: receipt.command_id,
     node_id: task.node.id, instance_id: task.node.instance,
+    ...(receipt.localPolicy ? {
+      sandbox: receipt.localPolicy.sandbox, policy_revision: receipt.localPolicy.policy_revision,
+    } : {}),
     ...(task.dcc ? { dcc_instance_id: task.dcc.instance } : {}),
     outcome: result.label, ...(receipt.exit_code === undefined ? {} : { exit_code: receipt.exit_code }),
   };

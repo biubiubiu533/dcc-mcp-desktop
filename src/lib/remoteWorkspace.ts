@@ -39,6 +39,7 @@ export type WorkspaceRun = {
   attempts: number;
   uncertain: boolean;
   execution?: ExecutionBinding;
+  localAttempts?: readonly number[];
 };
 
 export type WorkspaceTask = WorkspaceRun & {
@@ -190,6 +191,29 @@ export function sameRunOwner(a: WorkspaceRun, b: WorkspaceRun): boolean {
       (!left.directory || left.directory === right.directory && left.baseCommit === right.baseCommit));
 }
 
+function localDeployment(value: unknown): boolean {
+  return record(value) && value.execution_node === 'local' && value.deployment_mode === 'local' &&
+    (value.local_fallback == null || value.local_fallback === false) &&
+    (value.host_kind === 'shared_service' || value.host_kind === 'desktop_owned');
+}
+
+function ordinarySource(value: unknown): boolean {
+  return value === 'web' || value === 'api' || value === 'local';
+}
+
+// The run index carries the service's admission ledger. Prompt context is caller-supplied.
+function admittedLocalAttempts(raw: Record<string, unknown>, run: WorkspaceRun): number[] | undefined {
+  if (!localDeployment(raw.deployment_contract) || !Array.isArray(raw.deployment_attempts)) return;
+  const attempts = new Set<number>();
+  for (const entry of raw.deployment_attempts) {
+    if (!record(entry) || typeof entry.attempt !== 'number' || !Number.isSafeInteger(entry.attempt) ||
+        entry.attempt < 1 || entry.attempt > run.attempts || attempts.has(entry.attempt) ||
+        entry.runtime !== run.agent || !localDeployment(entry.deployment_contract)) return;
+    attempts.add(entry.attempt);
+  }
+  if (attempts.size) return [...attempts];
+}
+
 // The service owns ordinary prompts. Mesh prompts additionally identify the worker in
 // context.attrs. This is only an index hint. Non-local output also needs a pinned receipt.
 function parseRun(raw: unknown, node: WorkspaceNode): WorkspaceRun | undefined {
@@ -218,8 +242,10 @@ function parseRun(raw: unknown, node: WorkspaceNode): WorkspaceRun | undefined {
     // The pinned session-runs route records ordinary desktop prompts as "web".
     // An unknown source without an explicit target cannot be assigned to this service.
     if (!node.isLocal || context.app === 'mesh' || attrs.origin_node_id != null || attrs.target_node != null) return;
-    const ordinary = raw.source === 'web' || raw.source === 'api' || raw.source === 'local';
+    const ordinary = ordinarySource(raw.source);
     if (!ordinary && (raw.execution_node === null || raw.execution_node === undefined)) return;
+    const admitted = ordinary && admittedLocalAttempts(raw, run);
+    if (admitted) run.localAttempts = admitted;
   }
   for (const binding of [raw, context, attrs]) {
     if ((binding.execution_node != null && !matchesExecution(node, binding.execution_node)) ||
@@ -258,6 +284,7 @@ export function workspaceTask(raw: unknown, node: WorkspaceNode, expected: Works
   }
   const task: WorkspaceTask = { ...run, uncertain: expected.uncertain || run.uncertain, node };
   if (run.execution) return { ...task, directory: run.execution.directory };
+  if (expected.localAttempts && ordinarySource(raw.source)) task.localAttempts = expected.localAttempts;
   const context = record(raw.context) ? raw.context : {};
   const cwd = record(context.workspace) ? context.workspace.cwd : undefined;
   if (opaquePath(cwd)) task.directory = cwd;

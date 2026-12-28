@@ -93,7 +93,8 @@ async function readTaskEvidence(request: WorkspaceLink['read'], task: WorkspaceT
     if (result.events.length === 0) break;
     for (const event of result.events) {
       if (event?.data?.run_id === task.id && typeof event.event_type === 'string' &&
-          (event.event_type.startsWith('prompt.tool.') || event.event_type.startsWith('task.node.'))) events.push(event);
+          (event.event_type.startsWith('prompt.tool.') || event.event_type.startsWith('task.node.') ||
+            event.event_type === 'prompt.options.accepted')) events.push(event);
     }
     after = result.next_after;
   }
@@ -229,6 +230,14 @@ export async function bindCommandReview(
     throw new Error('原命令的会话或执行目标已变化，未发送。');
   }
   await confirmReviewTarget(link, task);
+  if (origin.sandbox !== undefined) {
+    const runs = workspaceRuns(await link.read({ kind: 'runs' }), task.node);
+    const fresh = runs.find((run) => sameRunOwner(task, run));
+    if (!fresh?.localAttempts?.includes(origin.attempt) || fresh.uncertain ||
+        fresh.status !== task.status || fresh.attempts !== task.attempts) {
+      throw new Error('原命令的执行目标已变化，未发送。');
+    }
+  }
   const history = await link.read({ kind: 'sessions' });
   const sessions = record(history) && Array.isArray(history.sessions)
     ? history.sessions.filter((item) => item?.id === session) : [];
@@ -242,7 +251,8 @@ export async function bindCommandReview(
     item.command_id === origin.command_id && item.attempt === origin.attempt);
   if (!receipt) throw new Error('未找到原命令回执，未发送。');
   const verified = reviewRequest(review.scope, task, receipt, origin.action).origin;
-  if (verified.outcome !== origin.outcome || verified.exit_code !== origin.exit_code) {
+  if (verified.outcome !== origin.outcome || verified.exit_code !== origin.exit_code ||
+      verified.sandbox !== origin.sandbox || verified.policy_revision !== origin.policy_revision) {
     throw new Error('命令结果已变化，请刷新任务后重试。');
   }
   context.attrs = { ...context.attrs, command_review: verified };
