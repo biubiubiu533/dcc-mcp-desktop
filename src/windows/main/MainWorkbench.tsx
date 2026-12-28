@@ -375,12 +375,11 @@ export default function MainWorkbench() {
       rightPaneCollapsed: surfaceRightCollapsed,
       themePreference,
       effectiveTheme: theme,
-      openTabs: rightTabs.slice(0, 20).map((tab) => ({
-        id: tab.id,
-        kind: tab.kind,
-        title: tab.title,
-        url: tab.url,
-        filePath: tab.filePath,
+      // This snapshot outlives a turn. Local tab IDs can encode a full resource path.
+      openTabs: rightTabs.slice(0, 20).map(({ kind }, index) => ({
+        id: 'slot-' + (index + 1),
+        kind,
+        title: kind,
       })),
       onlineDccs: instances.slice(0, 24).map((inst) => {
         const parsedPort = Number.parseInt(String(inst.port ?? ''), 10);

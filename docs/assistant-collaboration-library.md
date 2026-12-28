@@ -49,6 +49,13 @@ For a compatible service, call `control_desktop_ui` with flat arguments such as
 caller can also receive `collaborationState` there. Keep these rows out of the
 general snapshot and the public action-result cache.
 
+The shared tab list contains up to 20 positions and their kinds. The IDs
+change with tab order and cannot be used as Library references. Local titles,
+paths and resource URLs stay in the view. Use a scoped query for a stable
+reference. A failed report can carry a specific diagram status with
+`diagramRenderingVerified: false`. A failed theme save returns
+`theme_persistence_failed` and `saved: false`.
+
 Desktop includes its random public `clientId` when opening the action stream.
 A service with targeted dispatch returns an ephemeral `x-cuemesh-surface`
 header. Desktop keeps it with that stream in memory, uses it for state and

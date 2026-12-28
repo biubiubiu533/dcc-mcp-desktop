@@ -18,11 +18,10 @@ import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
 import { getCueMeshHostStatus } from './workbenchCommands';
 
 export interface ClientSurfaceTabSnapshot {
+  /** Position in this inventory only. Resource references require a scoped query. */
   id: string;
   kind: string;
   title: string;
-  url?: string;
-  filePath?: string;
 }
 
 export interface ClientSurfaceDccSnapshot {
