@@ -4,7 +4,7 @@ import { AgentSourcesCard } from '@auroraview/agent-ui/streaming-cards';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  activitySources, activityStatus, commandSummary, publicActivities, publicActivityText, settledSteps, visibleActivitySteps,
+  activitySources, activityStatus, commandSummary, latestProgressSummary, publicActivities, publicActivityText, settledSteps, visibleActivitySteps,
 } from '../../lib/chatActivity';
 import type { ExecutionStep } from '../../types/workbench';
 import { ActivityTraceDisclosure } from './ActivityTraceDisclosure';
@@ -179,5 +179,44 @@ describe('public Agent UI activity', () => {
       lastProgressSummary: summary,
       displayMode: 'hidden',
     }))).toBe('');
+  });
+
+  it('keeps the latest readable progress summary visible across tool boundaries and respects display modes', () => {
+    const timeline: ExecutionStep[] = [
+      { id: 'summary_1', kind: 'summary', status: 'done', text: 'Inspecting Maya scene hierarchy.' },
+      step('tool_1', 'List nodes', 'running'),
+      { id: 'summary_2', kind: 'summary', status: 'done', text: 'Checking shader assignments.' },
+      step('tool_2', 'Read shaders', 'done'),
+    ];
+    expect(latestProgressSummary(timeline)).toBe('Checking shader assignments.');
+    expect(visibleActivitySteps(timeline, 'steps_only').map(item => item.id)).toEqual(['tool_1', 'tool_2']);
+    expect(publicActivities(timeline, true).map(item => item.id)).toEqual(['tool_1', 'tool_2']);
+
+    const minimal = renderToStaticMarkup(h(ActivityTraceDisclosure, {
+      steps: timeline, streaming: true, activity: 'executing', displayMode: 'minimal',
+    }));
+    expect(minimal).toContain('Checking shader assignments.');
+    expect(minimal).toContain('List nodes');
+    expect(minimal).toContain('1/2');
+    expect(minimal).toContain('aria-expanded="false"');
+
+    const stepsOnly = renderToStaticMarkup(h(ActivityTraceDisclosure, {
+      steps: timeline, streaming: true, activity: 'executing', displayMode: 'steps_only',
+    }));
+    expect(stepsOnly).not.toContain('Checking shader assignments.');
+    expect(stepsOnly).toContain('List nodes');
+
+    const hidden = renderToStaticMarkup(h(ActivityTraceDisclosure, {
+      steps: timeline, streaming: true, activity: 'executing', displayMode: 'hidden',
+    }));
+    expect(hidden).toBe('');
+
+    const expanded = renderToStaticMarkup(h(ActivityTraceDisclosure, {
+      steps: timeline, streaming: true, activity: 'executing', displayMode: 'expanded',
+    }));
+    const expandedBody = expanded.slice(expanded.indexOf('</header>'));
+    expect(expandedBody.indexOf('Inspecting Maya scene hierarchy.')).toBeLessThan(expandedBody.indexOf('List nodes'));
+    expect(expandedBody.indexOf('List nodes')).toBeLessThan(expandedBody.indexOf('Checking shader assignments.'));
+    expect(expandedBody.indexOf('Checking shader assignments.')).toBeLessThan(expandedBody.indexOf('Read shaders'));
   });
 });
