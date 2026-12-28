@@ -234,7 +234,17 @@ export function subscribeClientSurfaceActions(
     while (!controller.signal.aborted) {
       const stream = new AbortController();
       let activeBinding: SurfaceActionSource | undefined;
-      const disconnect = () => stream.abort();
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      const disconnect = () => {
+        // A fetch implementation may leave an idle read pending after abort.
+        // Cancel the owned body as well, including a late or rejected handshake.
+        if (reader) {
+          void reader.cancel().catch(() => {});
+          reader.releaseLock();
+          reader = undefined;
+        }
+        stream.abort();
+      };
       controller.signal.addEventListener('abort', disconnect, { once: true });
       try {
         const origin = resolveCueMeshOrigin();
@@ -311,8 +321,9 @@ export function subscribeClientSurfaceActions(
           headers,
           signal: stream.signal,
         });
+        reader = response.body?.getReader();
         if (!source.isCurrent()) continue;
-        if (!response.ok || !response.body) {
+        if (!response.ok || !reader) {
           throw new Error(`HTTP ${response.status}`);
         }
         const proof = clientId && response.headers.get(connectionHeader);
@@ -326,11 +337,10 @@ export function subscribeClientSurfaceActions(
         const reconnected = hasConnectedOnce;
         hasConnectedOnce = true;
         options?.onConnected?.({ reconnected, instanceReset });
-        const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
 
-        while (!controller.signal.aborted) {
+        while (source.isCurrent()) {
           const { value, done } = await reader.read();
           if (done || !source.isCurrent()) break;
           buffer += decoder.decode(value, { stream: true });

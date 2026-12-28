@@ -134,11 +134,9 @@ describe('surfaceBridgeClient', () => {
   });
 
   it('subscribes to SSE stream and forwards monotonically increasing action events', async () => {
-    const encoder = new TextEncoder();
     const frame =
       'data: {"seq":1,"id":"act_sse_1","action":"get_appearance","params":{},"createdAt":"2026-12-27T00:00:00Z"}\n\n' +
       'data: {"seq":1,"id":"act_dup","action":"get_appearance","params":{},"createdAt":"2026-12-27T00:00:00Z"}\n\n';
-    let delivered = false;
     const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
       if (url.includes('/api/v1/daemon/status')) {
         return {
@@ -146,20 +144,7 @@ describe('surfaceBridgeClient', () => {
           json: async () => ({ instance_id: 'inst-1', started_at: 't1', pid: 42 }),
         };
       }
-      return {
-        ok: true,
-        body: {
-          getReader: () => ({
-            read: async () => {
-              if (!delivered) {
-                delivered = true;
-                return { value: encoder.encode(frame), done: false };
-              }
-              return { value: undefined, done: true };
-            },
-          }),
-        },
-      };
+      return new Response(frame);
     });
     vi.stubGlobal('fetch', fetchMock);
 
@@ -225,21 +210,12 @@ describe('surfaceBridgeClient', () => {
     const encoder = new TextEncoder();
     let connectAttempt = 0;
 
-    const makeStreamBody = (chunks: string[]) => {
-      let idx = 0;
-      return {
-        getReader: () => ({
-          read: async () => {
-            if (idx < chunks.length) {
-              const value = encoder.encode(chunks[idx]);
-              idx += 1;
-              return { value, done: false };
-            }
-            return { value: undefined, done: true };
-          },
-        }),
-      };
-    };
+    const makeStreamBody = (chunks: string[]) => new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+        controller.close();
+      },
+    });
 
     const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
       if (url.includes('/api/v1/daemon/status')) {
