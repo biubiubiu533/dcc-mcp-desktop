@@ -7,6 +7,7 @@ import type { PublishedImage } from '../vendor/conversation/images';
 import { eventPageLimit, readEventPage, type SessionEventPosition } from '../lib/cueMeshCursor';
 import { isAssistantSnapshot, sessionMessages } from '../lib/chatTranscript';
 import { resolveApprovalDescription, type ApprovalToolContext } from '../lib/approvalDescription';
+import { isGatewayApprovalTitle } from '../lib/gatewayApproval';
 import i18n from '../i18n';
 import { assertRunOwner, belongsToRun, withLiveExecution, type LiveRunOptions, type ToolEventData } from '../lib/assistantExecution';
 import {
@@ -24,6 +25,7 @@ import {
   normalizeWorkspaceMediaUrl,
 } from '../platform/platformAdapter';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
+import { probeWorkspaceMedia } from './workspaceStreamProbe';
 import { readWorkspaceDocumentPreview } from './workspaceDocumentPreview';
 import { isIncompatibleModelBackendPair, pickCompatibleModel } from '../lib/modelCompatibility';
 import { loadModelPreference, saveModelPreference } from '../lib/modelPreferences';
@@ -255,6 +257,7 @@ export interface CueMeshPendingApproval {
   expires_at?: string;
   options: CueMeshApprovalOption[];
   call_id?: string;
+  unidentified_gateway?: boolean;
 }
 
 export interface CueMeshRunRecord {
@@ -1512,10 +1515,11 @@ export class CueMeshClient {
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/approvals`,
     );
     const approvals = Array.isArray(data?.approvals) ? data.approvals : [];
-    return approvals.map((approval) => {
+    return approvals.filter(approval => !approval.session_id || approval.session_id === sessionId).map((approval) => {
       const description = resolveApprovalDescription({
         title: approval.title,
         detail: approval.detail,
+        sessionId,
         callId: approval.call_id,
         events: toolContext?.snapshot(),
         runId: approval.run_id,
@@ -1525,6 +1529,7 @@ export class CueMeshClient {
         ...approval,
         title: description.title,
         detail: description.detail,
+        ...(!description.identified && isGatewayApprovalTitle(approval.title) ? { unidentified_gateway: true } : {}),
       };
     });
   }
@@ -1587,24 +1592,14 @@ export class CueMeshClient {
       };
     }
     if (!resp.ok) {
-      let detail = '';
-      try {
-        const errBody = (await resp.json()) as { error?: string };
-        if (errBody?.error) detail = `: ${errBody.error}`;
-      } catch {
-        // Ignore non-JSON error body
-      }
-      throw new Error(`CueMesh HTTP ${resp.status} (${path})${detail}`);
+      // A service error may contain command text or an artifact grant.
+      throw new Error(`CueMesh HTTP ${resp.status} (command receipts)`);
     }
-    const text = await resp.text();
-    let parsed: unknown = null;
-    try {
-      parsed = text ? JSON.parse(text) : null;
-    } catch {
-      parsed = null;
-    }
-    const data = parseRunCommandsResponse(parsed);
-    if (!data) {
+    const parsed: unknown = await resp.json().catch(() => null);
+    const data = parseRunCommandsResponse(parsed, runId);
+    if (!data || data.commands.some((row) =>
+      (opts?.commandId !== undefined && row.command_id !== opts.commandId) ||
+      (opts?.attempt !== undefined && row.attempt !== opts.attempt))) {
       const reason = 'Server returned an unsupported command receipts payload';
       return {
         status: 'unsupported',
@@ -2122,20 +2117,25 @@ export class CueMeshClient {
     filePath: string, signal?: AbortSignal, purpose: 'read' | 'document-preview' = 'read',
   ): Promise<LoadedWorkspaceFile> {
     if (purpose === 'document-preview') return this.previewWorkspaceDocument(filePath, signal);
+    const revision = this.getConnectionRevision();
     const resp = await fetch(
       `${this.studioBridgeUrl}/api/workspace/file?path=${encodeURIComponent(filePath)}`,
       { signal },
     );
+    // Packaged CueMesh serves media via Range even without the optional Studio metadata route.
+    const routeMissing = resp.status === 404 && !resp.headers.get('content-type')?.toLowerCase().includes('json');
+    if (routeMissing && this.studioBridgeUrl === this.baseUrl && revision === this.getConnectionRevision()) {
+      const media = await probeWorkspaceMedia(this.baseUrl, filePath, signal);
+      if (revision !== this.getConnectionRevision()) throw new Error('Workspace connection changed');
+      if (media) return media;
+    }
     if (!resp.ok) {
-      const contentType = resp.headers.get('content-type') || '';
       const err = new Error(`Read file HTTP ${resp.status}`) as Error & {
         status?: number;
         routeMissing?: boolean;
       };
       err.status = resp.status;
-      if (resp.status === 404 && !contentType.toLowerCase().includes('application/json')) {
-        err.routeMissing = true;
-      }
+      if (routeMissing) err.routeMissing = true;
       throw err;
     }
     const loaded = (await resp.json()) as LoadedWorkspaceFile;
@@ -3194,20 +3194,75 @@ export class CueMeshClient {
     }
   }
 
+  private readonly feedFetchTimeoutMs = 10_000;
+
+  private async fetchFeedWithTimeout(url: string, init?: RequestInit): Promise<Response> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.feedFetchTimeoutMs);
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private isFeedEndpointUnavailableStatus(status: number): boolean {
+    return status === 404 || status === 405 || status === 501;
+  }
+
+  private buildFailedFeedResponse(
+    cached: { fetchedAt: string | null; items: FeedCuratedItem[] },
+    prefs: FeedPreferences,
+    error: string,
+    unavailable: boolean,
+  ): FeedResponse {
+    const merged = mergeFeedItemsWithCache(cached.items, [], prefs);
+    return {
+      ok: false,
+      fetchedAt: cached.fetchedAt || '',
+      fromCache: merged.items.length > 0,
+      freshCount: 0,
+      totalCachedCount: merged.items.length,
+      unavailable,
+      error,
+      preferences: prefs,
+      items: merged.items,
+    };
+  }
+
+  private formatFeedFetchError(err: unknown): string {
+    if (err && typeof err === 'object' && 'name' in err && (err as { name?: unknown }).name === 'AbortError') {
+      return 'Feed request timed out';
+    }
+    if (err instanceof Error && err.message.trim()) {
+      return err.message;
+    }
+    return 'Network error';
+  }
+
   async getFeed(refresh = false): Promise<FeedResponse> {
     const cached = this.readLocalFeedCache();
     const localPrefs = this.readLocalFeedPrefs();
     try {
-      const resp = await fetch(
+      const resp = await this.fetchFeedWithTimeout(
         `${this.studioBridgeUrl}/api/feed${refresh ? '?refresh=1' : ''}`,
       );
       if (resp.ok) {
         const body = (await resp.json()) as FeedResponse;
+        if (body && body.ok === false) {
+          return this.buildFailedFeedResponse(
+            cached,
+            normalizeFeedPreferences(localPrefs, body.preferences),
+            body.error || 'Feed request failed',
+            Boolean(body.unavailable),
+          );
+        }
         const prefs = normalizeFeedPreferences(localPrefs, body.preferences);
         const merged = mergeFeedItemsWithCache(cached.items, body.items ?? [], prefs);
         const result: FeedResponse = {
           ...body,
           ok: true,
+          unavailable: false,
           fetchedAt: body.fetchedAt || new Date().toISOString(),
           fromCache: Boolean(body.fromCache),
           freshCount: merged.freshCount,
@@ -3218,37 +3273,47 @@ export class CueMeshClient {
         this.writeLocalFeedCache(result);
         return result;
       }
-    } catch {
-      // Fall back to persistent local cache when standalone bridge is absent
+      return this.buildFailedFeedResponse(
+        cached,
+        localPrefs,
+        `HTTP ${resp.status}`,
+        this.isFeedEndpointUnavailableStatus(resp.status),
+      );
+    } catch (err) {
+      return this.buildFailedFeedResponse(
+        cached,
+        localPrefs,
+        this.formatFeedFetchError(err),
+        false,
+      );
     }
-    const merged = mergeFeedItemsWithCache(cached.items, [], localPrefs);
-    return {
-      ok: true,
-      fetchedAt: cached.fetchedAt || new Date().toISOString(),
-      fromCache: merged.items.length > 0,
-      freshCount: 0,
-      totalCachedCount: merged.items.length,
-      preferences: localPrefs,
-      items: merged.items,
-    };
   }
 
   async refreshFeed(patch?: Partial<FeedPreferences>): Promise<FeedResponse> {
     const cached = this.readLocalFeedCache();
     const prefs = this.readLocalFeedPrefs(patch);
     try {
-      const resp = await fetch(`${this.studioBridgeUrl}/api/feed/refresh`, {
+      const resp = await this.fetchFeedWithTimeout(`${this.studioBridgeUrl}/api/feed/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch ?? {}),
       });
       if (resp.ok) {
         const body = (await resp.json()) as FeedResponse;
+        if (body && body.ok === false) {
+          return this.buildFailedFeedResponse(
+            cached,
+            normalizeFeedPreferences(prefs, body.preferences),
+            body.error || 'Feed refresh failed',
+            Boolean(body.unavailable),
+          );
+        }
         const nextPrefs = normalizeFeedPreferences(prefs, body.preferences);
         const merged = mergeFeedItemsWithCache(cached.items, body.items ?? [], nextPrefs);
         const result: FeedResponse = {
           ...body,
           ok: true,
+          unavailable: false,
           fetchedAt: body.fetchedAt || new Date().toISOString(),
           fromCache: false,
           freshCount: merged.freshCount,
@@ -3259,19 +3324,20 @@ export class CueMeshClient {
         this.writeLocalFeedCache(result);
         return result;
       }
-    } catch {
-      // Preserve cached items if live bridge is unavailable
+      return this.buildFailedFeedResponse(
+        cached,
+        prefs,
+        `HTTP ${resp.status}`,
+        this.isFeedEndpointUnavailableStatus(resp.status),
+      );
+    } catch (err) {
+      return this.buildFailedFeedResponse(
+        cached,
+        prefs,
+        this.formatFeedFetchError(err),
+        false,
+      );
     }
-    const merged = mergeFeedItemsWithCache(cached.items, [], prefs);
-    return {
-      ok: true,
-      fetchedAt: cached.fetchedAt || new Date().toISOString(),
-      fromCache: merged.items.length > 0,
-      freshCount: 0,
-      totalCachedCount: merged.items.length,
-      preferences: prefs,
-      items: merged.items,
-    };
   }
 
   async updateFeedPreferences(
@@ -3280,43 +3346,53 @@ export class CueMeshClient {
     const cached = this.readLocalFeedCache();
     const prefs = this.readLocalFeedPrefs(patch);
     try {
-      const resp = await fetch(`${this.studioBridgeUrl}/api/feed/preferences`, {
+      const resp = await this.fetchFeedWithTimeout(`${this.studioBridgeUrl}/api/feed/preferences`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch),
       });
       if (resp.ok) {
         const body = (await resp.json()) as FeedResponse;
+        if (body && body.ok === false) {
+          return this.buildFailedFeedResponse(
+            cached,
+            normalizeFeedPreferences(prefs, body.preferences),
+            body.error || 'Feed preferences update failed',
+            Boolean(body.unavailable),
+          );
+        }
         const nextPrefs = normalizeFeedPreferences(prefs, body.preferences);
         const merged = mergeFeedItemsWithCache(cached.items, body.items ?? [], nextPrefs);
         const result: FeedResponse = {
           ...body,
           ok: true,
-          fetchedAt: body.fetchedAt || cached.fetchedAt || new Date().toISOString(),
+          unavailable: false,
+          fetchedAt: body.fetchedAt || cached.fetchedAt || (patch.refresh ? new Date().toISOString() : ''),
           fromCache: !patch.refresh,
           freshCount: merged.freshCount,
           totalCachedCount: merged.items.length,
           preferences: nextPrefs,
           items: merged.items,
         };
-        this.writeLocalFeedCache(result);
+        if (result.fetchedAt) {
+          this.writeLocalFeedCache(result);
+        }
         return result;
       }
-    } catch {
-      // Persist updated preferences & re-classified cached items locally
+      return this.buildFailedFeedResponse(
+        cached,
+        prefs,
+        `HTTP ${resp.status}`,
+        this.isFeedEndpointUnavailableStatus(resp.status),
+      );
+    } catch (err) {
+      return this.buildFailedFeedResponse(
+        cached,
+        prefs,
+        this.formatFeedFetchError(err),
+        false,
+      );
     }
-    const merged = mergeFeedItemsWithCache(cached.items, [], prefs);
-    const result: FeedResponse = {
-      ok: true,
-      fetchedAt: cached.fetchedAt || new Date().toISOString(),
-      fromCache: merged.items.length > 0,
-      freshCount: 0,
-      totalCachedCount: merged.items.length,
-      preferences: prefs,
-      items: merged.items,
-    };
-    this.writeLocalFeedCache(result);
-    return result;
   }
 
   async toggleFeedLike(
