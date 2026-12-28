@@ -426,9 +426,117 @@ test('lost PATCH response and stale anonymous readback reconcile without a secon
       stable: () => f.inputs.previous,
     };
     assert.throws(() => f.promote({ api }), lost ? /Response lost/ : /Stable readback mismatch/);
-    assert.equal(f.promote().reconciled, true);
+    const recovered = f.promote();
+    assert.equal(recovered.reconciled, true);
+    assert.equal(recovered.promotion_state, 'reconciled_confirmed');
+    assert.equal(recovered.anonymous_readback_verified, true);
     assert.equal(f.patches.length, 2);
   }
+});
+
+test('legacy Stable publish refuses versions at or above candidateFrom after opt-in', t => {
+  const f = fixture(t);
+  const hashes = new Map(f.record.candidate.assets.map(a => [a.name, a.sha256]));
+  const notes = JSON.parse(f.inputs.preparedNotes);
+  const draft = { ...f.release, draft: true, prerelease: false };
+  const api = {
+    ...f.api,
+    find: () => draft,
+    latest: () => f.inputs.previous.tag,
+    publish: () => { throw new Error('must not publish'); },
+  };
+  assert.throws(
+    () => promoteRelease(api, { id: String(draft.id), tag: f.inputs.tag, commit, nightly: false, beta: false, candidateFrom: f.inputs.version }, hashes, notes),
+    /covered version directly to Stable/
+  );
+  assert.throws(
+    () => promoteRelease(api, { id: String(draft.id), tag: f.inputs.tag, commit, nightly: false, beta: false, candidateFrom: '1.2.2' }, hashes, notes),
+    /covered version directly to Stable/
+  );
+  let called = false;
+  const belowFloorApi = {
+    ...api,
+    publish: () => {
+      called = true;
+      return { ...draft, draft: false, prerelease: false };
+    },
+  };
+  promoteRelease(belowFloorApi, { id: String(draft.id), tag: f.inputs.tag, commit, nightly: false, beta: false, candidateFrom: '1.2.4' }, hashes, notes);
+  assert.equal(called, true);
+});
+
+test('promoteRelease reconciles an already-public exact Beta prerelease without re-patching', t => {
+  const f = fixture(t);
+  f.optIn();
+  assert.equal(f.patches.length, 1);
+  const hashes = new Map(f.record.candidate.assets.map(a => [a.name, a.sha256]));
+  const notes = JSON.parse(f.inputs.preparedNotes);
+  const result = promoteRelease(
+    {
+      ...f.api,
+      publish: () => { throw new Error('must not re-patch public Beta'); },
+    },
+    { id: String(f.release.id), tag: f.inputs.tag, commit, nightly: false, beta: true, frozen: f.record },
+    hashes,
+    notes
+  );
+  assert.deepEqual(result, { reconciled: true });
+  assert.equal(f.patches.length, 1);
+
+  assert.throws(
+    () => promoteRelease(
+      { ...f.api, tagCommit: () => 'f'.repeat(40) },
+      { id: String(f.release.id), tag: f.inputs.tag, commit, nightly: false, beta: true, frozen: f.record },
+      hashes,
+      notes
+    ),
+    /tag moved/
+  );
+  assert.throws(
+    () => promoteRelease(
+      { ...f.api, latest: () => 'v9.9.9' },
+      { id: String(f.release.id), tag: f.inputs.tag, commit, nightly: false, beta: true, frozen: f.record },
+      hashes,
+      notes
+    ),
+    /Stable changed/
+  );
+});
+
+test('promoteCandidate recovery records unconfirmed publication when Stable pointer moved', t => {
+  const f = fixture(t);
+  f.optIn();
+  const movedStable = {
+    ...f.inputs.previous,
+    release_id: '999999',
+    version: '1.2.4',
+    tag: 'v1.2.4',
+    manifest_id: '888888',
+  };
+  const apiFirst = {
+    ...f.api,
+    publish: (...args) => {
+      f.api.publish(...args);
+      throw new Error('Response lost');
+    },
+  };
+  assert.throws(() => f.promote({ api: apiFirst }), /Response lost/);
+  assert.equal(f.patches.length, 2);
+
+  const recovered = f.promote({
+    api: {
+      ...f.api,
+      stable: () => movedStable,
+      publish: () => { throw new Error('must not move Stable back'); },
+    },
+  });
+  assert.equal(recovered.reconciled, true);
+  assert.equal(recovered.promotion_state, 'publication_unconfirmed_pointer_moved');
+  assert.equal(recovered.anonymous_readback_verified, false);
+  assert.equal(recovered.stable_pointer, null);
+  assert.deepEqual(recovered.current_stable_pointer, movedStable);
+  assert.deepEqual(recovered.previous_pointer, f.inputs.previous);
+  assert.equal(f.patches.length, 2);
 });
 
 test('qualification trusts a pinned successful release run and named producer, never an arbitrary JSON artifact', t => {

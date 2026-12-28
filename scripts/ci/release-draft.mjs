@@ -361,9 +361,24 @@ export function assertFrozenRelease(record, release, draft, prerelease) {
 }
 
 export function promoteRelease(api, identity, hashes, notes) {
-  const { id, tag, commit, nightly, beta = false, frozen } = identity;
+  const { id, tag, commit, nightly, beta = false, frozen, candidateFrom = '' } = identity;
   const prerelease = nightly || beta;
+  if (!nightly && !beta && candidateFrom) {
+    const floor = releaseVersion(candidateFrom);
+    if (!/^\d+\.\d+\.\d+$/.test(floor)) throw new Error('Expected a final candidate rollout version');
+    if (compareSemver(releaseVersion(tag), floor) >= 0) {
+      throw new Error('Refusing to publish a covered version directly to Stable after candidate opt-in');
+    }
+  }
   const release = api.find(tag);
+  if (beta && release?.draft === false && release?.prerelease === true) {
+    if (!frozen || frozen.candidate?.channel !== 'beta') throw new Error('Missing frozen Beta draft');
+    assertFrozenRelease(frozen, release, false, true);
+    if (api.tagCommit(tag) !== commit) throw new Error('Git tag moved during upload');
+    if (!verifiedAssets(release, hashes)) throw new Error('Published Beta assets do not match the verified manifest');
+    if (api.latest() !== frozen.previous_pointer.tag) throw new Error('Stable changed during Beta publication');
+    return { reconciled: true };
+  }
   checkDraft(release, identity);
   if (beta) {
     if (!frozen || frozen.candidate?.channel !== 'beta') throw new Error('Missing frozen Beta draft');
@@ -509,7 +524,7 @@ async function main() {
     output('id', await stageRelease(api, { ...identity, draftId: env.DRAFT_ID, releasePr: env.RELEASE_PR }, hashes));
   } else if (command === 'publish') {
     const frozen = identity.beta ? json('frozen-candidate.json') : undefined;
-    promoteRelease(api, { ...identity, id: env.DRAFT_ID, frozen }, hashes, json('release-inputs/prepared-notes.json'));
+    promoteRelease(api, { ...identity, id: env.DRAFT_ID, frozen, candidateFrom: env.CANDIDATE_FROM || '' }, hashes, json('release-inputs/prepared-notes.json'));
   }
 }
 

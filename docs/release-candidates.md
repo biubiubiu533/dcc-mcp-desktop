@@ -49,8 +49,13 @@ DCC Buddy, CueMesh and WebView profiles for Preview acceptance.
 A release owner can opt in later by setting a final version floor in
 `DCC_BUDDY_CANDIDATE_FROM` and a dedicated installed-qualification account
 login in `DCC_BUDDY_RELEASE_QUALIFIER`. Leave the floor unset to keep the
-existing release flow before migration. Do not remove or raise the floor to
-work around a blocked qualification. For a major module set
+existing release flow before migration. Before enabling the floor, the release
+owner must drain all in-flight legacy Release runs and confirm that no older
+workflow ref retains write authority to publish a covered version directly to
+Stable. Do not remove or raise the floor to work around a blocked
+qualification. The `publish` step also enforces `DCC_BUDDY_CANDIDATE_FROM` as a
+defense-in-depth guard so a previously planned legacy run using this workflow
+cannot move Stable for a covered version. For a major module set
 `DCC_BUDDY_REQUIRE_MANUAL_ACCEPTANCE` to `true` before freezing. The decision
 is part of the immutable record. No repository settings are changed by these
 scripts.
@@ -133,12 +138,20 @@ skipped, canceled, unavailable or unbound results block promotion.
 
 - Resume an interrupted private upload by rerunning the failed job with the
   original platform artifacts. Conflicting bytes or missing prerequisites
-  block the run. Never delete or repair an uploaded candidate to make it pass.
+  block the run. If GitHub already accepted the Beta prerelease publication
+  before the job exited, rerunning `publish` reconciles that exact public
+  prerelease without issuing another PATCH or replacing assets. Never delete or
+  repair an uploaded candidate to make it pass.
 - A failed qualification leaves the prerelease available only by opt-in. If
   the release write response was lost, inspect the live pointer. Reprocessing
   the exact qualification reconciles a matching promoted release without
-  issuing a second PATCH. An ambiguous or stale anonymous readback fails the
-  job and leaves labels pending. Never re-upload to fix propagation.
+  issuing a second PATCH. If an authorized rollback or newer release moved
+  Stable before that retry, the retry leaves the new pointer untouched and
+  records `promotion_state: "publication_unconfirmed_pointer_moved"` with
+  `anonymous_readback_verified: false` so receipt archival and label transition
+  can complete without certifying an unobserved readback. An ambiguous or stale
+  anonymous readback for the same release ID fails the job and leaves labels
+  pending. Never re-upload to fix propagation.
 - The receipt retains the previous release and manifest IDs, versioned URL
   and digest. Archive evidence beyond Actions retention under the team's
   release-record policy. Halt further offers under the

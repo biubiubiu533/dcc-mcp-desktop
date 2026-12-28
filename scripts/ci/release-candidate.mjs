@@ -201,13 +201,40 @@ export function promoteCandidate({ record, evidence, dir, pubkey, sidecars, sche
   assertFrozenRelease(record, api.find(candidate.tag), false, false);
   const stable = api.stable();
   const manifest = candidate.assets.find(a => a.name === 'latest.json');
-  if (stable.release_id !== releaseId || stable.manifest_id !== manifest.asset_id ||
-      stable.manifest_sha256 !== manifest.sha256 || stable.version !== candidate.version ||
-      stable.tag !== candidate.tag || stable.endpoint !== publicFeedUrl('stable')) {
+  const matchesCandidate =
+    stable.release_id === releaseId &&
+    stable.manifest_id === manifest.asset_id &&
+    stable.manifest_sha256 === manifest.sha256 &&
+    stable.version === candidate.version &&
+    stable.tag === candidate.tag &&
+    stable.endpoint === publicFeedUrl('stable');
+  if (!matchesCandidate) {
+    if (recovery && stable.release_id !== releaseId) {
+      return {
+        reconciled: true,
+        promotion_state: 'publication_unconfirmed_pointer_moved',
+        anonymous_readback_verified: false,
+        beta,
+        stable_pointer: null,
+        current_stable_pointer: stable,
+        previous_pointer: previous,
+        assets_digest: record.assets_digest,
+        rollback_policy: result.rollback_policy,
+        invariants: result.invariants,
+      };
+    }
     throw new Error('Stable readback mismatch after publication. Reconcile without republishing.');
   }
   return {
-    reconciled: recovery, beta, stable_pointer: stable, previous_pointer: previous,
-    assets_digest: record.assets_digest, rollback_policy: result.rollback_policy, invariants: result.invariants,
+    reconciled: recovery,
+    promotion_state: recovery ? 'reconciled_confirmed' : 'promoted',
+    anonymous_readback_verified: true,
+    beta,
+    stable_pointer: stable,
+    current_stable_pointer: stable,
+    previous_pointer: previous,
+    assets_digest: record.assets_digest,
+    rollback_policy: result.rollback_policy,
+    invariants: result.invariants,
   };
 }
