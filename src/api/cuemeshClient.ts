@@ -3170,18 +3170,35 @@ export class CueMeshClient {
       return prefs;
     }
     let saved: Partial<FeedPreferences> = {};
+    let migratedFromUnscoped = false;
     try {
       if (typeof window !== 'undefined') {
-        const raw =
-          window.localStorage.getItem(this.feedStorageKey(FEED_PREFS_STORAGE_KEY)) ||
+        const scopedKey = this.feedStorageKey(FEED_PREFS_STORAGE_KEY);
+        const scopedRaw =
+          window.localStorage.getItem(scopedKey) ||
           window.localStorage.getItem(this.feedStorageKey(LEGACY_FEED_PREFS_STORAGE_KEY));
-        if (raw) saved = JSON.parse(raw) as Partial<FeedPreferences>;
+        // Migrate historical unscoped preferences for a credential-free browser
+        // connection with a distinct local bridge while keeping authenticated
+        // connections and alternate Tauri bridges isolated.
+        const raw =
+          scopedRaw ||
+          (!isTauriSetupRuntime() && this.hasDistinctStudioBridge()
+            ? window.localStorage.getItem(FEED_PREFS_STORAGE_KEY) ||
+              window.localStorage.getItem(LEGACY_FEED_PREFS_STORAGE_KEY)
+            : null);
+        if (raw) {
+          const parsed = JSON.parse(raw) as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            saved = parsed as Partial<FeedPreferences>;
+            migratedFromUnscoped = !scopedRaw;
+          }
+        }
       }
     } catch {
       // Ignore restricted storage
     }
     const next = normalizeFeedPreferences(saved, patch);
-    if (!patch) return next;
+    if (!patch && !migratedFromUnscoped) return next;
     try {
       if (typeof window !== 'undefined') {
         window.localStorage.setItem(this.feedStorageKey(FEED_PREFS_STORAGE_KEY), JSON.stringify(next));

@@ -201,7 +201,7 @@ import {
   mergeFeedItemsWithCache,
   normalizeFeedPreferences,
 } from '../utils/feedManager';
-import { nativeFeedSnapshot, withFeedDeadline } from '../api/feedGuard';
+import { isFeedFetchStale, nativeFeedSnapshot, withFeedDeadline } from '../api/feedGuard';
 import { speakCompanionReply } from '../api/voiceClient';
 import i18n, { getLocaleMeta, normalizeLocaleCode, setAppLocale } from '../i18n';
 import type { DetectedAgent, IngressMode } from '../types/agent';
@@ -3466,7 +3466,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     // Workspace scanning and the feed are expensive and never block reading.
     deferToIdle(() => {
       void get().refreshLiveDccsAndFiles().catch(() => undefined);
-      if (!get().feedError && (!get().feedFetchedAt || get().feedFromCache)) {
+      if (!get().feedError && (isFeedFetchStale(get().feedFetchedAt) || get().feedFromCache)) {
         void get().loadFeed(false).catch(() => undefined);
       }
     });
@@ -8346,9 +8346,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     try {
       const prevItems = get().feedItems;
       const prevFetchedAt = get().feedFetchedAt;
+      const prefsBefore = get().feedPreferences;
       const resp = await readFeed(revision, () => invokeNativeGetFeed(force), () => cuemeshClient.getFeed(force));
       if (!resp || revision !== cuemeshClient.getFeedRevision()) return;
-      const normalizedPrefs = normalizeFeedPreferences(get().feedPreferences, resp.preferences);
+      const normalizedPrefs =
+        get().feedPreferences === prefsBefore
+          ? normalizeFeedPreferences(prefsBefore, resp.preferences)
+          : get().feedPreferences;
       const merged = mergeFeedItemsWithCache(prevItems, resp.items ?? [], normalizedPrefs);
       if (!resp.ok) {
         set({
@@ -8424,12 +8428,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       };
       const prevItems = get().feedItems;
       const prevFetchedAt = get().feedFetchedAt;
+      const prefsBefore = get().feedPreferences;
       const resp = await readFeed(revision, () => invokeNativeRefreshFeed(patch), () => cuemeshClient.refreshFeed(patch));
       if (!resp || revision !== cuemeshClient.getFeedRevision()) return;
-      const normalizedPrefs = normalizeFeedPreferences(
-        { ...get().feedPreferences, ...patch },
-        resp.preferences,
-      );
+      const normalizedPrefs =
+        get().feedPreferences === prefsBefore
+          ? normalizeFeedPreferences({ ...prefsBefore, ...patch }, resp.preferences)
+          : get().feedPreferences;
       const merged = mergeFeedItemsWithCache(prevItems, resp.items ?? [], normalizedPrefs);
       if (!resp.ok) {
         set({
@@ -8497,7 +8502,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const resp = await readFeed(revision, () => invokeNativeUpdateFeedPreferences(patch),
         () => cuemeshClient.updateFeedPreferences(patch));
       if (!resp || revision !== cuemeshClient.getFeedRevision()) return;
-      const nextPrefs = normalizeFeedPreferences(optimistic, resp.preferences);
+      const nextPrefs =
+        get().feedPreferences === optimistic
+          ? normalizeFeedPreferences(optimistic, resp.preferences)
+          : get().feedPreferences;
       const cachedFetchedAt = get().feedFetchedAt;
       if (resp.ok && cachedFetchedAt) {
         cuemeshClient.writeLocalFeedCache({
@@ -8536,7 +8544,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const resp = await readFeed(revision, () => invokeNativeUpdateFeedPreferences(patch),
         () => cuemeshClient.updateFeedPreferences(patch));
       if (!resp || revision !== cuemeshClient.getFeedRevision()) return;
-      const nextPrefs = normalizeFeedPreferences(optimisticPrefs, resp.preferences);
+      const nextPrefs =
+        get().feedPreferences === optimisticPrefs
+          ? normalizeFeedPreferences(optimisticPrefs, resp.preferences)
+          : get().feedPreferences;
       const merged = mergeFeedItemsWithCache(get().feedItems, resp.items ?? [], nextPrefs);
       if (!resp.ok) {
         set({

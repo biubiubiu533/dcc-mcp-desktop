@@ -647,7 +647,7 @@ pub fn classify_topic_against_tags(text: &str, tags: &[FeedTopicTag]) -> String 
         .unwrap_or_else(|| "Agent & LLM".to_string())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DerivedFeedQueries {
     pub gh_queries: Vec<String>,
     pub hn_queries: Vec<String>,
@@ -1297,6 +1297,18 @@ fn assemble_live_items(
     Ok(items)
 }
 
+fn discard_if_query_plan_changed(
+    used_queries: &Result<DerivedFeedQueries, FeedFailure>,
+    latest_prefs: &FeedPreferences,
+    result: Result<Vec<FeedCuratedItem>, FeedFailure>,
+) -> Result<Vec<FeedCuratedItem>, FeedFailure> {
+    let latest_queries = plan_feed_queries(latest_prefs);
+    if result.is_ok() && latest_queries != *used_queries {
+        return Err(latest_queries.err().unwrap_or(FeedFailure::AllFailed));
+    }
+    result
+}
+
 fn finish_feed_refresh(
     prefs: FeedPreferences,
     cached: Option<FeedCacheFile>,
@@ -1374,20 +1386,20 @@ pub async fn get_or_refresh_feed(force: bool) -> Result<FeedResponse, String> {
         }
     }
 
+    let used_queries = queries.clone();
     let result = match queries {
         Ok(queries) => fetch_live_items(&prefs, &queries).await,
         Err(reason) => Err(reason),
     };
-    // A refresh may have outlived a subscription edit or deletion.
-    let (mut response, newly_added) = finish_feed_refresh(
-        load_feed_preferences().0,
-        cached_opt,
-        inherited,
-        result,
-        |cache| {
+    // A refresh may have outlived a subscription edit or deletion. If the
+    // saved query plan changed in flight, discard the fetched items rather
+    // than saving stale results under a fresh timestamp.
+    let latest_prefs = load_feed_preferences().0;
+    let result = discard_if_query_plan_changed(&used_queries, &latest_prefs, result);
+    let (mut response, newly_added) =
+        finish_feed_refresh(latest_prefs, cached_opt, inherited, result, |cache| {
             let _ = save_feed_cache(cache);
-        },
-    );
+        });
 
     // Optional automatic push of newly collected items to subscribed IM channels
     let prefs = &response.preferences;
@@ -2912,5 +2924,39 @@ mod tests {
             std::env::remove_var("DCC_BUDDY_LEGACY_DIR");
         }
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn discard_if_query_plan_changed_drops_stale_results() {
+        let initial_prefs = FeedPreferences::default();
+        let used = plan_feed_queries(&initial_prefs);
+        let item = sample_item("gh_stale", "Stale", "MCP 生态", "2026-12-09T07:00:00Z");
+
+        // Unchanged query plan keeps fetched results.
+        let unchanged =
+            discard_if_query_plan_changed(&used, &initial_prefs, Ok(vec![item.clone()]));
+        assert_eq!(unchanged.unwrap().len(), 1);
+
+        // Changed topic tags and prompt alter the query plan and discard fetched results.
+        let mut changed_prefs = initial_prefs.clone();
+        changed_prefs.prompt = "robotics".to_string();
+        changed_prefs.topic_tags = vec![FeedTopicTag {
+            id: "robotics".to_string(),
+            label: "Robotics".to_string(),
+            keywords: vec!["robotics".to_string()],
+            enabled: true,
+        }];
+        assert_ne!(plan_feed_queries(&changed_prefs), used);
+        let discarded =
+            discard_if_query_plan_changed(&used, &changed_prefs, Ok(vec![item.clone()]));
+        assert_eq!(discarded.unwrap_err(), FeedFailure::AllFailed);
+
+        // Disabling all sources returns NoSources without keeping stale results.
+        let mut disabled_prefs = initial_prefs;
+        for tag in &mut disabled_prefs.topic_tags {
+            tag.enabled = false;
+        }
+        let disabled = discard_if_query_plan_changed(&used, &disabled_prefs, Ok(vec![item]));
+        assert_eq!(disabled.unwrap_err(), FeedFailure::NoSources);
     }
 }

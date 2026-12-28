@@ -34,6 +34,7 @@ import {
   FloatingLinkContextMenu,
   type LinkContextMenuState,
 } from '../../components/RichMarkdown';
+import { isFeedFetchStale } from '../../api/feedGuard';
 import { WorkbenchAvatar } from '../../components/WorkbenchAvatar';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { FeedCuratedItem, FeedTopicTag } from '../../types/workbench';
@@ -714,7 +715,7 @@ function FeedPanel({ cacheKey }: { cacheKey: string }) {
     if (initialLoadTriggeredRef.current) return;
     initialLoadTriggeredRef.current = true;
     const current = useWorkbenchStore.getState();
-    if (!current.feedItems.length && !current.feedLoading && !current.feedFetchedAt && !current.feedError) {
+    if (!current.feedItems.length && !current.feedLoading && !current.feedError && isFeedFetchStale(current.feedFetchedAt)) {
       void current.loadFeed(false);
     }
   }, []);

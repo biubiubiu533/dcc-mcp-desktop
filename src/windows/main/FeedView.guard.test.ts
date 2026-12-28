@@ -22,7 +22,7 @@ const desktop = 'http://127.0.0.1:7474';
 const fetchedAt = '2026-12-02T08:00:00Z';
 const empty = { ok: true, fetchedAt, items: [] };
 const article = { id: 'qa-only', title: 'Private article', sourceKind: 'hn', topicTag: 'DCC & 3D AI',
-  publishedAt: fetchedAt, linkUrl: 'https://example.invalid/a', metrics: {} };
+  linkText: 'example.invalid', publishedAt: fetchedAt, linkUrl: 'https://example.invalid/a', metrics: {} };
 const full = { ...empty, items: [article] };
 const state = useWorkbenchStore.getState;
 const initial = state();
@@ -81,11 +81,34 @@ describe('feed guard at the workbench boundary', () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
-  it('does not check again when the panel mounts after an empty bootstrap', async () => {
-    request.mockImplementation(async () => Response.json(empty));
+  it('does not check again when the panel mounts after a fresh empty bootstrap', async () => {
+    const freshEmpty = { ok: true, fetchedAt: new Date().toISOString(), items: [] };
+    request.mockImplementation(async () => Response.json(freshEmpty));
     await state().loadFeed(false);
     await act(async () => { panel = create(h(FeedView)); });
     expect(request).toHaveBeenCalledOnce();
+  });
+
+  it('reloads on mount when the last empty fetch is stale', async () => {
+    request.mockImplementationOnce(async () => Response.json(empty))
+      .mockImplementationOnce(async () => Response.json(full));
+    await state().loadFeed(false);
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000 + 1);
+    await act(async () => { panel = create(h(FeedView)); });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(state().feedItems).toMatchObject([article]);
+  });
+
+  it('does not let an in-flight loadFeed overwrite preferences saved concurrently', async () => {
+    native();
+    let release!: (value: unknown) => void;
+    vi.mocked(invoke).mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+    const pending = state().loadFeed(true);
+    const savedPrefs = { ...state().feedPreferences, prompt: 'edited-in-flight' };
+    useWorkbenchStore.setState({ feedPreferences: savedPrefs });
+    release({ ...full, preferences: { prompt: 'stale-disk-prompt' } });
+    await pending;
+    expect(state().feedPreferences.prompt).toBe('edited-in-flight');
   });
 
   it('times out native IPC, retries natively and ignores a late first result', async () => {

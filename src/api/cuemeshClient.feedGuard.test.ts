@@ -6,7 +6,7 @@ const origin = 'http://127.0.0.1:18600';
 const bridge = 'http://127.0.0.1:18601';
 const stamp = '2026-12-04T09:12:00Z';
 const item = { id: 'qa-a', title: 'QA article', publishedAt: stamp, topicTag: 'DCC & 3D AI',
-  linkUrl: 'https://example.invalid/article', sourceKind: 'hn', metrics: {} };
+  linkText: 'example.invalid', linkUrl: 'https://example.invalid/article', sourceKind: 'hn', metrics: {} };
 const saved = { ok: true, fetchedAt: stamp, items: [item], preferences: { prompt: 'qa-private' } };
 const request = vi.fn();
 const storage = new Map<string, string>();
@@ -55,6 +55,8 @@ describe('curated HTTP feed guardrails', () => {
     ['missing date', { ok: true, items: [] }],
     ['invalid date', { ok: true, items: [], fetchedAt: 'invalid' }],
     ['wrong source', { ...saved, items: [{ ...item, sourceKind: 'collaboration' }] }],
+    ['missing topicTag', { ...saved, items: [{ ...item, topicTag: undefined }] }],
+    ['non-string linkText', { ...saved, items: [{ ...item, linkText: 42 }] }],
   ])('rejects %s in an HTTP 200 without manufacturing a new snapshot', async (_, body) => {
     const client = new CueMeshClient(origin, origin);
     request.mockResolvedValueOnce(Response.json(body));
@@ -173,5 +175,25 @@ describe('curated HTTP feed guardrails', () => {
     expect(client.readLocalFeedCache().fetchedAt).toBe(stamp);
     client.setEndpoint(desktop, '', bridge);
     expect(client.readLocalFeedCache().fetchedAt).toBeNull();
+  });
+
+  it('migrates unscoped browser preferences for a distinct local bridge while isolating Tauri', () => {
+    const legacyPrefs = { prompt: 'legacy-browser-prompt', layout: 'xiaohongshu' };
+    storage.set(FEED_PREFS_STORAGE_KEY, JSON.stringify(legacyPrefs));
+    const browserClient = new CueMeshClient(origin, bridge);
+    expect(browserClient.readLocalFeedPrefs().prompt).toBe('legacy-browser-prompt');
+    expect(JSON.parse(storage.get(`${FEED_PREFS_STORAGE_KEY}:${origin}:${bridge}`)!)).toMatchObject({
+      prompt: 'legacy-browser-prompt',
+    });
+
+    // Already-scoped preferences win over unscoped legacy values.
+    storage.set(`${FEED_PREFS_STORAGE_KEY}:${origin}:${bridge}`, JSON.stringify({ prompt: 'scoped-prompt' }));
+    expect(browserClient.readLocalFeedPrefs().prompt).toBe('scoped-prompt');
+
+    // Alternate Tauri bridges must never read the managed desktop's unscoped key.
+    const desktop = 'http://127.0.0.1:7474';
+    vi.stubGlobal('window', { ...window, location: new URL(desktop), __TAURI_INTERNALS__: {} });
+    const tauriAlt = new CueMeshClient(desktop, bridge);
+    expect(tauriAlt.readLocalFeedPrefs().prompt).not.toBe('legacy-browser-prompt');
   });
 });

@@ -1,13 +1,24 @@
 import type { FeedCuratedItem, FeedResponse } from '../types/workbench';
 
+export const FEED_CACHE_TTL_MS = 10 * 60 * 1000;
+
 export function isFeedTimestamp(value: unknown): value is string {
   return typeof value === 'string' && Number.isFinite(Date.parse(value));
+}
+
+export function isFeedFetchStale(
+  fetchedAt: string | null | undefined,
+  now = Date.now(),
+): boolean {
+  if (!isFeedTimestamp(fetchedAt)) return true;
+  return now - Date.parse(fetchedAt) >= FEED_CACHE_TTL_MS;
 }
 
 const sources = new Set<FeedCuratedItem['sourceKind']>(['github', 'pypi', 'hn', 'proposal']);
 
 export function isCuratedArticle(item: FeedCuratedItem): boolean {
   return !!item && typeof item.id === 'string' && !!item.id && typeof item.title === 'string' &&
+    typeof item.topicTag === 'string' && typeof item.linkText === 'string' &&
     typeof item.linkUrl === 'string' && typeof item.publishedAt === 'string' && sources.has(item.sourceKind) &&
     !!item.metrics && typeof item.metrics === 'object' && !Array.isArray(item.metrics);
 }
