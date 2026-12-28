@@ -87,10 +87,10 @@ describe('managed CueMesh loopback origins', () => {
     expect(resolveCueMeshOrigin()).toBe('https://relay.example/r/abc');
 
     vi.stubGlobal('window', {
-      location: { search: '', protocol: 'http:', hostname: '192.168.1.20', port: '4173', origin: 'http://192.168.1.20:4173', pathname: '/' },
+      location: { search: '', protocol: 'http:', hostname: '192.0.2.20', port: '4173', origin: 'http://192.0.2.20:4173', pathname: '/' },
       localStorage: { getItem: () => null },
     });
-    expect(resolveCueMeshOrigin()).toBe('http://192.168.1.20:7474');
+    expect(resolveCueMeshOrigin()).toBe('http://192.0.2.20:7474');
 
     vi.stubGlobal('window', {
       location: { search: '', protocol: 'http:', hostname: '127.0.0.1', port: '8080', origin: 'http://127.0.0.1:8080', pathname: '/' },

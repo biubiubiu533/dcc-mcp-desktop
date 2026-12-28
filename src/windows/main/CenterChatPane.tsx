@@ -12,7 +12,7 @@ import { SessionImageGallery } from '../../components/SessionImageGallery';
 import '../../vendor/conversation/conversation.css';
 import '../../vendor/conversation/transcript.css';
 import '../../vendor/conversation/dialog.css';
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
@@ -50,6 +50,7 @@ import {
 } from 'lucide-react';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
+import { liveChatOptions } from './liveCallControls';
 import { captureCallBinding } from '../../lib/liveCallBinding';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { isDraftThreadId } from '../../lib/threadLifecycle';
@@ -98,6 +99,9 @@ import type { ChatSkinId, ChatTurn } from '../../types/workbench';
 import { AssistantMenu } from './AssistantMenu';
 import './chatLayout.css';
 import { HomeQuestions } from './HomeQuestions';
+import { HomeActions } from './HomeActions';
+import { ComposerSnow } from './ComposerSnow';
+import type { ChatLayout } from './useChatLayout';
 import { HybridComposer } from './HybridComposer';
 import { ProactiveAgentCardStrip } from '../../components/guidance/ProactiveAgentCardStrip';
 import { DurableHandoffList } from '../../components/handoffs/DurableHandoffList';
@@ -1162,7 +1166,9 @@ const TurnItem = memo(function TurnItem({
   );
 });
 
-export function CenterChatPane({ embedded = false, mobile = false, submitMode, bottomDock }: {
+export function CenterChatPane({ embedded = false, mobile = false, submitMode, bottomDock, chat, compactHeader: requestedCompact }: {
+  chat?: ChatLayout;
+  compactHeader?: boolean;
   mobile?: boolean;
   embedded?: boolean;
   submitMode?: SubmitMode;
@@ -1174,14 +1180,15 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     layoutOverrides,
     chatSkin,
     reasoningDisplayMode,
-    modelCatalog,
+    voiceListening,
     navHistory,
     navHistoryIndex,
     threads,
     activeThreadId,
     instances,
-    sidebarCollapsed,
-    rightPaneCollapsed,
+    sidebarCollapsed: storedSidebarCollapsed,
+    rightPaneCollapsed: storedRightCollapsed,
+    composerText,
     runtimeConfig,
     personalMemory,
     cuemeshAgents,
@@ -1194,8 +1201,8 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     personalEpisodes,
     personalMemoryGauge,
     activeLanes,
-    toggleSidebar,
-    toggleRightPane,
+    toggleSidebar: toggleStoredSidebar,
+    toggleRightPane: toggleStoredRight,
     setRailView,
     navigateBack,
     navigateForward,
@@ -1208,7 +1215,6 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     selectThread,
     createNewThread,
     togglePinThread,
-    openArtifactTab,
     openSessionTab,
     sendPrompt,
     startFreshSession,
@@ -1219,11 +1225,33 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     refreshSessionApprovals,
     resolvePendingApproval,
   } = useWorkbenchStore();
+  const sidebarCollapsed = chat ? !chat.expanded : storedSidebarCollapsed;
+  const rightPaneCollapsed = chat ? !chat.rightOpen : storedRightCollapsed;
+  const toggleSidebar = chat?.toggleSidebar ?? toggleStoredSidebar;
+  const toggleRightPane = chat?.toggleRightPane ?? toggleStoredRight;
+  const headerVisible = !embedded && !mobile && (chat?.headerOpen ?? true);
 
   const effectiveLayout = useMemo(
     () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),
     [workspaceMode, layoutOverrides],
   );
+
+  const paneRef = useRef<HTMLElement>(null);
+  const [narrowPane, setNarrowPane] = useState(false);
+  const adaptiveMuseHeader =
+    requestedCompact === undefined && !embedded && !mobile && workspaceMode === 'muse' && !effectiveLayout.minimalPersonalHeader;
+  const compactHeader = requestedCompact ?? (adaptiveMuseHeader && narrowPane);
+  useLayoutEffect(() => {
+    const pane = paneRef.current;
+    if (!pane || !adaptiveMuseHeader) return;
+    // The preview splitter can change the chat width without resizing the window.
+    const measure = () => setNarrowPane(pane.clientWidth < 480);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, [adaptiveMuseHeader]);
 
   const personalSessionId = useMemo(
     () => resolvePersonalSessionId(threads, leadAgentId),
@@ -1267,9 +1295,16 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   const activeGoalsCount = (personalMemory?.autonomy_tasks ?? []).filter(
     (t) => t.status !== 'completed',
   ).length;
+  const memoryLabel = t('conversationNav.memory');
+  const memoryLines = personalMemoryGauge?.lines;
+  const memoryLimit = personalMemoryGauge?.max_lines;
+  const memoryCount = Number.isSafeInteger(memoryLines) && memoryLines >= 0
+    ? `${memoryLines}/${Number.isSafeInteger(memoryLimit) && memoryLimit > 0 ? memoryLimit : 200}`
+    : null;
   const livePhase = useLiveCallStore((s) => s.phase);
   const toggleStoreLiveCall = useLiveCallStore((s) => s.toggleCall);
   const callActive = isLiveCallActive(livePhase);
+  const landing = showWelcome && chat?.fresh && !callActive;
   // Serialize header call starts: the store guard only checks `activeDial`,
   // which stays null while dialing, so two quick clicks could open two calls.
   const headerCallBusyRef = useRef(false);
@@ -1280,7 +1315,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   const canGoBack = navHistoryIndex > 0;
   const canGoForward = navHistoryIndex < navHistory.length - 1;
   const showFloatingAgentPill =
-    !embedded && !mobile && workspaceMode === 'studio' && turns.length > 0 && rightPaneCollapsed;
+    headerVisible && !compactHeader && !chat?.minimal && workspaceMode === 'studio' && turns.length > 0 && rightPaneCollapsed;
 
   const handleHeaderToggleLiveCall = async () => {
     // Guard before the first await and release in `finally`, covering draft
@@ -1311,13 +1346,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
       await toggleStoreLiveCall({
         binding,
         agentId: activeThread?.agentId || leadAgentId || 'voxy-lead',
-        sessionId,
-        model: modelCatalog.currentModel || undefined,
-        effort: modelCatalog.currentEffort || undefined,
-        modelLabel:
-          modelCatalog.models.find((m) => m.value === modelCatalog.currentModel)?.label ||
-          modelCatalog.currentModel ||
-          undefined,
+        ...liveChatOptions(sessionId),
         context: `Agent: ${agentDisplayName}`,
       }).catch((err: unknown) => {
         showToast(err instanceof Error ? err.message : String(err));
@@ -1427,27 +1456,30 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   }, []);
 
   return (
-    <main data-conversation-start={showWelcome && !embedded && !bottomDock ? true : undefined}
+    <main ref={paneRef} data-conversation-start={showWelcome && !embedded && !bottomDock ? true : undefined}
+      data-creative-home={landing || undefined}
       data-session-id={activeSessionId || undefined}
       data-session-draft={activeThread?.isDraft ? 'true' : 'false'}
       className="dcc-chat-pane flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
       {/* Mode-Aware Top Header: Muse Minimal | Grok Bots Identity | Engineering Thread Bar */}
-      {embedded || mobile ? null : effectiveLayout.minimalPersonalHeader ? (
+      {!headerVisible ? null : effectiveLayout.minimalPersonalHeader || compactHeader ? (
         <header className="dcc-chat-header grid h-[48px] shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1.5 border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
           {/* Left: Clean Sidebar Toggle + Back to Main Chat when inside a Side Chat */}
           <div className="flex shrink-0 items-center gap-1">
             {sidebarCollapsed && (
               <button
                 type="button"
+                data-sidebar-toggle
                 onClick={toggleSidebar}
-                title="展开侧边栏 (Ctrl+B)"
-                aria-label="展开侧边栏"
+                onMouseDown={event => event.preventDefault()}
+                title={t('conversationNav.open') + ' (Ctrl+B)'}
+                aria-label={t('conversationNav.open')}
                 className="grid h-[28px] w-[28px] shrink-0 place-items-center rounded-[7px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
                 <PanelLeft size={14.5} />
               </button>
             )}
-            {isSideChat && (
+            {isSideChat && !landing && (
               <button
                 type="button"
                 onClick={() => void selectThread(personalSessionId)}
@@ -1476,6 +1508,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
               <button
                 type="button"
                 onClick={() => void startFreshSession(activeThread.id)}
+                aria-label={t('chat.startFreshBtn', 'Start Fresh')}
                 title={t('chat.startFreshTooltip', 'Start Fresh — reset engine context while keeping history (Ctrl+Shift+K)')}
                 className="hidden h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[12px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] md:inline-flex"
               >
@@ -1506,13 +1539,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
 
             <button
               type="button"
-              onClick={() => {
-                if (rightPaneCollapsed) {
-                  openArtifactTab();
-                } else {
-                  toggleRightPane();
-                }
-              }}
+              onClick={toggleRightPane}
               title={rightPaneCollapsed ? '展开右侧面板 (Ctrl+\\)' : '收起右侧面板 (Ctrl+\\)'}
               aria-label={rightPaneCollapsed ? '展开右侧面板' : '收起右侧面板'}
               className={`grid h-[28px] w-[28px] shrink-0 place-items-center rounded-[7px] transition-colors ${
@@ -1531,6 +1558,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             {sidebarCollapsed && (
               <button
                 type="button"
+                data-sidebar-toggle
                 onClick={toggleSidebar}
                 title="展开 Bots 名册侧栏 (Ctrl+B)"
                 className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
@@ -1701,7 +1729,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             <SurfaceIconButton
               active={callActive}
               badgeDot={callActive ? 'connected' : null}
-              disabled={livePhase === 'connecting'}
+              disabled={livePhase === 'connecting' || (voiceListening && !callActive)}
               onClick={() => void handleHeaderToggleLiveCall()}
               ariaLabel={callActive ? '结束实时语音通话' : '开启实时语音通话'}
               title={livePhase === 'connecting' ? '实时语音通话连接中…' : callActive ? '实时语音通话中 · 点击挂断' : '开启实时语音通话（支持通话中切换环境）'}
@@ -1839,13 +1867,14 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
           </div>
         </header>
       ) : (
-        <header className="grid h-[64px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-[var(--dcc-divider)] px-3 select-none sm:h-[70px] sm:px-4">
-          <div className="flex min-w-0 items-center gap-2">
+        <header className="grid h-[64px] shrink-0 grid-cols-[1fr_minmax(0,auto)_1fr] items-center gap-2 border-b border-[var(--dcc-divider)] px-3 select-none sm:h-[70px] sm:px-4">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={toggleSidebar}
+              aria-label={sidebarCollapsed ? '展开对话侧栏' : '收起对话侧栏'}
               title={sidebarCollapsed ? '展开侧栏 (Ctrl+B)' : '收起侧栏 (Ctrl+B)'}
-              className={`inline-flex h-[30px] items-center gap-1.5 rounded-[9px] border px-2.5 text-[12px] font-medium transition-colors ${
+              className={`inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] border px-2.5 text-[12px] font-medium transition-colors ${
                 !sidebarCollapsed
                   ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
                   : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
@@ -1865,10 +1894,12 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
           <button
             type="button"
             onClick={() => setAgentProfileOpen(!agentProfileOpen)}
+            aria-label={`${t('chatMenu.profile')} · ${agentDisplayName}`}
+            aria-expanded={agentProfileOpen}
             title={`${agentDisplayName} · 点击展开个人智能体面板`}
-            className="group flex items-center justify-center gap-2.5 rounded-full px-3 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
+            className="group flex min-w-0 items-center justify-center gap-2.5 whitespace-nowrap rounded-full px-3 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
           >
-            <span className="relative">
+            <span className="relative shrink-0">
               <span
                 className={`grid h-[46px] w-[46px] place-items-center overflow-hidden rounded-full border bg-[var(--dcc-card)] transition-colors duration-200 ${
                   agentProfileOpen
@@ -1887,13 +1918,13 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
               />
             </span>
 
-            <span className="flex flex-col items-start text-left">
-              <span className="inline-flex items-center gap-0.5 text-[12.5px] font-semibold leading-tight tracking-[-0.01em] text-[var(--dcc-text)]">
-                <span>{agentDisplayName}</span>
-                <ChevronDown size={11} className="text-[var(--dcc-muted)]" />
+            <span className="flex min-w-0 flex-col items-start text-left">
+              <span className="inline-flex min-w-0 max-w-full items-center gap-2 text-[12.5px] font-semibold leading-tight tracking-[-0.01em] text-[var(--dcc-text)]">
+                <span className="min-w-0 flex-1 truncate">{agentDisplayName}</span>
+                <ChevronDown size={11} className="shrink-0 text-[var(--dcc-muted)]" />
               </span>
               {museStatus ? (
-                <span data-testid="voxy-muse-micro-status" className="mt-0.5 inline-flex">
+                <span data-testid="voxy-muse-micro-status" className="mt-0.5 inline-flex min-w-0 max-w-full truncate">
                   <AgentPresenceStatus
                     phase={museStatus.phase}
                     detail={museStatus.label}
@@ -1901,7 +1932,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                   />
                 </span>
               ) : (
-                <span className="mt-0.5 text-[10.5px] leading-tight text-[var(--dcc-muted)]">
+                <span className="mt-0.5 min-w-0 max-w-full truncate text-[10.5px] leading-tight text-[var(--dcc-muted)]">
                   在线待命
                 </span>
               )}
@@ -1913,19 +1944,18 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
               type="button"
               onClick={() => setRailView('memory')}
               title="跨端互通记忆 (MEMORY.md)"
-              className="hidden h-[28px] items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[11px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] sm:inline-flex"
+              aria-label={memoryCount ? `${memoryLabel} · ${memoryCount}` : memoryLabel}
+              className="hidden h-[28px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[11px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] sm:inline-flex"
             >
               <BookOpen size={11.5} />
-              <span>
-                {personalMemoryGauge ? `${personalMemoryGauge.lines}/200` : '记忆'}
-              </span>
+              <span>{memoryCount ?? memoryLabel}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setBotDrawerAgentId('voxy-lead')}
               title="飞书 / 钉钉机器人通道"
-              className="hidden h-[28px] items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] md:inline-flex"
+              className="hidden h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] md:inline-flex"
             >
               <Link2 size={12} />
               <span>频道</span>
@@ -1934,8 +1964,9 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             <button
               type="button"
               onClick={toggleRightPane}
+              aria-label={rightPaneCollapsed ? '展开右侧内置容器' : '收起右侧内置容器'}
               title={rightPaneCollapsed ? '展开右侧内置容器' : '收起右侧内置容器'}
-              className={`inline-flex h-[28px] items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors ${
+              className={`inline-flex h-[28px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] font-medium transition-colors ${
                 !rightPaneCollapsed
                   ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
                   : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
@@ -1948,8 +1979,12 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
         </header>
       )}
 
-      {/* Single Infinite Personal Conversation Stream (Fluid Responsive Widths + ZERO Horizontal Scrollbar!) */}
-      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* Keep the same transcript, composer and input nodes through all layout changes. */}
+      <div className="dcc-chat-body contents">
+      {landing && !chat.minimal && (
+        <ComposerSnow background empty={!composerText && !callActive && !isAgentActive} />
+      )}
+      <div className="dcc-transcript relative flex min-h-0 flex-1 flex-col overflow-hidden">
         {/* Floating Dynamic Agent Avatar Pill perched calmly above the thread */}
         {showFloatingAgentPill && (
           <FloatingAgentPill
@@ -2039,7 +2074,8 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
 
           {showWelcome && (
             <div className="dcc-chat-welcome">
-              <HomeQuestions portrait={<AssistantAvatar {...appearance} state="idle" size={32} animate />} />
+              <HomeQuestions landing={landing ? (chat.minimal ? 'minimal' : 'standard') : undefined}
+                portrait={<AssistantAvatar {...appearance} state="idle" size={32} animate={!landing || !composerText} />} />
             </div>
           )}
 
@@ -2099,10 +2135,13 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
       </div>
       </div>
 
-      {turns.length > 0 && <ProactiveAgentCardStrip />}
+      {turns.length > 0 && !chat?.minimal && <ProactiveAgentCardStrip />}
 
       {/* Bottom Calm Composer */}
-      <HybridComposer dccPickerRequest={dccPickerRequest} embedded={embedded} submitMode={submitMode} bottomDock={bottomDock} />
+      <HybridComposer dccPickerRequest={dccPickerRequest} embedded={embedded} submitMode={submitMode}
+        bottomDock={bottomDock} home={landing} minimal={chat?.minimal} />
+      {landing && !chat.minimal && <HomeActions />}
+      </div>
     </main>
   );
 }

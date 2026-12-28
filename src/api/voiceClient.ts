@@ -75,7 +75,11 @@ export interface DictationFinalMeta {
 
 const inactive: DictationSession = { stop: async () => {} };
 const WEB_STOP_TIMEOUT_MS = 1500;
-const NATIVE_STOP_TIMEOUT_MS = 2500;
+// The Windows process has a four-second finish deadline. Allow delivery of
+// its terminal event, but bound a lost invoke or a dropped bridge message.
+const NATIVE_STOP_TIMEOUT_MS = 5000;
+const NATIVE_START_TIMEOUT_MS = 12_000;
+const RECORDER_STOP_TIMEOUT_MS = 2500;
 
 function isTauriRenderer(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -93,92 +97,93 @@ async function startNativeWindowsDictation(options: {
     import('@tauri-apps/api/core'),
     import('@tauri-apps/api/event'),
   ]);
+  const { signal, locale } = options;
+  if (signal?.aborted) return inactive;
   const sessionId = `composer_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   let finalText = '';
   let ended = false;
-  let stopRequested = false;
-  let resolveEnded = () => {};
-  const endedPromise = new Promise<void>((resolve) => {
-    resolveEnded = resolve;
-  });
+  let finishing = false;
+  let ready = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let complete!: () => void;
+  const done = new Promise<void>(resolve => { complete = resolve; });
+  const cancel = () => { void invoke('cancel_native_voice', { sessionId }).catch(() => undefined); };
+  function close() {
+    ended = true;
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+    try { unlisten(); } catch { /* The host may already be tearing down. */ }
+    complete();
+  }
+  function abort() {
+    if (ended) return;
+    close();
+    cancel();
+  }
+  function fail() {
+    if (ended) return;
+    abort();
+    if (signal?.aborted) return;
+    options.onStatus?.('Windows 本地听写不可用，请检查麦克风权限或重试。');
+    options.onFinal('');
+  }
   const unlisten = await listen<{ session_id?: string; kind?: string; text?: string }>(
     'native-voice',
     ({ payload }) => {
-      if (payload.session_id !== sessionId || ended) return;
-      const kind = payload.kind || '';
-      const text = payload.text || '';
-      if (kind === 'ready') {
-        options.onStatus?.('Windows 本地听写已启动');
-      } else if (kind === 'interim') {
-        options.onPartial(`${finalText} ${text}`.trim());
-      } else if (kind === 'final') {
-        finalText = `${finalText} ${text}`.trim();
-        options.onPartial(finalText);
-      } else if (kind === 'error') {
-        options.onStatus?.(`Windows 本地听写不可用：${text || '未知错误'}`);
-        resolveEnded();
-        cleanup();
-        options.onFinal('', {
-          provider: 'windows-speech',
-          source: 'web_speech',
-          locale: options.locale,
-        });
-      } else if (kind === 'ended') {
-        resolveEnded();
-        if (!stopRequested) {
-          options.onStatus?.('Windows 本地听写已结束，请检查系统语音设置。');
-          cleanup();
-          options.onFinal(finalText, {
-            provider: 'windows-speech',
-            source: 'web_speech',
-            locale: options.locale,
-          });
-        }
+      if (payload.session_id !== sessionId || ended || signal?.aborted) return;
+      const text = payload.text?.trim() ?? '';
+      switch (payload.kind) {
+        case 'ready':
+          ready = true;
+          if (!finishing) clearTimeout(timer);
+          options.onStatus?.('Windows 本地听写已启动');
+          break;
+        case 'interim':
+          options.onPartial(`${finalText} ${text}`.trim());
+          break;
+        case 'final':
+          finalText = `${finalText} ${text}`.trim();
+          options.onPartial(finalText);
+          break;
+        case 'error':
+          fail();
+          break;
+        case 'ended':
+          close();
+          options.onFinal(finalText, { provider: 'windows-speech', source: 'web_speech', locale });
+          break;
       }
     },
   );
 
-  const cleanup = () => {
-    if (ended) return;
-    ended = true;
-    unlisten();
-    options.signal?.removeEventListener('abort', abort);
-  };
-  const abort = () => {
-    void invoke('cancel_native_voice', { sessionId }).catch(() => undefined);
-    cleanup();
-  };
-  options.signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) {
+    close();
+    return inactive;
+  }
+  async function register() {
+    await invoke('start_native_voice', { sessionId, language: localeToBcp47(locale) });
+    // The cancel command can arrive before a delayed start registers.
+    if (ended) cancel();
+  }
+  signal?.addEventListener('abort', abort, { once: true });
   try {
-    await invoke('start_native_voice', {
-      sessionId,
-      language: localeToBcp47(options.locale),
-    });
+    if (!ready) timer = setTimeout(fail, NATIVE_START_TIMEOUT_MS);
+    await Promise.race([register(), done]);
   } catch {
-    cleanup();
+    if (ended) return inactive;
+    abort();
     return null;
   }
-
+  if (ended) return inactive;
   return {
-    stop: async () => {
-      if (ended) return;
-      stopRequested = true;
-      try {
-        await invoke('finish_native_voice', { sessionId });
-        await Promise.race([
-          endedPromise,
-          new Promise<void>((resolve) => setTimeout(resolve, NATIVE_STOP_TIMEOUT_MS)),
-        ]);
-      } catch {
-        await invoke('cancel_native_voice', { sessionId }).catch(() => undefined);
-      } finally {
-        cleanup();
+    stop: () => {
+      if (!ended && !finishing) {
+        finishing = true;
+        clearTimeout(timer);
+        timer = setTimeout(fail, NATIVE_STOP_TIMEOUT_MS);
+        void invoke('finish_native_voice', { sessionId }).catch(fail);
       }
-      options.onFinal(finalText, {
-        provider: 'windows-speech',
-        source: 'web_speech',
-        locale: options.locale,
-      });
+      return done;
     },
   };
 }
@@ -229,13 +234,20 @@ async function openRecorder(signal: AbortSignal | undefined, onFailure: () => vo
     recorder.start();
     signal?.addEventListener('abort', cancel, { once: true });
     return async () => {
+      let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
         if (recorder.state !== 'inactive') {
+          timeout = setTimeout(() => {
+            failed = true;
+            cancel();
+            if (!signal?.aborted) onFailure();
+          }, RECORDER_STOP_TIMEOUT_MS);
           recorder.stop();
           await stopped;
         }
         return failed || signal?.aborted ? null : new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
       } finally {
+        clearTimeout(timeout);
         signal?.removeEventListener('abort', cancel);
         release();
       }
@@ -319,6 +331,7 @@ export async function startVoiceDictation(options: {
   if (engine !== 'webspeech') {
     const native = await startNativeWindowsDictation(options).catch(() => null);
     if (native) return native;
+    if (signal?.aborted) return inactive;
   }
 
   const SpeechCtor = findSpeechRecognition();
@@ -380,8 +393,11 @@ export async function startVoiceDictation(options: {
     };
   }
 
-  const native = await startNativeWindowsDictation(options).catch(() => null);
-  if (native) return native;
+  if (engine === 'webspeech') {
+    const native = await startNativeWindowsDictation(options).catch(() => null);
+    if (native) return native;
+    if (signal?.aborted) return inactive;
+  }
 
   onStatus?.('Speech recognition unavailable: connect a microphone or configure OpenAI Audio key.');
   onFinal('');

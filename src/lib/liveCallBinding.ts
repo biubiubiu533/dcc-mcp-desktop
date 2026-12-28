@@ -10,6 +10,7 @@ type Selection = Parameters<typeof captureDccRun>[0] & {
 
 export interface CallBinding {
   dccTarget?: LiveDccTarget;
+  targetAvailable?: () => boolean;
   stillCurrent: (sessionId: string | null | undefined) => boolean;
 }
 
@@ -35,6 +36,11 @@ export function captureCallBinding(snapshot: () => Selection): CallBinding | nul
   const threadId = before.activeThreadId;
   return {
     dccTarget,
+    // A bound call can stay on its original host while the user browses
+    // elsewhere. Revalidate the captured registration, not the new selection.
+    targetAvailable: () => target.kind !== 'online' || sameDccTarget(target, resolveDccRun({
+      refs: [], target: { kind: 'instance', binding: target.binding },
+    }, snapshot().instances)),
     stillCurrent(sessionId) {
       const current = snapshot();
       if (!sameDccTarget(target, resolveSelection(current))) return false;

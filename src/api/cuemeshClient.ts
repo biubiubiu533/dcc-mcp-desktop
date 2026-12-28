@@ -432,12 +432,13 @@ export class CueMeshClient {
   }
 
   /** Resolves the canonical endpoint+account pair for private display isolation. */
-  async getDisplayAccountScope(): Promise<{ revision: number; account: string } | null> {
+  async getDisplayAccountScope(): Promise<{ revision: number; account: string; userId?: string } | null> {
     const resolved = await this.resolveEndpointAccount();
     if (!resolved) return null;
     return {
       revision: resolved.revision,
       account: JSON.stringify([resolved.origin, resolved.userId]),
+      userId: resolved.userId,
     };
   }
 

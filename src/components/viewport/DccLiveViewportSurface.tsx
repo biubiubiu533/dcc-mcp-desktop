@@ -28,6 +28,7 @@ import {
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { getDccViewportStreamUrlNative } from '../../api/workbenchCommands';
 import { DccBrandLogo } from '../DccBrandLogo';
+import { ViewportSources, type ViewportSource } from './ViewportSources';
 import { ViewportBuddyOverlay, type ViewportOverlayBounds } from './ViewportBuddyOverlay';
 import { ViewportSnipOverlay, type SnipSessionTarget } from './ViewportSnipOverlay';
 import {
@@ -64,19 +65,12 @@ import type {
   RightTab,
 } from '../../types/workbench';
 
-interface DccChoiceItem {
-  key: string;
-  dccApp: string;
-  pid?: number;
+interface DccChoiceItem extends ViewportSource {
   parentPid?: number;
   port?: string;
   protocol?: string;
   endpointUrl?: string;
   instanceType: DccInstanceType;
-  label: string;
-  scene?: string;
-  online: boolean;
-  mcpConnected: boolean;
 }
 
 type ViewportFpsPreset = 24 | 30 | 60;
@@ -1344,57 +1338,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     >
       {/* Unified Minimalist Single-Row Studio Header */}
       <div className="relative z-30 flex h-[34px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2.5 text-[11px] select-none">
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-          {dccChoices.length === 0 ? (
-            <span
-              data-testid="viewport-standby-status"
-              className="inline-flex h-[24px] shrink-0 items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[10.5px] whitespace-nowrap text-[var(--dcc-muted)]"
-            >
-              <Monitor size={11} className="shrink-0 opacity-75" />
-              <span>监看墙待机 · 0 实例在线</span>
-            </span>
-          ) : (
-            dccChoices.map((choice) => {
-              const active =
-                choice.dccApp === targetDcc &&
-                (choice.pid == null || targetPid == null || choice.pid === targetPid);
-              return (
-                <button
-                  key={choice.key}
-                  type="button"
-                  data-dcc-pid={choice.pid ?? ''}
-                  onClick={() =>
-                    openDccLiveViewportTab(
-                      choice.dccApp,
-                      choice.pid ? `${choice.label} #${choice.pid}` : `${choice.label} 实时视口`,
-                      choice.pid,
-                    )
-                  }
-                  title={
-                    choice.scene
-                      ? `${choice.label}${choice.pid ? ` (PID ${choice.pid})` : ''} · ${choice.scene}`
-                      : `${choice.label}${choice.pid ? ` (PID ${choice.pid})` : ''}`
-                  }
-                  className={`inline-flex h-[24px] shrink-0 items-center gap-1.5 rounded-full border px-2 text-[11px] whitespace-nowrap transition-colors ${
-                    active
-                      ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                      : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-secondary)]'
-                  }`}
-                >
-                  <DccBrandLogo dccApp={choice.dccApp} size={12} />
-                  <span>{choice.label}</span>
-                  {choice.online && (
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        choice.mcpConnected ? 'bg-[var(--dcc-connected)]' : 'bg-[var(--dcc-deferred)]'
-                      }`}
-                    />
-                  )}
-                </button>
-              );
-            })
-          )}
-        </div>
+        <ViewportSources choices={dccChoices} activeKey={activeSingleChoice?.key} onSelect={openDccLiveViewportTab} />
 
         <div className="flex shrink-0 items-center gap-1.5">
           {/* Dynamic Multi-Screen Monitor Wall Selector: Auto / 1 / 2 / 4 / 8 / 16 / 24 */}

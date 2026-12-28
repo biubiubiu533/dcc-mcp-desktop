@@ -31,22 +31,35 @@ export function projectCounts(
   return [...projects.values()];
 }
 
+export function relatedIssues(entry: WorkNeedsYouItem, items: readonly WorkItem[]) {
+  if (entry.trackerId) {
+    const sameSource = scopeItems(items, entry.trackerId);
+    const exact = sameSource.filter((issue) => issue.externalBindings?.some((binding) =>
+      binding.trackerId === entry.trackerId && binding.externalId === entry.externalId));
+    if (entry.externalId) return exact;
+    items = sameSource;
+  }
+  return entry.sessionId
+    ? items.filter((issue) => issue.boundSessions?.some((binding) => binding.sessionId === entry.sessionId))
+    : [];
+}
+
 export function scopeRelations(
   items: readonly WorkItem[], prs: readonly WorkItemPrRow[],
   inbox: readonly WorkNeedsYouItem[], source: string, project: string,
+  allItems: readonly WorkItem[] = items,
 ) {
   const matching = project === 'all' ? items : items.filter((item) => item.project === project);
-  const ids = new Set(matching.map((item) => item.id));
-  const sessions = new Set(matching.flatMap((item) => item.boundSessions?.map((s) => s.sessionId) ?? []));
-  const unfiltered = source === 'all' && project === 'all';
+  const ids = new Map(matching.map((item) => [item.id, item.project]));
   return {
     items: matching,
-    prs: unfiltered ? prs : prs.filter((pr) => ids.has(pr.issueId)),
+    // Never join a review by project name. Two accounts may both have a project called Film.
+    prs: prs.filter((pr) => ids.has(pr.issueId) && (!pr.project || pr.project === ids.get(pr.issueId))),
     inbox: inbox.filter((entry) => {
-      if (unfiltered) return true;
       if (entry.trackerId && source !== 'all' && source !== entry.trackerId) return false;
-      if (project !== 'all') return !!entry.sessionId && sessions.has(entry.sessionId);
-      return entry.trackerId ? source === entry.trackerId : source === 'local';
+      const related = relatedIssues(entry, allItems);
+      if (related.length) return related.some((issue) => ids.has(issue.id));
+      return project === 'all' && (source === 'all' || source === (entry.trackerId || 'local'));
     }),
   };
 }

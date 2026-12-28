@@ -160,6 +160,8 @@ export function OnboardingWizardModal() {
     setRailView,
     openDccSetupDrawer,
   } = useWorkbenchStore();
+  const minimal = useWorkbenchStore(state => state.layoutOverrides.chatLayout === 'minimal');
+  const updateLayout = useWorkbenchStore(state => state.updateLayoutOverride);
 
   useOverlayOcclusion(wizardOpen);
 
@@ -176,7 +178,7 @@ export function OnboardingWizardModal() {
         } else {
           closeWizard('completed');
           setRailView('home');
-          if (tutorialsEnabled !== false && !microTourCompleted) startMicroTour(1);
+          if (!minimal && tutorialsEnabled !== false && !microTourCompleted) startMicroTour(1);
         }
       } else if (event.key === 'Escape') {
         event.preventDefault();
@@ -185,7 +187,7 @@ export function OnboardingWizardModal() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [wizardOpen, wizardStep, setWizardStep, closeWizard, setRailView, startMicroTour, tutorialsEnabled, microTourCompleted]);
+  }, [wizardOpen, wizardStep, setWizardStep, closeWizard, setRailView, startMicroTour, tutorialsEnabled, microTourCompleted, minimal]);
 
   const dccChoices = useMemo(() => {
     const onlineApps = new Set(instances.filter(item => item.online === true).map((i) => i.dccApp.toLowerCase()));
@@ -224,7 +226,7 @@ export function OnboardingWizardModal() {
     } else {
       closeWizard('completed');
       setRailView('home');
-      if (tutorialsEnabled !== false && !microTourCompleted) startMicroTour(1);
+      if (!minimal && tutorialsEnabled !== false && !microTourCompleted) startMicroTour(1);
     }
   };
 
@@ -298,9 +300,9 @@ export function OnboardingWizardModal() {
                 </p>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-3 sm:grid-cols-3">
                 {WORKSPACE_MODE_LIST.map((preset) => {
-                  const active = workspaceMode === preset.id;
+                  const active = !minimal && workspaceMode === preset.id;
                   return (
                     <button
                       key={preset.id}
@@ -342,6 +344,22 @@ export function OnboardingWizardModal() {
                     </button>
                   );
                 })}
+                <button type="button" data-testid="onboarding-mode-minimal" aria-pressed={minimal}
+                  onClick={() => updateLayout({ chatLayout: 'minimal' })}
+                  className={`min-w-0 space-y-2.5 self-stretch rounded-[13px] border p-3 text-left transition-colors ${
+                    minimal ? 'border-[var(--dcc-text)] bg-[var(--dcc-active)]'
+                      : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] hover:border-[var(--dcc-border-strong)]'
+                  }`}>
+                  <span aria-hidden className="flex h-[68px] flex-col justify-center gap-1 rounded-lg border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-5">
+                    <span className="ml-auto h-1.5 w-1/2 rounded-full bg-[var(--dcc-muted)]" />
+                    <span className="h-1.5 w-3/4 rounded-full bg-[var(--dcc-secondary)]" />
+                    <span className="mt-1 h-3 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]" />
+                  </span>
+                  <span className="flex items-center justify-between gap-2 text-sm font-semibold">
+                    {t('chatLayout.minimal')}{minimal && <Check aria-hidden size={14} />}
+                  </span>
+                  <span className="block text-xs leading-5 text-[var(--dcc-secondary)]">{t('chatLayout.description')}</span>
+                </button>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 py-3">
@@ -664,7 +682,7 @@ export function OnboardingWizardModal() {
         </div>
 
         {/* Footer (Orca: Skip on left, Back + Continue Ctrl+Enter on right) */}
-        <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--dcc-divider)] px-7 py-4 sm:px-8">
+        <footer className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--dcc-divider)] px-3 py-4 sm:px-8">
           <button
             type="button"
             data-testid="onboarding-skip-btn"
@@ -695,7 +713,7 @@ export function OnboardingWizardModal() {
               <span>
                 {wizardStep === 4 ? t('guidance.wizard.finish') : t('guidance.wizard.continue')}
               </span>
-              <span className="rounded bg-black/15 px-1.5 py-0.5 font-mono-tabular text-[10.5px] opacity-80">
+              <span className="hidden rounded bg-black/15 px-1.5 py-0.5 font-mono-tabular text-[10.5px] opacity-80 sm:inline">
                 Ctrl ↵
               </span>
             </button>

@@ -1,12 +1,22 @@
-/* Restrict the ornament to the empty composer's upper border. */
+/* The empty home shares the seasonal ornament with the composer's outside edge. */
 .dcc-composer-snow {
   pointer-events: none;
   position: absolute;
-  inset: -19px 24px auto;
+  inset: -24px 24px auto;
   height: 24px;
   overflow: hidden;
-  color: color-mix(in srgb, var(--dcc-text) 82%, var(--dcc-link));
-  filter: drop-shadow(0 2px 5px color-mix(in srgb, var(--dcc-link) 28%, transparent));
+  color: var(--dcc-secondary);
+  opacity: .48;
+}
+.dcc-composer-snow[data-background] {
+  inset: 0;
+  height: auto;
+  z-index: -1;
+  --snow-fall: 72px;
+}
+.dcc-composer-snow[data-snow="festive"] {
+  color: color-mix(in srgb, var(--dcc-text) 70%, var(--dcc-link));
+  opacity: .8;
 }
 .dcc-composer-snow i {
   position: absolute;
@@ -22,31 +32,14 @@
   animation: dcc-buddy-snow 6s ease-in-out infinite;
 }
 @keyframes dcc-buddy-snow {
-  0% { transform: translate3d(-4px, -3px, 0) rotate(0deg) scale(.7); opacity: 0; }
+  0% { transform: translate3d(-4px, -3px, 0) rotate(0deg); opacity: 0; }
   18% { opacity: .78; }
-  58% { transform: translate3d(3px, 10px, 0) rotate(150deg) scale(1); opacity: .62; }
-  100% { transform: translate3d(-1px, 25px, 0) rotate(300deg) scale(.8); opacity: 0; }
+  58% { opacity: .62; }
+  100% { transform: translate3d(4px, var(--snow-fall, 25px), 0) rotate(180deg); opacity: 0; }
 }
-.dcc-composer-box:focus-within .dcc-composer-snow { display: none; }
+.dcc-composer-box:focus-within .dcc-composer-snow,
+.dcc-chat-body:has(textarea:not(:placeholder-shown)) .dcc-composer-snow { display: none; }
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {
   .dcc-composer-snow { display: none; }
-}
-.dcc-snow-switch {
-  display: flex;
-  width: 26px;
-  border-radius: 12px;
-  background: var(--dcc-active);
-  padding: 3px;
-}
-.dcc-snow-switch::before {
-  content: '';
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: currentColor;
-}
-[aria-checked=true] > .dcc-snow-switch {
-  justify-content: flex-end;
-  color: var(--dcc-on-action, var(--dcc-canvas));
-  background: var(--dcc-link);
+  .dcc-composer-snow i { animation: none; }
 }

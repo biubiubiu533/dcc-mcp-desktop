@@ -11,6 +11,17 @@ vi.mock('../../stores/useWorkbenchStore', () => ({ useWorkbenchStore: () => stat
 
 const initialLocale = i18n.language;
 
+it('keeps a partially detected host usable without an adapter or executable inventory', () => {
+  const partial = { dccId: 'gaffer', displayName: 'Gaffer', guidanceSummary: 'Check connection' };
+  const html = render({
+    dccSetupTargetId: 'gaffer',
+    dccSetupStatuses: { gaffer: partial } as unknown as WorkbenchState['dccSetupStatuses'],
+  });
+  expect(html).toContain('Gaffer');
+  expect(html).toContain('Check connection');
+  expect(html).not.toContain('生成安装计划');
+});
+
 function host(dccApp: string, id: string, online = true): BuddyInstance {
   return {
     id, dccApp, online, name: id, version: '', scene: '', protocol: 'mcp', port: '',

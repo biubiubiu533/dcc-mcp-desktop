@@ -7,7 +7,7 @@ it('keeps the visible turn anchored through a prepend, simultaneous stream growt
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   let moved = 0;
   const scroll = Object.assign(new EventTarget(), {
-    scrollTop: 0, scrollHeight: 2400, clientHeight: 500,
+    scrollTop: 0, scrollHeight: 2400, clientHeight: 500, clientWidth: 620,
     getBoundingClientRect: () => ({ top: 48 }),
     querySelectorAll: () => [{
       dataset: { turnAnchor: 'r1' },
@@ -37,6 +37,13 @@ it('keeps the visible turn anchored through a prepend, simultaneous stream growt
     expect(scroll.scrollTop).toBe(2400);
     scroll.scrollTop = 100;
     scroll.dispatchEvent(new Event('scroll'));
+    for (const [width, offset] of [[420, 260], [520, 110], [420, 260], [620, 0]]) {
+      scroll.clientWidth = width;
+      moved = offset;
+      resize();
+      expect(scroll.scrollTop).toBe(100 + offset);
+      scroll.dispatchEvent(new Event('scroll'));
+    }
     act(() => tree.root.findByType('button').props.onClick());
     props.loading = true;
     act(() => tree.update(render()));

@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { actionFields, ASSISTANT_ACTIONS } from './assistantActions';
+import bridge from './cueMeshSurface.json';
+import { MANAGE_SIDEBAR_INPUT_SCHEMA, SIDEBAR_OPERATIONS } from './personalSidebar/contract';
 import {
   getCallableInterfaceActionIds,
   getInterfaceActionById,
@@ -24,6 +27,57 @@ function extractMainWorkbenchActionCases(): string[] {
 }
 
 describe('interfaceActionCatalog', () => {
+  it('only advertises compatible control_desktop_ui operations and request fields', () => {
+    const catalog = resolveInterfaceActionCatalog({
+      cuemeshOnline: true, isMobile: false, supportsRightPane: true,
+      scopedSession: true, sidebarAvailable: true,
+    });
+    expect(catalog.length).toBeLessThanOrEqual(64);
+    expect(bridge.actions.length).toBeLessThanOrEqual(24);
+    expect(catalog.filter(entry => entry.currentlyAvailable).map(entry => entry.id)).toEqual(bridge.actions);
+    const fields = (id: string) => catalog.find(entry => entry.id === id)?.inputs ?? [];
+    expect(fields('open_file').map(field => field.name)).toEqual(['file_path', 'title']);
+    expect(fields('open_artifact').map(field => field.name)).toEqual(['artifact_id', 'title']);
+    expect(fields('open_session_tab').map(field => field.name)).toEqual(['session_id', 'title']);
+    expect(fields('navigate_view')[0].enumValues).toEqual(bridge.views);
+    expect(fields('switch_workspace_mode')[0].enumValues).toEqual(bridge.modes);
+  });
+
+  it('advertises scoped fields exactly and never exposes a local approval over the bridge', () => {
+    const context = { cuemeshOnline: true, isMobile: false, supportsRightPane: true };
+    const ready = { ...context, scopedSession: true, sidebarAvailable: true };
+    const available = resolveInterfaceActionCatalog(ready);
+    const targeted = resolveInterfaceActionCatalog({ ...ready, targetedDispatch: true });
+    expect(targeted.filter(item => item.currentlyAvailable).length).toBeLessThanOrEqual(24);
+    for (const id of [...ASSISTANT_ACTIONS, 'manage_sidebar', 'inspect_diagram']) {
+      expect(targeted.find(item => item.id === id)?.currentlyAvailable).toBe(true);
+    }
+    expect(targeted.find(item => item.id === 'navigate_view')?.inputs[0].enumValues)
+      .toContain('collaboration');
+    for (const id of ASSISTANT_ACTIONS) {
+      const entry = available.find(item => item.id === id);
+      expect(entry?.callable).toBe(true);
+      expect(entry?.currentlyAvailable).toBe(false);
+      expect(entry?.unavailableReason).toBe('targeted_dispatch_unavailable');
+      expect(entry?.inputs.map(field => field.name)).toEqual(actionFields[id]);
+    }
+    const management = available.find(item => item.id === 'manage_sidebar');
+    expect(management?.currentlyAvailable).toBe(false);
+    expect(management?.unavailableReason).toBe('targeted_dispatch_unavailable');
+    expect(available.find(item => item.id === 'inspect_diagram')?.unavailableReason).toBe('bridge_action_unavailable');
+    expect(management?.permission).toBe('user_confirmation');
+    expect(management?.inputSchema).toEqual(MANAGE_SIDEBAR_INPUT_SCHEMA);
+    expect(management?.inputs[0]?.enumValues).toEqual(SIDEBAR_OPERATIONS);
+    expect(management?.inputs.map(input => input.name)).not.toContain('approve');
+    for (const restricted of [context, { ...ready, isMobile: true }, { ...ready, cuemeshOnline: false }]) {
+      for (const entry of resolveInterfaceActionCatalog(restricted)) {
+        if (entry.id in actionFields || entry.id === 'manage_sidebar') expect(entry.currentlyAvailable).toBe(false);
+      }
+    }
+    expect(resolveInterfaceActionCatalog({ ...ready, sidebarAvailable: false })
+      .find(item => item.id === 'manage_sidebar')?.unavailableReason).toBe('profile_unavailable');
+  });
+
   it('publishes a versioned catalog with unique ids and explicit exclusion reasons', () => {
     expect(INTERFACE_ACTION_CATALOG_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
     const ids = INTERFACE_ACTION_CATALOG.map((entry) => entry.id);

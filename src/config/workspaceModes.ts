@@ -55,7 +55,23 @@ type SidebarSection = 'showWork' | 'showFeed' | 'showSpacesShelf' | 'showSideCha
 export type WorkspaceLayoutOverrides = Partial<WorkspaceLayoutConfig> & {
   minimalSidebar?: boolean;
   minimalSections?: Partial<Record<SidebarSection, boolean>>;
+  /** The chat layout is independent of workspace mode and sidebar section filters. */
+  chatLayout?: 'standard' | 'minimal';
+  showChatHeader?: boolean;
+  minimalSidebarOpen?: boolean;
+  minimalRightPaneOpen?: boolean;
+  minimalHeaderOpen?: boolean;
 };
+
+export function chatChrome(layout: WorkspaceLayoutConfig, overrides: WorkspaceLayoutOverrides) {
+  const minimal = overrides.chatLayout === 'minimal';
+  return {
+    minimal,
+    sidebarOpen: minimal ? overrides.minimalSidebarOpen === true : layout.defaultSidebarOpen,
+    rightPaneOpen: minimal ? overrides.minimalRightPaneOpen === true : layout.defaultRightPaneOpen,
+    headerOpen: minimal ? overrides.minimalHeaderOpen === true : overrides.showChatHeader !== false,
+  };
+}
 
 export function personalSidebar(overrides: WorkspaceLayoutOverrides) {
   const normal = resolveEffectiveLayoutConfig('muse', overrides);

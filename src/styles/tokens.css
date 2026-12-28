@@ -77,6 +77,50 @@ html.dcc-theme-switching *::after {
   --av-agent-range-fill: var(--dcc-brand-cyan);
 }
 
+/* The shared diagram component uses its own token names for SVG and source views. */
+[data-mermaid-block] .av-diagram-card {
+  --av-text: var(--dcc-text);
+  --av-text-secondary: var(--dcc-text);
+  --av-text-muted: var(--dcc-secondary);
+  --av-border: var(--dcc-border-strong);
+  --av-accent: var(--dcc-link);
+  --av-hover: var(--dcc-hover);
+  --av-surface-subtle: var(--dcc-card);
+  --av-diagram-bg: var(--dcc-inset);
+  --av-diagram-node-bg: var(--dcc-card);
+  --av-diagram-node-border: var(--dcc-border-strong);
+  --av-diagram-edge: var(--dcc-secondary);
+  --av-font-mono: var(--dcc-font-mono);
+  --av-font-sans: var(--dcc-font-sans);
+}
+
+/* The expanded viewer is a fixed descendant, so its card cannot be a containing block. */
+[data-mermaid-block] .av-diagram-card:has(.av-diagram-lightbox) {
+  contain: none;
+  overflow: visible;
+}
+
+[data-mermaid-block] .av-diagram-lightbox-panel {
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 48px);
+  border-color: var(--dcc-border-strong);
+  background: var(--dcc-popover);
+  box-shadow: var(--dcc-shadow-pop);
+}
+
+[data-mermaid-block] .av-diagram-toolbar {
+  flex-wrap: wrap;
+}
+
+[data-mermaid-block] .av-diagram-actions {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+[data-mermaid-block] .av-diagram-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 /* Inherit the matching foreground and background from the same Desktop palette. */
 html[data-theme] .av-agent-wt-btn[data-primary="true"],
 html[data-theme] .av-agent-onb-btn[data-primary="true"] {
@@ -89,6 +133,18 @@ html[data-theme] .av-agent-onb-code {
   color: var(--dcc-text);
 }
 
+html[data-theme] .av-agent-deliv-popover {
+  max-width: calc(100vw - 24px);
+  max-height: min(26rem, calc(100vh - 72px));
+}
+
+@media (max-width: 1180px) {
+  html[data-theme] .av-agent-deliv-popover {
+    position: fixed;
+    inset: 48px 12px auto;
+    margin-inline: auto;
+  }
+}
 * {
   box-sizing: border-box;
 }

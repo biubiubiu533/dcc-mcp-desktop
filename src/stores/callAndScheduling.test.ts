@@ -810,6 +810,9 @@ describe('Live call environment switching, automated voice loop & thread schedul
       const wire = vi.fn(async (url: string, init: RequestInit) => {
         if (init.method === 'POST') return new Response('{"accepted":true}', { status: 202 });
         if (url.endsWith('after=0')) return new Response(progress);
+        if (url.endsWith('/sessions/call')) {
+          return Response.json({ callId: 'call', sessionId: 'session', model: 'resumed', lastSeq: 3 });
+        }
         return new Response(progress +
           'id: 2\nevent: live.interrupted\ndata: {"runId":"a","transport":"client_managed"}\n\n' +
           'id: 3\nevent: live.reply.done\ndata: {"runId":"a","cancelled":true,"text":"Stopped"}\n\n');
@@ -831,13 +834,14 @@ describe('Live call environment switching, automated voice loop & thread schedul
         await vi.advanceTimersByTimeAsync(500);
         expect(state()).toMatchObject({ phase: 'live', interruptStatus: 'stopped', caption: 'Stopped' });
         expect(state().transcriptTurns.map((turn) => turn.text)).toEqual(['Stopped']);
+        expect(state().activeModel).toBe('resumed');
         expect(voice.sentEvents).toEqual([]);
         expect(voice.fakeTrack.stop).not.toHaveBeenCalled();
         expect(remove).not.toHaveBeenCalled();
         await state().hangUp();
         await vi.advanceTimersByTimeAsync(30000);
-        expect(wire.mock.calls.map(([url, init]) => [init.method, url.split('/call/')[1]])).toEqual([
-          ['GET', 'events?after=0'], ['POST', 'interrupt'], ['GET', 'events?after=1'],
+        expect(wire.mock.calls.map(([url, init]) => [init.method, url.split('/sessions/')[1]])).toEqual([
+          ['GET', 'call/events?after=0'], ['POST', 'call/interrupt'], ['GET', 'call/events?after=1'], ['GET', 'call'],
         ]);
       } finally {
         vi.useRealTimers();

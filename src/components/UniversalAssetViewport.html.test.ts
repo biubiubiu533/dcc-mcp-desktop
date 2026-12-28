@@ -23,6 +23,28 @@ function makeHtmlFile(overrides: Partial<LoadedWorkspaceFile> = {}): LoadedWorks
 }
 
 describe('UniversalAssetViewport HTML sandbox isolation', () => {
+  it.each(['/reports/work.html', ''])('keeps a Resource Space report inert with source %j', mediaUrl => {
+    const file = makeHtmlFile({ mediaUrl });
+    const render = (isolatedHtml: boolean) => React.createElement(UniversalAssetViewport, {
+      file, isolatedHtml, studioOrigin: 'http://127.0.0.1:17475',
+      onOpenFile: vi.fn(), onAskAgentToGenerate: vi.fn(),
+    });
+    let view!: ReactTestRenderer;
+    act(() => { view = create(render(false)); });
+    try {
+      const first = view.root.findByType('iframe');
+      expect(first.props.sandbox).toBe('allow-scripts');
+      act(() => { view.update(render(true)); });
+      const frame = view.root.findByType('iframe');
+      expect(frame.props.sandbox).toBe('');
+      expect(frame.props.referrerPolicy).toBe('no-referrer');
+      expect(frame).not.toBe(first);
+      expect(view.root.findByProps({ 'data-testid': 'html-sandbox-badge' }).props.title).toContain('脚本已停用');
+    } finally {
+      act(() => view.unmount());
+    }
+  });
+
   it('switches a static report from a validated URL to isolated text when the source changes', () => {
     const content = '<h1>Approved shot</h1>';
     let view!: ReactTestRenderer;

@@ -15,14 +15,9 @@ import {
   type WorkItem as AgentWorkItem,
   type WorkItemArtifactLink,
   type WorkItemPendingApproval,
-  type WorkItemPrRow,
   type WorkItemSessionBinding,
-  type WorkItemStatus,
-  type WorkNeedsYouItem,
-  type WorkProjectSummary,
   type WorkSyncPreview,
   type WorkTrackerLabels,
-  type WorkTrackerSource,
   type WorkTrackerTab,
 } from '@auroraview/agent-ui/work-tracker';
 import {
@@ -32,28 +27,24 @@ import {
   dispatchIssueAgent,
   dispatchTrackerItem,
   getIssue,
-  getNeedsYouInbox,
   importExternalIssue,
   linkPrToIssue,
-  listIssuePrs,
-  listIssues,
   listTrackerItems,
-  listWorkTrackers,
   patchIssue,
   syncIssue,
   transitionTrackerItem,
   unlinkPrFromIssue,
-  type IssueProjectSummary,
-  type IssuePrRow,
   type IssueRecord,
-  type NeedsYouInboxResponse,
   type WorkItem as ExternalTrackerItem,
-  type WorkTrackerSummary,
 } from '../../api/cuemeshNextClient';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { CollaborationSidebar } from './collaboration/CollaborationSidebar';
-import { projectCounts, scopeItems, scopeRelations } from './collaboration/scope';
+import {
+  authorizedIssue, connected, emptyCollaboration, loadCollaborationData,
+  mapIssueToAgentWorkItem, projectCollaboration,
+} from './collaboration/data';
+import { useCollaborationNavigation, type CollaborationIntent } from './collaboration/navigation';
 import { useNavigationLabels } from './navigationLabels';
 import './collaboration/workspace.css';
 
@@ -127,111 +118,13 @@ const ZH_WORK_TRACKER_LABELS: Partial<WorkTrackerLabels> = {
   prUrlPlaceholder: 'PR URL (可选)',
 };
 
-function toAgentWorkStatus(raw: string): WorkItemStatus {
-  const normalized = (raw || '').toLowerCase();
-  if (normalized === 'not_started' || normalized === 'todo' || normalized === 'backlog') {
-    return 'todo';
-  }
-  if (normalized === 'in_progress' || normalized === 'doing' || normalized === 'active') {
-    return 'in_progress';
-  }
-  if (normalized === 'review' || normalized === 'in_review') {
-    return 'in_review';
-  }
-  if (normalized === 'blocked') {
-    return 'blocked';
-  }
-  if (normalized === 'done' || normalized === 'completed' || normalized === 'closed') {
-    return 'done';
-  }
-  if (normalized === 'cancelled' || normalized === 'canceled') {
-    return 'cancelled';
-  }
-  return 'todo';
-}
-
-function mapIssueToAgentWorkItem(
-  issue: IssueRecord,
-  subtaskCountMap: Map<string, number>,
-): AgentWorkItem {
-  const project =
-    (typeof issue.metadata?.project === 'string' && issue.metadata.project) ||
-    issue.folder?.project ||
-    null;
-  return {
-    id: issue.id,
-    key: issue.key,
-    title: issue.title,
-    description: issue.description,
-    kind: issue.kind || 'issue',
-    rawType: issue.raw_type ?? null,
-    parentId: issue.parent_id ?? null,
-    parentKey: issue.parent_key ?? null,
-    subtaskCount: issue.subtask_count ?? subtaskCountMap.get(issue.id) ?? 0,
-    status: toAgentWorkStatus(issue.status_state || issue.raw_status),
-    priority: (issue.priority as AgentWorkItem['priority']) || 'medium',
-    assignee: issue.assignee ?? null,
-    project,
-    dccApp: issue.dcc_app ?? null,
-    labels: issue.labels || [],
-    externalBindings: (issue.external_bindings || []).map((b) => ({
-      trackerId: b.tracker_id,
-      driver: b.driver || b.tracker_id,
-      externalId: b.external_id,
-      externalKey: b.external_key ?? null,
-      url: b.url ?? null,
-      syncDirection: b.sync_direction,
-      syncState: b.sync_state,
-      remoteStatus: b.remote_status ?? null,
-      lastSyncedAt: b.last_synced_at ?? null,
-    })),
-    boundSessions: (issue.bound_sessions || []).map((s) => ({
-      sessionId: s.session_id,
-      parentSessionId: s.parent_session_id ?? null,
-      agentId: s.agent_id,
-      label: s.label ?? null,
-      role: s.role ?? null,
-      relation: s.relation,
-      state: s.state,
-    })),
-    linkedPrs: (issue.linked_prs || []).map((p) => ({
-      id: p.id,
-      repo: p.repo,
-      number: p.number,
-      title: p.title,
-      url: p.url,
-      branch: p.branch ?? null,
-      status: p.status,
-      ciStatus: p.ci_status,
-      linkedAt: p.linked_at,
-    })),
-    linkedArtifacts: (issue.linked_artifacts || []).map((a) => ({
-      outputId: a.output_id,
-      kind: a.kind,
-      title: a.title,
-      path: a.path,
-      previewUrl: a.preview_url ?? null,
-      sessionId: a.session_id ?? null,
-      messageId: a.message_id ?? null,
-    })),
-    comments: (issue.comments || []).map((c) => ({
-      id: c.id,
-      author: c.author,
-      body: c.body,
-      createdAt: c.created_at,
-    })),
-    updatedAt: issue.updated_at,
-  };
-}
-
 export function WorkTrackersAndInboxView({ collaboration = false }: { collaboration?: boolean } = {}) {
   const nav = useNavigationLabels();
   const [source, setSource] = useState('all');
   const [loadError, setLoadError] = useState(false);
   const request = useRef(0);
   const {
-    cuemeshAgents,
-    activeThreadId,
+    cuemeshAgents, activeThreadId, liveRosterRevision, leadAgentId,
     threads,
     openSessionTab,
     openFileInRightPane,
@@ -249,12 +142,13 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  const [sources, setSources] = useState<WorkTrackerSummary[]>([]);
-  const [projects, setProjects] = useState<IssueProjectSummary[]>([]);
-  const [issues, setIssues] = useState<IssueRecord[]>([]);
-  const [prRows, setPrRows] = useState<IssuePrRow[]>([]);
+  const [data, setData] = useState(emptyCollaboration);
+  const { sources, issues } = data;
+  const setIssues = (update: (items: IssueRecord[]) => IssueRecord[]) =>
+    setData((prev) => ({ ...prev, issues: update(prev.issues).filter((issue) => authorizedIssue(issue, prev.sources)) }));
   const [externalItems, setExternalItems] = useState<ExternalTrackerItem[]>([]);
-  const [inbox, setInbox] = useState<NeedsYouInboxResponse | null>(null);
+  const pending = useCollaborationNavigation((state) => state.pending);
+  const [focus, setFocus] = useState<CollaborationIntent | null>(null);
 
   const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
   const [selectedSubtasks, setSelectedSubtasks] = useState<IssueRecord[]>([]);
@@ -277,42 +171,53 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
     [cuemeshAgents],
   );
 
+  useEffect(() => {
+    setData(emptyCollaboration);
+    setExternalItems([]);
+    setSource('all');
+    setProjectFilter('all');
+    setSelectedIssueId(null);
+    setSearchQuery('');
+    setFocus(null);
+  }, [liveRosterRevision, leadAgentId]);
+
+  useEffect(() => {
+    if (!pending) return;
+    useCollaborationNavigation.setState({ pending: null });
+    if (pending.revision !== liveRosterRevision || pending.agentId !== leadAgentId) return;
+    setActiveTab(pending.tab);
+    setSource(pending.source);
+    setProjectFilter(pending.project);
+    setSearchQuery('');
+    setSyncPreview(null);
+    setSelectedIssueId(pending.reviewId ? null : pending.issueId ?? null);
+    setFocus(pending);
+  }, [pending, liveRosterRevision, leadAgentId]);
+
+  useEffect(() => {
+    if (liveRosterRevision == null) return;
+    useCollaborationNavigation.setState({
+      selection: { source, project: projectFilter, revision: liveRosterRevision, agentId: leadAgentId },
+    });
+  }, [source, projectFilter, liveRosterRevision, leadAgentId]);
+
   const serverQuery = searchQuery.includes(':') ? searchQuery.trim() : undefined;
   const loadAll = useCallback(async () => {
     const current = ++request.current;
     setLoadError(false);
     setLoading(true);
     try {
-      const [issuesRes, prsRes, trackersRes, inboxRes] = await Promise.all([
-        listIssues({
-          limit: 200,
-          q: serverQuery,
-        }),
-        listIssuePrs({ limit: 150 }).catch(() => ({ count: 0, items: [] as IssuePrRow[] })),
-        listWorkTrackers().catch(() => ({ count: 0, trackers: [] as WorkTrackerSummary[] })),
-        getNeedsYouInbox(50).catch(() => null),
-      ]);
+      const fresh = await loadCollaborationData(serverQuery);
       if (current !== request.current) return;
-      setIssues(issuesRes.items || []);
-      setProjects(issuesRes.projects || []);
-      setPrRows(prsRes.items || []);
-      const combinedSources: WorkTrackerSummary[] =
-        issuesRes.sources && issuesRes.sources.length > 0
-          ? issuesRes.sources
-          : [
-              { id: 'local', name: 'CueMesh 本地', driver: 'local', enabled: true },
-              ...(trackersRes.trackers || []),
-            ];
-      setSources(combinedSources);
-      setInbox(inboxRes);
-
-      const extTrackers = (trackersRes.trackers || []).filter((t) => t.enabled);
+      setData(fresh);
+      setExternalItems([]);
+      const extTrackers = fresh.sources.filter((t) => t.id !== 'local' && connected(t));
       if (extTrackers.length > 0) {
         const fetched = await Promise.all(
           extTrackers.map(async (tr) => {
             try {
               const r = await listTrackerItems(tr.id, { limit: 30 });
-              return r.items || [];
+              return (r.items || []).filter((item) => item.tracker_id === tr.id);
             } catch {
               return [];
             }
@@ -324,12 +229,15 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
       }
     } catch (err) {
       if (current !== request.current) return;
+      setData(emptyCollaboration);
+      setExternalItems([]);
+      setSelectedIssueId(null);
       setLoadError(true);
       if (!collaboration) showToast(err instanceof Error ? err.message : '加载工单与审批数据失败');
     } finally {
       if (current === request.current) setLoading(false);
     }
-  }, [serverQuery, collaboration, showToast]);
+  }, [serverQuery, collaboration, showToast, liveRosterRevision, leadAgentId, focus]);
 
   useEffect(() => {
     const timer = window.setTimeout(
@@ -341,52 +249,43 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
     return () => { window.clearTimeout(timer); request.current++; };
   }, [loadAll, serverQuery]);
 
+  const { subtaskCountMap, mappedItems, mappedProjects, mappedSources, scoped } = useMemo(
+    () => projectCollaboration(data, source, projectFilter),
+    [data, source, projectFilter],
+  );
+  const selectedItem = scoped.items.find((item) => item.id === selectedIssueId) ?? null;
+  const visibleIssueId = selectedItem?.id;
+
   useEffect(() => {
-    if (!selectedIssueId) {
-      setSelectedApprovals([]);
-      setSelectedSubtasks([]);
-      return;
-    }
+    setSelectedApprovals([]);
+    setSelectedSubtasks([]);
+    if (!visibleIssueId) return;
     let cancelled = false;
-    void getIssue(selectedIssueId)
+    const withdraw = () => {
+      setSelectedIssueId(null);
+      setIssues((prev) => prev.filter((issue) => issue.id !== visibleIssueId));
+    };
+    void getIssue(visibleIssueId)
       .then((res) => {
-        if (!cancelled) {
-          setSelectedApprovals(res.pending_approvals || []);
-          setSelectedSubtasks(res.subtasks || []);
-          setIssues((prev) => prev.map((item) => (item.id === res.issue.id ? res.issue : item)));
-        }
+        if (cancelled) return;
+        if (res.issue.id !== visibleIssueId || !authorizedIssue(res.issue, sources)) return withdraw();
+        setSelectedApprovals(res.pending_approvals || []);
+        setSelectedSubtasks((res.subtasks || []).filter((issue) => authorizedIssue(issue, sources)));
+        setIssues((prev) => prev.map((item) => (item.id === res.issue.id ? res.issue : item)));
       })
-      .catch(() => {});
+      .catch((error) => {
+        if (!cancelled && [401, 403, 404].includes(error?.status)) withdraw();
+      });
     return () => {
       cancelled = true;
     };
-  }, [selectedIssueId]);
-
-  const subtaskCountMap = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const iss of issues) {
-      if (iss.parent_id) {
-        map.set(iss.parent_id, (map.get(iss.parent_id) || 0) + 1);
-      }
-    }
-    return map;
-  }, [issues]);
+  }, [visibleIssueId, sources]);
 
   const rawById = useMemo(() => {
     const map = new Map<string, IssueRecord>();
     for (const iss of issues) map.set(iss.id, iss);
     return map;
   }, [issues]);
-
-  const mappedItems = useMemo<AgentWorkItem[]>(
-    () => scopeItems(issues.map((iss) => mapIssueToAgentWorkItem(iss, subtaskCountMap)), source),
-    [issues, subtaskCountMap, source],
-  );
-
-  const selectedItem = useMemo(
-    () => mappedItems.find((item) => item.id === selectedIssueId) ?? null,
-    [mappedItems, selectedIssueId],
-  );
 
   const mappedSubtasks = useMemo<AgentWorkItem[]>(
     () => selectedSubtasks.map((iss) => mapIssueToAgentWorkItem(iss, subtaskCountMap)),
@@ -401,45 +300,6 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
         summary: a.summary,
       })),
     [selectedApprovals],
-  );
-
-  const mappedPrs = useMemo<WorkItemPrRow[]>(
-    () =>
-      prRows.map((p) => ({
-        id: p.id,
-        repo: p.repo,
-        number: p.number,
-        title: p.title,
-        url: p.url,
-        branch: p.branch ?? null,
-        status: p.status,
-        ciStatus: p.ci_status,
-        linkedAt: p.linked_at,
-        issueId: p.issue_id,
-        issueKey: p.issue_key,
-        issueTitle: p.issue_title,
-        issueStatus: p.issue_status_state ? toAgentWorkStatus(p.issue_status_state) : undefined,
-        project: p.project ?? null,
-      })),
-    [prRows],
-  );
-
-  const mappedProjects = useMemo<WorkProjectSummary[]>(
-    () => projectCounts(mappedItems, source === 'all' ? projects : []),
-    [mappedItems, projects, source],
-  );
-
-  const mappedSources = useMemo<WorkTrackerSource[]>(
-    () =>
-      sources.map((s) => ({
-        id: s.id,
-        name: s.name,
-        driver: s.driver,
-        enabled: s.enabled,
-        defaultProject: s.default_project ?? null,
-        healthStatus: s.health?.status ?? 'online',
-      })),
-    [sources],
   );
 
   const mappedExternalItems = useMemo<WorkExternalItem[]>(() => {
@@ -461,47 +321,6 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
         project: ext.folder?.project ?? null,
       }));
   }, [externalItems, issues, sources, source]);
-
-  const mappedNeedsYou = useMemo<WorkNeedsYouItem[]>(
-    () =>
-      (inbox?.items || []).map((entry) => {
-        if (entry.kind === 'approval') {
-          return {
-            id: entry.id,
-            kind: 'approval',
-            title: entry.title || entry.summary,
-            summary: entry.summary,
-            priority: entry.priority,
-            sessionId: entry.session_id ?? null,
-            createdAt: entry.created_at,
-          };
-        }
-        if (entry.kind === 'tracker_attention') {
-          return {
-            id: `tracker:${entry.tracker_id}:${entry.external_id}`,
-            kind: 'tracker_attention',
-            title: entry.title,
-            summary: entry.agent_session?.state
-              ? `${entry.tracker_id} · ${entry.external_id} (${entry.agent_session.state})`
-              : `${entry.tracker_id} · ${entry.external_id}`,
-            priority: entry.priority,
-            sessionId: entry.agent_session?.session_id ?? null,
-            trackerId: entry.tracker_id,
-            externalId: entry.external_id,
-          };
-        }
-        return {
-          id: entry.id,
-          kind: 'run_failed',
-          title: entry.title,
-          summary: entry.error || entry.agent_id,
-          priority: entry.priority,
-          sessionId: entry.session_id ?? null,
-          createdAt: entry.updated_at,
-        };
-      }),
-    [inbox],
-  );
 
   // CueMesh mutations bridged cleanly from WorkItemsWorkspace callbacks
   const handleCreateItem = async (draft: CreateWorkItemDraft) => {
@@ -866,11 +685,8 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
     }
   };
 
-  const scoped = useMemo(
-    () => scopeRelations(mappedItems, mappedPrs, mappedNeedsYou, source, projectFilter),
-    [mappedItems, mappedPrs, mappedNeedsYou, source, projectFilter],
-  );
   const changeView = (tab: WorkTrackerTab, project?: string) => {
+    setFocus(null);
     setActiveTab(tab);
     if (project !== undefined) setProjectFilter(project);
     setSelectedIssueId(null);
@@ -909,19 +725,24 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
       )}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col" aria-busy={loading}>
         {collaboration && loadError && (
-          <div role="alert" className="flex items-center justify-between gap-2 px-4 py-2 text-sm text-[var(--dcc-warning)]">
+          <div role="alert" className="flex items-center justify-between gap-2 border-l-2 border-[var(--dcc-warning)] bg-[var(--dcc-warning)]/10 px-4 py-2 text-sm text-[var(--dcc-text)]">
             <span>{nav.failed}</span>
             <button type="button" className="h-8 shrink-0 whitespace-nowrap px-2 underline" onClick={() => void loadAll()}>{nav.retry}</button>
           </div>
         )}
+        {(focus?.reviewId || focus?.inboxId) && (
+          <button type="button" className="mx-4 h-8 shrink-0 self-start whitespace-nowrap text-sm text-[var(--dcc-link)]"
+            onClick={() => setFocus(null)}>{ZH_WORK_TRACKER_LABELS.clearFilters}</button>
+        )}
         <WorkItemsWorkspace
           key={source}
           items={mappedItems}
-          prs={collaboration ? scoped.prs : mappedPrs}
+          prs={focus?.reviewId ? scoped.prs.filter((row) =>
+            row.id === focus.reviewId && row.issueId === focus.issueId) : scoped.prs}
           projects={mappedProjects}
           sources={mappedSources}
           externalItems={mappedExternalItems}
-          needsYouItems={collaboration ? scoped.inbox : mappedNeedsYou}
+          needsYouItems={focus?.inboxId ? scoped.inbox.filter((entry) => entry.id === focus.inboxId) : scoped.inbox}
           selectedItem={selectedItem}
           selectedSubtasks={mappedSubtasks}
           selectedPendingApprovals={mappedPendingApprovals}

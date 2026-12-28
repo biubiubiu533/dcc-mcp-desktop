@@ -44,6 +44,15 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // plugin nav is 插件 / Plugins / プラグイン), so text matching is fragile here.
 // A required action that cannot be found must fail the recording instead of
 // silently producing a preview with no interaction.
+async function isSelectorVisible(cdp, selector) {
+  return Boolean(await cdp.evalJs(`(() => {
+    const el = document.querySelector(${JSON.stringify(selector)});
+    if (!el || el.closest('[inert]')) return false;
+    const rect = el.getBoundingClientRect();
+    return Boolean(rect.width && rect.height);
+  })()`));
+}
+
 async function clickSelector(cdp, selector, recordEvent) {
   const target = await cdp.evalJs(`(() => {
     const el = document.querySelector(${JSON.stringify(selector)});
@@ -127,6 +136,11 @@ async function main() {
     recording = true;
     await cdp.send('Page.startScreencast', { format: 'png', everyNthFrame: 1 });
     await sleep(800);
+    // Fresh New Chat opens with the sidebar collapsed; reveal navigation first
+    // when the plugins entry is not yet mounted.
+    if (!(await isSelectorVisible(cdp, '[data-testid="sidebar-nav-plugins"]'))) {
+      await clickSelector(cdp, '[data-sidebar-toggle]', recordEvent);
+    }
     await clickSelector(cdp, '[data-testid="sidebar-nav-plugins"]', recordEvent);
     // Entering the plugins canvas unmounts the chat sidebar, so return to the
     // main conversation through the button rendered inside the plugins view.

@@ -1,5 +1,9 @@
 import { isVoxySkin } from '../../types/workbench';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { version as desktopVersion } from '../../../package.json';
+import { attachPersonalSidebar, isSidebarAvailable, sidebarPanel } from '../../api/manageSidebar';
+import { dispatchScopedAction, scopedSession, type ScopedResult } from './assistant/scopedActions';
+import { inspectContent, verifyAppearance, verifyPanels, verifyReport } from './verifySurface';
 import { registerAppContractReader } from '../../lib/appContract';
 import { installEmbeddedBrowserAgentGlobal } from '../../lib/embeddedBrowserAgent';
 
@@ -32,9 +36,11 @@ import {
   pushClientSurfaceState,
   subscribeClientSurfaceActions,
   type ClientSurfaceSnapshotPayload,
+  type ClientSurfaceActionResultPayload,
+  type SurfaceActionSource,
 } from '../../api/surfaceBridgeClient';
 import {
-  getCallableInterfaceActionIds,
+  isRailView,
   INTERFACE_ACTION_CATALOG_VERSION,
   resolveInterfaceActionCatalog,
 } from '../../lib/interfaceActionCatalog';
@@ -86,6 +92,9 @@ import { useTranslation } from 'react-i18next';
 import type { RailViewId } from '../../types/workbench';
 import PetApp from '../pet/PetApp';
 import { CenterChatPane } from './CenterChatPane';
+import { ChatNavigation } from './ChatNavigation';
+import { useChatLayout } from './useChatLayout';
+import { readWorkbenchPanels, setWorkbenchPanels, useWorkbenchPanels } from './workbenchPanels';
 import { ExternalSessionLiveView } from './ExternalSessionLiveView';
 import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore';
 import { FeedView } from './FeedView';
@@ -142,6 +151,7 @@ function viewportSnapshot() {
 
 export default function MainWorkbench() {
   const { t } = useTranslation();
+  const workbench = useWorkbenchStore();
   const {
     chatFont,
     theme,
@@ -186,7 +196,7 @@ export default function MainWorkbench() {
     instances,
     rightTabs,
     activeRightTabId,
-  } = useWorkbenchStore();
+  } = workbench;
   useCuaNavigation(railView, setRailView);
   const activeExternalSession = useExternalSessionsStore((s) => s.activeSession);
   const closeExternalSession = useExternalSessionsStore((s) => s.closeExternalSession);
@@ -276,28 +286,9 @@ export default function MainWorkbench() {
   // Responsive percentage split (0.28..0.74) + wide preview focus state
   const [rightSplitRatio, setRightSplitRatio] = useState<number>(0.50);
   const [rightExpandedWide, setRightExpandedWide] = useState(false);
-  const sidebarRestorableRef = useRef(false);
   const [draggingSplit, setDraggingSplit] = useState(false);
-  const [mobileTab, setMobileTabState] = useState<MobilePrimaryTab>('chat');
-  const [mobileThreads, setMobileThreadsState] = useState(false);
-  const mobileTabRef = useRef<MobilePrimaryTab>('chat');
-  const mobileThreadsRef = useRef(false);
-  const setMobileTab = useCallback(
-    (next: MobilePrimaryTab | ((prev: MobilePrimaryTab) => MobilePrimaryTab)) => {
-      const resolved = typeof next === 'function' ? next(mobileTabRef.current) : next;
-      mobileTabRef.current = resolved;
-      setMobileTabState(resolved);
-    },
-    [],
-  );
-  const setMobileThreads = useCallback(
-    (next: boolean | ((prev: boolean) => boolean)) => {
-      const resolved = typeof next === 'function' ? next(mobileThreadsRef.current) : next;
-      mobileThreadsRef.current = resolved;
-      setMobileThreadsState(resolved);
-    },
-    [],
-  );
+  const [mobileTab, setMobileTab] = useState<MobilePrimaryTab>('chat');
+  const [mobileThreads, setMobileThreads] = useState(false);
   const showMobilePreview = useCallback(() => {
     setMobileThreads(false);
     setAgentProfileOpen(false);
@@ -318,14 +309,50 @@ export default function MainWorkbench() {
   );
   const isMobileHttpLayout = platformCaps.isMobileWeb;
   const mobileConversation = isMobileHttpLayout && mobileTab === 'chat' && railView !== 'memory' && railView !== 'automations';
-  const surfaceSidebarCollapsed = isMobileHttpLayout ? !(mobileConversation && mobileThreads) : sidebarCollapsed;
-  const surfaceRightCollapsed = isMobileHttpLayout ? mobileTab !== 'artifacts' || !rightTabs.length : rightPaneCollapsed;
+  const host = useMemo(resolveWorkbenchHost, []);
+  const desktopChat = !host.isEmbeddedDcc && !isMobileHttpLayout && railView === 'home' && !activeExternalSession;
+  const chat = useChatLayout({
+    state: workbench, width: viewportWidth, active: desktopChat, widePreview: rightExpandedWide,
+    leaveWidePreview: () => setRightExpandedWide(false),
+  });
+  const supportsRightSplit = railView === 'home' || railView === 'feed' || railView === 'memory';
+  const supportsSidebar = !host.isEmbeddedDcc && !['files', 'work', 'plugins', 'settings'].includes(railView);
+  const showRightSplit = desktopChat ? chat.rightOpen :
+    !host.isEmbeddedDcc && supportsRightSplit && !rightPaneCollapsed && rightTabs.length > 0;
+  const surfaceSidebarCollapsed = isMobileHttpLayout ? !(mobileConversation && mobileThreads)
+    : desktopChat ? !chat.expanded : !supportsSidebar || sidebarCollapsed;
+  const surfaceRightCollapsed = isMobileHttpLayout ? mobileTab !== 'artifacts' || !rightTabs.length : !showRightSplit;
 
-  const supportsRightPaneInView =
-    railView === 'home' ||
-    railView === 'feed' ||
-    railView === 'memory';
+  useWorkbenchPanels({
+    sidebarCollapsed: surfaceSidebarCollapsed, rightPaneCollapsed: surfaceRightCollapsed,
+  }, patch => {
+    if (isMobileHttpLayout) {
+      if (patch.rightPaneCollapsed === false) showMobilePreview();
+      else if (patch.rightPaneCollapsed || patch.sidebarCollapsed === false) returnToChat();
+      if (patch.sidebarCollapsed !== undefined) setMobileThreads(!patch.sidebarCollapsed);
+    } else if (desktopChat) {
+      chat.setPanels(patch);
+    } else {
+      const left = supportsSidebar && patch.sidebarCollapsed !== undefined && patch.sidebarCollapsed !== sidebarCollapsed;
+      const right = supportsRightSplit && patch.rightPaneCollapsed !== undefined && patch.rightPaneCollapsed !== rightPaneCollapsed;
+      if (host.isEmbeddedDcc || (!left && !right)) return false;
+      if (left) toggleSidebar();
+      if (right) toggleRightPane();
+    }
+  });
+
+  const [clientId] = useState(() => 'dcc-buddy-' +
+    Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join(''));
+  const desktopSurface = !isMobileHttpLayout && !host.isEmbeddedDcc;
+  useEffect(() => desktopSurface ? attachPersonalSidebar() : undefined, [desktopSurface]);
+  const sidebarAvailable = useSyncExternalStore(sidebarPanel.subscribe, isSidebarAvailable, () => false);
+  const session = desktopSurface ? scopedSession(workbench) : null;
+  const activeSessionId = session || threads.find(thread => thread.id === activeThreadId)?.cuemeshSessionId || activeThreadId || null;
+  const supportsRightPaneInView = supportsRightSplit && !host.isEmbeddedDcc;
   const liveCallActive = useLiveCallStore((s) => isLiveCallActive(s.phase));
+  const [boundSurface, setBoundSurface] = useState<SurfaceActionSource | null>(null);
+  const surfaceBinding = useRef<SurfaceActionSource | null>(null);
+  const targetedDispatch = Boolean(desktopSurface && boundSurface?.isCurrent());
 
   const resolvedActionCatalog = useMemo(
     () =>
@@ -334,30 +361,33 @@ export default function MainWorkbench() {
         isMobile: isMobileHttpLayout,
         supportsRightPane: supportsRightPaneInView,
         activeCall: liveCallActive,
+        scopedSession: Boolean(session),
+        sidebarAvailable,
+        targetedDispatch,
       }),
-    [cuemeshOnline, isMobileHttpLayout, supportsRightPaneInView, liveCallActive],
+    [cuemeshOnline, isMobileHttpLayout, supportsRightPaneInView, liveCallActive, session, sidebarAvailable, targetedDispatch],
   );
-  const callableActionIds = useMemo(() => getCallableInterfaceActionIds(), []);
+  const callableActionIds = useMemo(() => resolvedActionCatalog
+    .filter(entry => entry.callable && entry.currentlyAvailable).map(entry => entry.id), [resolvedActionCatalog]);
 
   const surfaceSnapshotPayload = useMemo<ClientSurfaceSnapshotPayload>(
     () => ({
-      clientId: 'dcc-mcp-desktop',
+      clientId,
       appName: 'DCC Buddy',
-      appVersion: '0.1.4',
+      appVersion: desktopVersion,
       workspaceMode,
       activeView: railView,
-      activeSessionId: activeThreadId || null,
+      activeSessionId,
       activeAgentId: activeAgentId || leadAgentId || null,
       sidebarCollapsed: surfaceSidebarCollapsed,
       rightPaneCollapsed: surfaceRightCollapsed,
       themePreference,
       effectiveTheme: theme,
-      openTabs: rightTabs.slice(0, 20).map((tab) => ({
-        id: tab.id,
-        kind: tab.kind,
-        title: tab.title,
-        url: tab.url,
-        filePath: tab.filePath,
+      // This snapshot outlives a turn. Local tab IDs can encode a full resource path.
+      openTabs: rightTabs.slice(0, 20).map(({ kind }, index) => ({
+        id: 'slot-' + (index + 1),
+        kind,
+        title: kind,
       })),
       onlineDccs: instances.slice(0, 24).map((inst) => {
         const parsedPort = Number.parseInt(String(inst.port ?? ''), 10);
@@ -389,7 +419,8 @@ export default function MainWorkbench() {
     [
       workspaceMode,
       railView,
-      activeThreadId,
+      clientId,
+      activeSessionId,
       activeAgentId,
       leadAgentId,
       surfaceSidebarCollapsed,
@@ -450,8 +481,10 @@ export default function MainWorkbench() {
         while (pub.mounted && pub.dirty && useWorkbenchStore.getState().cuemeshOnline) {
           pub.dirty = false;
           const payload = latestSurfaceSnapshotRef.current;
-          const ok = await pushClientSurfaceState(payload);
+          const binding = surfaceBinding.current;
+          const ok = await pushClientSurfaceState(payload, binding ?? undefined);
           if (!pub.mounted) return;
+          if (binding !== surfaceBinding.current) continue;
           if (ok) {
             pub.retryMs = 2000;
           } else {
@@ -515,40 +548,32 @@ export default function MainWorkbench() {
       }
       setMobileTab('artifacts');
     };
-    const pendingRetryTimers = new Set<ReturnType<typeof setTimeout>>();
+    const retries = new Set<ReturnType<typeof setTimeout>>();
     const MAX_RESULT_RETRIES = 3;
-    const deliverResult = (
-      payload: Parameters<typeof pushClientSurfaceActionResult>[0],
+    const deliver = (
+      payload: ClientSurfaceActionResultPayload,
+      source: SurfaceActionSource | undefined,
+      current: () => boolean,
       attempt = 0,
     ) => {
-      if (epoch !== actionEpochRef.current || !useWorkbenchStore.getState().cuemeshOnline) {
-        return;
-      }
-      if (typeof pushClientSurfaceActionResult !== 'function') {
-        return;
-      }
-      void pushClientSurfaceActionResult(payload)
-        .then((delivered) => {
-          if (delivered || epoch !== actionEpochRef.current || !useWorkbenchStore.getState().cuemeshOnline) {
-            return;
-          }
+      if (!current()) return;
+      void pushClientSurfaceActionResult(payload, source)
+        .then((ok) => {
+          if (ok || !current()) return;
           if (attempt >= MAX_RESULT_RETRIES) {
             console.warn(
               `[surface-bridge] Failed to deliver action result for "${payload.action}" (${payload.actionId}, seq=${payload.seq}) after ${MAX_RESULT_RETRIES + 1} attempts.`,
             );
             return;
           }
-          const delayMs = 500 * Math.pow(2, attempt);
           const timer = setTimeout(() => {
-            pendingRetryTimers.delete(timer);
-            deliverResult(payload, attempt + 1);
-          }, delayMs);
-          pendingRetryTimers.add(timer);
+            retries.delete(timer);
+            deliver(payload, source, current, attempt + 1);
+          }, 500 * 2 ** attempt);
+          retries.add(timer);
         })
         .catch((err) => {
-          if (epoch !== actionEpochRef.current || !useWorkbenchStore.getState().cuemeshOnline) {
-            return;
-          }
+          if (!current()) return;
           if (attempt >= MAX_RESULT_RETRIES) {
             console.warn(
               `[surface-bridge] Action result delivery threw for "${payload.action}" (${payload.actionId}, seq=${payload.seq}) after ${MAX_RESULT_RETRIES + 1} attempts:`,
@@ -556,105 +581,134 @@ export default function MainWorkbench() {
             );
             return;
           }
-          const delayMs = 500 * Math.pow(2, attempt);
           const timer = setTimeout(() => {
-            pendingRetryTimers.delete(timer);
-            deliverResult(payload, attempt + 1);
-          }, delayMs);
-          pendingRetryTimers.add(timer);
+            retries.delete(timer);
+            deliver(payload, source, current, attempt + 1);
+          }, 500 * 2 ** attempt);
+          retries.add(timer);
         });
     };
-    const reportResult = (
-      ev: { id: string; seq: number; action: string },
-      ok: boolean,
-      result?: Record<string, unknown>,
-      error?: string,
-    ) => {
-      deliverResult({
-        actionId: ev.id,
-        seq: ev.seq,
-        action: ev.action,
-        ok,
-        result,
-        error,
-      });
-    };
     const stop = subscribeClientSurfaceActions(
-      (ev) => {
-        if (epoch !== actionEpochRef.current || !useWorkbenchStore.getState().cuemeshOnline) {
+      (ev, source) => {
+        const current = () => epoch === actionEpochRef.current && useWorkbenchStore.getState().cuemeshOnline &&
+          (!source || source.isCurrent());
+        if (!current() || (ev.targetClientId != null && ev.targetClientId !== clientId) ||
+            !Number.isSafeInteger(ev.seq) || ev.seq <= lastHandledSeq) return;
+        lastHandledSeq = ev.seq;
+        const st = useWorkbenchStore.getState();
+        const revision = cuemeshClient.getConnectionRevision();
+        const connected = () => current() && cuemeshClient.getConnectionRevision() === revision &&
+          st.leadAgentId === useWorkbenchStore.getState().leadAgentId &&
+          st.activeAgentId === useWorkbenchStore.getState().activeAgentId;
+        const report = ({ ok, result, error }: ScopedResult) => {
+          if (!connected()) return;
+          const threadId = useWorkbenchStore.getState().activeThreadId;
+          deliver({ actionId: ev.id, seq: ev.seq, action: ev.action, ok, result, error }, source,
+            () => connected() && threadId === useWorkbenchStore.getState().activeThreadId);
+        };
+        const run = (action: Promise<ScopedResult>) => {
+          void action.then(report, () => report({ ok: false, error: 'action_failed' }));
+        };
+        const params = ev.params ?? {};
+        if (typeof params !== 'object' || Array.isArray(params)) {
+          report({ ok: false, error: 'invalid_params' });
           return;
         }
-        if (typeof ev.seq === 'number') {
-          if (ev.seq <= lastHandledSeq) {
-            return;
-          }
-          lastHandledSeq = ev.seq;
+        const sameSession = () => connected() && st.activeThreadId === useWorkbenchStore.getState().activeThreadId;
+        if (ev.targetClientId && (ev.agentId && ev.agentId !== (st.activeAgentId || st.leadAgentId) ||
+            ev.sessionId && ev.sessionId !== st.threads.find(thread => thread.id === st.activeThreadId)?.cuemeshSessionId)) {
+          report({ ok: false, error: 'denied' });
+          return;
         }
-        const st = useWorkbenchStore.getState();
-        const params = ev.params || {};
         switch (ev.action) {
+          case 'get_collaboration_state':
+          case 'list_collaboration_items':
+          case 'open_collaboration_item':
+          case 'query_library':
+          case 'open_library_item':
+          case 'manage_sidebar':
+            if (host.isEmbeddedDcc || detectPlatformCapabilities(window.innerWidth).isMobileWeb) {
+              report({ ok: false, error: 'desktop_only' });
+            } else {
+              run(dispatchScopedAction(ev, clientId, connected));
+            }
+            break;
+          case 'inspect_diagram':
+            if ((params.surface !== 'report' && params.surface !== 'chat') || host.isEmbeddedDcc ||
+              detectPlatformCapabilities(window.innerWidth).isMobileWeb) {
+              report({ ok: false, error: 'invalid_surface' });
+            } else {
+              report(inspectContent(params.surface));
+            }
+            break;
           case 'open_url': {
-            const url = typeof params.url === 'string' ? params.url : '';
+            const url = typeof params.url === 'string' ? params.url.trim() : '';
             const title = typeof params.title === 'string' ? params.title : undefined;
             if (!url) {
-              reportResult(ev, false, undefined, 'missing_url');
+              report({ ok: false, error: 'missing_url' });
+              break;
+            }
+            if (!/^https?:\/\//i.test(url) || !URL.canParse(url)) {
+              report({ ok: false, error: 'invalid_url' });
+              break;
+            }
+            const target = new URL(url);
+            if (target.username || target.password) {
+              report({ ok: false, error: 'invalid_url' });
               break;
             }
             st.openBrowserTab(url, title);
-            ensureRightPaneVisible(useWorkbenchStore.getState());
             const after = useWorkbenchStore.getState();
-            reportResult(ev, true, {
-              tabId: after.activeRightTabId,
-              url,
-              rightPaneCollapsed: after.rightPaneCollapsed,
-            });
+            ensureRightPaneVisible(after);
+            report({ ok: true, result: {
+              tabId: after.activeRightTabId, url, rightPaneCollapsed: useWorkbenchStore.getState().rightPaneCollapsed,
+            } });
             st.showToast(`已在右侧分栏打开：${title || url}`);
             break;
           }
           case 'open_file': {
-            const fp = typeof params.filePath === 'string' ? params.filePath : '';
+            const fp = typeof params.filePath === 'string' ? params.filePath.trim() : '';
             const title = typeof params.title === 'string' ? params.title : undefined;
             if (!fp) {
-              reportResult(ev, false, undefined, 'missing_file_path');
+              report({ ok: false, error: 'missing_file_path' });
               break;
             }
-            ensureRightPaneVisible(useWorkbenchStore.getState());
-            void st.openFileInRightPane(fp, title).then(
-              () => {
-                const after = useWorkbenchStore.getState();
-                reportResult(ev, true, {
-                  tabId: after.activeRightTabId,
-                  filePath: fp,
-                  rightPaneCollapsed: after.rightPaneCollapsed,
-                });
-              },
-              (err: unknown) => {
-                reportResult(
-                  ev,
-                  false,
-                  { filePath: fp },
-                  err instanceof Error ? err.message : String(err),
-                );
-              },
-            );
+            ensureRightPaneVisible(st);
+            run(st.openFileInRightPane(fp, title).then(() => {
+              if (!sameSession()) return { ok: false, error: 'stale' };
+              const after = useWorkbenchStore.getState();
+              const tabId = after.activeRightTabId;
+              const tab = after.rightTabs.find(item => item.id === tabId);
+              if (!tabId || (tabId === st.activeRightTabId && after.rightTabs === st.rightTabs) ||
+                  (tab && 'mediaError' in tab && tab.mediaError)) {
+                return { ok: false, error: 'file_not_opened' };
+              }
+              return { ok: true, result: { tabId, filePath: fp, rightPaneCollapsed: after.rightPaneCollapsed } };
+            }));
             break;
           }
           case 'open_report': {
             const title = typeof params.title === 'string' ? params.title : 'Agent 报告';
             const md = typeof params.markdown === 'string' ? params.markdown : '';
-            if (!md) {
-              reportResult(ev, false, undefined, 'missing_markdown');
-              break;
+            if (md) {
+              st.openReportTab(title, md);
+              const opened = useWorkbenchStore.getState();
+              ensureRightPaneVisible(opened);
+              const diagram = /^\s*(?:\x60{3,}|~{3,})\s*mermaid\b/im.test(md);
+              const receipt = {
+                tabId: opened.activeRightTabId, title, rightPaneCollapsed: useWorkbenchStore.getState().rightPaneCollapsed,
+              };
+              if (diagram) {
+                run(verifyReport(receipt.tabId, true, sameSession).then(verification => ({
+                  ...verification,
+                  result: { ...receipt, ...verification.result, diagramRenderingVerified: verification.ok },
+                })));
+              } else {
+                report({ ok: true, result: { ...receipt, diagramRenderingVerified: false } });
+              }
+            } else {
+              report({ ok: false, error: 'missing_markdown' });
             }
-            st.openReportTab(title, md);
-            ensureRightPaneVisible(useWorkbenchStore.getState());
-            const after = useWorkbenchStore.getState();
-            reportResult(ev, true, {
-              tabId: after.activeRightTabId,
-              title,
-              rightPaneCollapsed: after.rightPaneCollapsed,
-              diagramRenderingVerified: false,
-            });
             break;
           }
           case 'open_artifact': {
@@ -663,11 +717,9 @@ export default function MainWorkbench() {
             st.openArtifactTab({ artifactId, title });
             ensureRightPaneVisible(useWorkbenchStore.getState());
             const after = useWorkbenchStore.getState();
-            reportResult(ev, true, {
-              tabId: after.activeRightTabId,
-              artifactId: artifactId ?? null,
-              rightPaneCollapsed: after.rightPaneCollapsed,
-            });
+            report({ ok: true, result: {
+              tabId: after.activeRightTabId, artifactId: artifactId ?? null, rightPaneCollapsed: after.rightPaneCollapsed,
+            } });
             break;
           }
           case 'open_session_tab': {
@@ -698,213 +750,79 @@ export default function MainWorkbench() {
             const model = typeof params.model === 'string' ? params.model : undefined;
             const effort = typeof params.effort === 'string' ? params.effort : undefined;
             const role = typeof params.role === 'string' ? params.role : undefined;
-            if (!sessionId) {
-              reportResult(ev, false, undefined, 'missing_session_id');
-              break;
+            if (sessionId) {
+              st.openSessionTab({
+                sessionId,
+                parentSessionId,
+                agentId,
+                label,
+                role,
+                model,
+                effort,
+              });
+              ensureRightPaneVisible(useWorkbenchStore.getState());
+              const after = useWorkbenchStore.getState();
+              report({ ok: true, result: {
+                tabId: after.activeRightTabId, sessionId, rightPaneCollapsed: after.rightPaneCollapsed,
+              } });
+              st.showToast(`已在右侧分屏打开子代理：${label || sessionId}`);
+            } else {
+              report({ ok: false, error: 'missing_session_id' });
             }
-            st.openSessionTab({
-              sessionId,
-              parentSessionId,
-              agentId,
-              label,
-              role,
-              model,
-              effort,
-            });
-            ensureRightPaneVisible(useWorkbenchStore.getState());
-            const after = useWorkbenchStore.getState();
-            reportResult(ev, true, {
-              tabId: after.activeRightTabId,
-              sessionId,
-              rightPaneCollapsed: after.rightPaneCollapsed,
-            });
-            st.showToast(`已在右侧分屏打开子代理：${label || sessionId}`);
             break;
           }
           case 'navigate_view': {
-            const view = typeof params.view === 'string' ? (params.view as RailViewId) : null;
+            const view = params.view === 'library' ? 'files'
+              : params.view === 'collaboration' || params.view === 'trackers' ? 'work' : params.view;
             if (!view) {
-              reportResult(ev, false, undefined, 'missing_view');
-              break;
-            }
-            st.setRailView(view);
-            reportResult(ev, true, {
-              view: useWorkbenchStore.getState().railView,
-            });
+              report({ ok: false, error: 'missing_view' });
+            } else if (view === 'inbox') {
+              run(import('./assistant/desktopActions').then(({ navigateCollaborationInbox }) => {
+                if (!sameSession() || !navigateCollaborationInbox()) return { ok: false, error: 'unavailable' };
+                return { ok: true, result: { view: useWorkbenchStore.getState().railView, tab: 'needs_you' } };
+              }));
+            } else if (isRailView(view)) {
+              st.setRailView(view);
+              const actual = useWorkbenchStore.getState().railView;
+              report({ ok: actual === view, result: { view: actual } });
+            } else report({ ok: false, error: 'invalid_view' });
             break;
           }
-          case 'toggle_right_pane': {
-            if (detectPlatformCapabilities(window.innerWidth).isMobileWeb) {
-              const nextOpen =
-                typeof params.open === 'boolean'
-                  ? params.open
-                  : mobileTabRef.current !== 'artifacts';
-              setMobileTab(nextOpen ? 'artifacts' : 'chat');
-              reportResult(ev, true, {
-                rightPaneCollapsed: !nextOpen,
-                mobile: true,
-              });
-              break;
-            }
-            const wantOpen = typeof params.open === 'boolean' ? params.open : null;
-            if (wantOpen === null) {
-              st.toggleRightPane();
-            } else if (wantOpen && st.rightPaneCollapsed) {
-              st.toggleRightPane();
-            } else if (!wantOpen && !st.rightPaneCollapsed) {
-              st.toggleRightPane();
-            }
-            reportResult(ev, true, {
-              rightPaneCollapsed: useWorkbenchStore.getState().rightPaneCollapsed,
-            });
+          case 'toggle_right_pane':
+          case 'toggle_sidebar':
+          case 'collapse_side_panels':
+            run(verifyPanels(ev.action, params, detectPlatformCapabilities(window.innerWidth).isMobileWeb));
             break;
-          }
-          case 'toggle_sidebar': {
-            if (detectPlatformCapabilities(window.innerWidth).isMobileWeb) {
-              returnToChat();
-              const nextOpen =
-                typeof params.open === 'boolean'
-                  ? params.open
-                  : !mobileThreadsRef.current;
-              setMobileThreads(nextOpen);
-              reportResult(ev, true, {
-                sidebarCollapsed: !nextOpen,
-                mobile: true,
-              });
-              break;
-            }
-            const wantOpen = typeof params.open === 'boolean' ? params.open : null;
-            if (wantOpen === null) {
-              st.toggleSidebar();
-            } else if (wantOpen && st.sidebarCollapsed) {
-              st.toggleSidebar();
-            } else if (!wantOpen && !st.sidebarCollapsed) {
-              st.toggleSidebar();
-            }
-            reportResult(ev, true, {
-              sidebarCollapsed: useWorkbenchStore.getState().sidebarCollapsed,
-            });
+          case 'get_appearance':
+            report(verifyAppearance());
             break;
-          }
-          case 'collapse_side_panels': {
-            const wantLeftCollapsed = typeof params.left === 'boolean' ? params.left : true;
-            const wantRightCollapsed = typeof params.right === 'boolean' ? params.right : true;
-            const tabsBefore = st.rightTabs.map((tab) => tab.id);
-            const callPhaseBefore = useLiveCallStore.getState().phase;
-            const errors: string[] = [];
-
-            if (detectPlatformCapabilities(window.innerWidth).isMobileWeb) {
-              if (wantLeftCollapsed) {
-                setMobileThreads(false);
-              }
-              if (wantRightCollapsed) {
-                setMobileTab('chat');
-              }
-              const leftCollapsed = !mobileThreadsRef.current;
-              const rightCollapsed = mobileTabRef.current !== 'artifacts';
-              reportResult(ev, true, {
-                leftCollapsed,
-                rightCollapsed,
-                partialFailure: false,
-                tabsPreserved: true,
-                liveCallPreserved: true,
-                mobile: true,
-              });
-              break;
+          case 'set_appearance':
+            if (!isThemePreference(params.theme)) {
+              report({ ok: false, error: 'invalid_theme_preference' });
+            } else {
+              report(verifyAppearance(st.setThemePreference(params.theme).saved));
             }
-
-            try {
-              if (wantLeftCollapsed) {
-                st.setSidebarCollapsed(true);
-              }
-            } catch (err) {
-              errors.push(`left:${err instanceof Error ? err.message : String(err)}`);
-            }
-            try {
-              if (wantRightCollapsed) {
-                st.setRightPaneCollapsed(true);
-              }
-            } catch (err) {
-              errors.push(`right:${err instanceof Error ? err.message : String(err)}`);
-            }
-
-            const after = useWorkbenchStore.getState();
-            const leftOk = !wantLeftCollapsed || after.sidebarCollapsed;
-            const rightOk = !wantRightCollapsed || after.rightPaneCollapsed;
-            if (!leftOk) errors.push('left:verification_failed');
-            if (!rightOk) errors.push('right:verification_failed');
-            const tabsAfter = after.rightTabs.map((tab) => tab.id);
-            const tabsPreserved =
-              tabsBefore.length === tabsAfter.length &&
-              tabsBefore.every((id, idx) => tabsAfter[idx] === id);
-            const liveCallPreserved = useLiveCallStore.getState().phase === callPhaseBefore;
-            const partialFailure = (leftOk !== rightOk) || (!leftOk || !rightOk) && (leftOk || rightOk);
-            reportResult(
-              ev,
-              leftOk && rightOk && tabsPreserved && liveCallPreserved,
-              {
-                leftCollapsed: after.sidebarCollapsed,
-                rightCollapsed: after.rightPaneCollapsed,
-                leftOk,
-                rightOk,
-                partialFailure,
-                tabsCount: after.rightTabs.length,
-                tabsPreserved,
-                liveCallPreserved,
-                errors,
-              },
-              errors.length > 0 ? errors.join('; ') : undefined,
-            );
             break;
-          }
-          case 'get_appearance': {
-            const appearance = st.getAppearanceState();
-            reportResult(ev, true, { ...appearance });
-            break;
-          }
-          case 'set_appearance': {
-            const desired = params.theme;
-            if (!isThemePreference(desired)) {
-              reportResult(ev, false, undefined, 'invalid_theme_preference');
-              break;
-            }
-            const applied = st.setThemePreference(desired);
-            reportResult(
-              ev,
-              applied.saved,
-              { ...applied },
-              applied.saved ? undefined : 'theme_persistence_failed',
-            );
-            break;
-          }
           case 'switch_workspace_mode': {
             const normalized = normalizeWorkspaceModeId(params.mode);
-            if (!normalized) {
-              reportResult(ev, false, undefined, 'invalid_workspace_mode');
-              break;
+            if (normalized) {
+              st.setWorkspaceMode(normalized, { applyDefaults: true });
+              const workspaceMode = useWorkbenchStore.getState().workspaceMode;
+              report({ ok: workspaceMode === normalized, result: { workspaceMode } });
+            } else {
+              report({ ok: false, error: 'invalid_workspace_mode' });
             }
-            st.setWorkspaceMode(normalized, { applyDefaults: true });
-            reportResult(ev, true, {
-              workspaceMode: useWorkbenchStore.getState().workspaceMode,
-            });
             break;
           }
           case 'refresh_feed': {
             const query = typeof params.query === 'string' ? params.query : '';
-            const req = query ? st.refreshFeedWithPrompt(query) : st.loadFeed(true);
-            void Promise.resolve(req).then(
-              () => {
-                reportResult(ev, true, { refreshed: true, query: query || null });
-              },
-              (err: unknown) => {
-                reportResult(
-                  ev,
-                  false,
-                  { refreshed: false, query: query || null },
-                  err instanceof Error ? err.message : String(err),
-                );
-              },
-            );
+            const request = query ? st.refreshFeedWithPrompt(query) : st.loadFeed(true);
+            run(Promise.resolve(request).then(
+              () => sameSession()
+                ? { ok: true, result: { refreshed: true, query: query || null } }
+                : { ok: false, error: 'stale' },
+              () => ({ ok: false, result: { refreshed: false, query: query || null }, error: 'feed_refresh_failed' }),
+            ));
             break;
           }
           case 'schedules_updated': {
@@ -993,14 +911,19 @@ export default function MainWorkbench() {
             break;
           }
           default:
+            if (ev.targetClientId) report({ ok: false, error: 'unsupported' });
             break;
         }
       },
       {
+        clientId: desktopSurface ? clientId : undefined,
+        onBinding: source => {
+          if (epoch !== actionEpochRef.current) return;
+          surfaceBinding.current = source;
+          setBoundSurface(source);
+        },
         onConnected: ({ reconnected, instanceReset }) => {
-          if (instanceReset) {
-            lastHandledSeq = 0;
-          }
+          if (instanceReset) lastHandledSeq = 0;
           if (reconnected || instanceReset) {
             flushSurfaceSnapshot();
           }
@@ -1009,13 +932,12 @@ export default function MainWorkbench() {
     );
     return () => {
       actionEpochRef.current += 1;
-      for (const timer of pendingRetryTimers) {
-        clearTimeout(timer);
-      }
-      pendingRetryTimers.clear();
+      surfaceBinding.current = null;
+      for (const timer of retries) clearTimeout(timer);
+      retries.clear();
       stop();
     };
-  }, [cuemeshOnline, flushSurfaceSnapshot, returnToChat]);
+  }, [clientId, cuemeshOnline, flushSurfaceSnapshot, host.isEmbeddedDcc, desktopSurface]);
 
   const effectiveLayout = useMemo(
     () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),
@@ -1139,7 +1061,6 @@ export default function MainWorkbench() {
     };
   }, []);
 
-  const host = useMemo(resolveWorkbenchHost, []);
   const dock = useDockTheme(host.hostId);
 
   useEffect(() => {
@@ -1176,22 +1097,13 @@ export default function MainWorkbench() {
         void useWorkbenchStore.getState().startFreshSession();
         return;
       }
-      if (mod && !ev.shiftKey && keyLow === 'b') {
-        const tag = (ev.target as HTMLElement | null)?.tagName;
-        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
-          ev.preventDefault();
-          if (detectPlatformCapabilities(window.innerWidth).isMobileWeb) {
-            returnToChat();
-            setMobileThreads(open => !open);
-          } else useWorkbenchStore.getState().toggleSidebar();
-          return;
-        }
-      }
-      if (mod && ev.key === '\\') {
+      if (mod && !ev.shiftKey && (keyLow === 'b' || ev.key === '\\')) {
+        const target = ev.target as HTMLElement | null;
+        if (keyLow === 'b' && (target?.tagName === 'INPUT' || target?.isContentEditable)) return;
         ev.preventDefault();
-        if (detectPlatformCapabilities(window.innerWidth).isMobileWeb) {
-          setMobileTab(tab => tab === 'artifacts' ? 'chat' : 'artifacts');
-        } else useWorkbenchStore.getState().toggleRightPane();
+        const panels = readWorkbenchPanels();
+        const key = keyLow === 'b' ? 'sidebarCollapsed' : 'rightPaneCollapsed';
+        if (panels) void setWorkbenchPanels({ [key]: !panels[key] });
         return;
       }
       if (ev.altKey && !mod && !ev.shiftKey && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
@@ -1310,22 +1222,7 @@ export default function MainWorkbench() {
   }, [draggingSplit]);
 
   const handleToggleRightExpandedWide = useCallback(() => {
-    setRightExpandedWide((prev) => {
-      const next = !prev;
-      const st = useWorkbenchStore.getState();
-      if (next) {
-        if (!st.sidebarCollapsed) {
-          sidebarRestorableRef.current = true;
-          st.toggleSidebar();
-        } else {
-          sidebarRestorableRef.current = false;
-        }
-      } else if (sidebarRestorableRef.current && st.sidebarCollapsed) {
-        sidebarRestorableRef.current = false;
-        st.toggleSidebar();
-      }
-      return next;
-    });
+    setRightExpandedWide(prev => !prev);
   }, []);
 
   useEffect(() => {
@@ -1339,37 +1236,23 @@ export default function MainWorkbench() {
     return () => globalThis.clearInterval(id);
   }, [cuemeshOnline]);
 
-  const supportsRightSplit = railView === 'home' || railView === 'feed' || railView === 'memory';
-  const showRightSplit = !rightPaneCollapsed && !host.isEmbeddedDcc && supportsRightSplit;
-
   const showDockedAgentProfile =
     agentProfileOpen &&
     (railView === 'home' || railView === 'feed' || host.isEmbeddedDcc);
 
-  // Adaptive Multi-Resolution Breakpoints:
-  // Collaboration owns its navigation. The library uses the activity rail.
-  // - < 960px (`isCompactViewport`): Sidebars & Right Container slide over as crisp overlay drawers.
-  // - 960px..1379px: 2-column split docks cleanly; if Agent Profile is also opened simultaneously, it overlays the right edge.
-  // - >= 1380px: Full 3-column studio workspace with pixel-clamped bounds.
+  // Non-chat workspaces retain their existing navigation and overlay policy.
   const isFullWidthCanvasView = railView === 'work' || railView === 'files';
-  const showIconRail =
+  const showIconRail = desktopChat ? chat.activityRail :
     !host.isEmbeddedDcc && railView !== 'work' &&
     (effectiveLayout.showIconRail || isFullWidthCanvasView || (workspaceMode === 'studio' && sidebarCollapsed));
   const railWidthPx = showIconRail ? 48 : 0;
-  const primarySidebarEligible =
-    !host.isEmbeddedDcc &&
-    !sidebarCollapsed &&
-    railView !== 'plugins' &&
-    !isFullWidthCanvasView &&
-    (railView === 'home' || railView === 'assay' || !effectiveLayout.showIconRail);
+  const primarySidebarEligible = !surfaceSidebarCollapsed;
 
   const isCompactViewport = viewportWidth < 960 || host.isEmbeddedDcc;
-  const isSidebarOverlay =
-    primarySidebarEligible && viewportWidth < 1080;
-  const isProfileOverlay =
-    showDockedAgentProfile &&
-    (isCompactViewport ||
-      (viewportWidth < 1140 && (showRightSplit || primarySidebarEligible)));
+  const isSidebarOverlay = !desktopChat && primarySidebarEligible && viewportWidth < 1080;
+  const isProfileOverlay = showDockedAgentProfile &&
+    (isCompactViewport || (viewportWidth < 1140 && (showRightSplit || primarySidebarEligible)) ||
+      (desktopChat && showRightSplit && viewportWidth < chat.leftWidth + 344 + 440 + 327));
   const wizardOpen = useGuidanceStore((s) => s.wizardOpen);
   const whatsNewOpen = useGuidanceStore((s) => s.whatsNewOpen);
   const microTourOpen = useGuidanceStore((s) => s.microTourOpen);
@@ -1399,10 +1282,10 @@ export default function MainWorkbench() {
   }, [host.isEmbeddedDcc, isMobileHttpLayout]);
 
   useEffect(() => {
-    if (!rightPaneCollapsed && !host.isEmbeddedDcc && !isMobileHttpLayout) {
+    if (!surfaceRightCollapsed && !host.isEmbeddedDcc && !isMobileHttpLayout) {
       useGuidanceStore.getState().markChecklistFlag('openedRightSplit');
     }
-  }, [rightPaneCollapsed, host.isEmbeddedDcc, isMobileHttpLayout]);
+  }, [surfaceRightCollapsed, host.isEmbeddedDcc, isMobileHttpLayout]);
 
   const lastGuidanceSpaceRef = useRef(`${workspaceMode}:${railView}`);
   useEffect(() => {
@@ -1413,7 +1296,7 @@ export default function MainWorkbench() {
     useGuidanceStore.getState().enterSpace(spaceId);
   }, [host.isEmbeddedDcc, isMobileHttpLayout, railView, workspaceMode]);
 
-  const isRightContainerOverlay = showRightSplit && isCompactViewport;
+  const isRightContainerOverlay = !desktopChat && showRightSplit && isCompactViewport;
   const overlayOccluding = Boolean(
     isProfileOverlay || exitModalOpen || goalsPanelOpen || importModalOpen || specialistModalOpen ||
     botDrawerAgentId || lightboxImageUrl || filePickerOpen || wizardOpen || whatsNewOpen ||
@@ -1444,7 +1327,7 @@ export default function MainWorkbench() {
         queuedPromptsCount: st.queuedPrompts.length,
         allQueuedThreadsValid,
         liveCallState: useLiveCallStore.getState().phase ?? 'idle',
-        rightPaneCollapsed: isMobileHttpLayout ? surfaceRightCollapsed : st.rightPaneCollapsed,
+        rightPaneCollapsed: readWorkbenchPanels()?.rightPaneCollapsed ?? st.rightPaneCollapsed,
         activeRightTabKind: activeRight?.kind ?? null,
         activeRightTabDcc: activeRight?.dccApp ?? null,
         autoFollowDccViewport: st.autoFollowDccViewport,
@@ -1465,7 +1348,7 @@ export default function MainWorkbench() {
   const effectiveDockedSidebarPx = showRightSplit
     ? Math.max(198, effectiveLayout.sidebarWidthPx - 28)
     : effectiveLayout.sidebarWidthPx;
-  const dockedLeftWidth =
+  const dockedLeftWidth = desktopChat ? chat.leftWidth :
     railWidthPx +
     compactRailFallbackPx +
     (primarySidebarEligible && !isSidebarOverlay
@@ -1487,21 +1370,12 @@ export default function MainWorkbench() {
     320,
     Math.min(Math.round(viewportWidth * targetRightRatio), maxAllowedDockedRightPx),
   );
+  const compactChatHeader = desktopChat && (chat.stacked ||
+    viewportWidth - dockedLeftWidth - dockedProfileWidth - (showRightSplit ? clampedDockedRightPx + 7 : 0) < 480);
 
   useEffect(() => {
     if (!mobileConversation) setMobileThreads(false);
   }, [mobileConversation]);
-
-  // Auto-collapse primary sidebar cleanly when desktop window shrinks below 900px
-  // so narrow/minimized companion windows never open with a jammed overlay drawer.
-  const prevNarrowRef = useRef<boolean>(viewportWidth < 900);
-  useEffect(() => {
-    const isNowNarrow = viewportWidth < 900;
-    if (isNowNarrow && !prevNarrowRef.current && !sidebarCollapsed && !host.isEmbeddedDcc) {
-      toggleSidebar();
-    }
-    prevNarrowRef.current = isNowNarrow;
-  }, [viewportWidth, sidebarCollapsed, host.isEmbeddedDcc, toggleSidebar]);
 
   if (isMobileHttpLayout) {
     return (
@@ -1691,7 +1565,7 @@ export default function MainWorkbench() {
           </nav>
         </header>
       ) : (
-        <CustomTitlebar showUpdates={!showIconRail && (railView === 'plugins' || railView === 'settings' || Boolean(dccSetupTargetId))} />
+        <CustomTitlebar chat={desktopChat ? chat : undefined} showUpdates={!showIconRail && (railView === 'plugins' || railView === 'settings' || Boolean(dccSetupTargetId))} />
       )}
 
       {dock && railView === 'home' && (
@@ -1712,8 +1586,11 @@ export default function MainWorkbench() {
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <DesktopTeachingCoachHost />
-        <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        {!host.isEmbeddedDcc && (
+        <div className="relative flex min-h-0 flex-1 overflow-hidden"
+          data-chat-layout={desktopChat ? (chat.minimal ? 'minimal' : 'standard') : undefined}
+          data-chat-stacked={desktopChat && chat.stacked || undefined}
+          data-resizing={draggingSplit || undefined}>
+        {desktopChat ? <ChatNavigation chat={chat} /> : !host.isEmbeddedDcc && (
           <>
             {showIconRail && <ActivityRail showUpdates={isFullWidthCanvasView || railView === 'plugins' || railView === 'settings' || Boolean(dccSetupTargetId) || (sidebarCollapsed && workspaceMode !== 'grok-bots')} />}
             {isSidebarOverlay ? (
@@ -1763,7 +1640,7 @@ export default function MainWorkbench() {
 
         <div
           className={`flex min-h-0 min-w-0 flex-1 overflow-hidden ${
-            workspaceMode === 'studio' && !host.isEmbeddedDcc
+            workspaceMode === 'studio' && !host.isEmbeddedDcc && (!desktopChat || (!chat.fresh && !chat.minimal))
               ? 'bg-[var(--dcc-canvas)] md:my-1.5 md:mr-1.5 md:rounded-[14px] md:border md:border-[var(--dcc-divider)]'
               : ''
           }`}
@@ -1772,7 +1649,8 @@ export default function MainWorkbench() {
           activeExternalSession ? (
             <ExternalSessionLiveView />
           ) : (
-            <CenterChatPane embedded={host.isEmbeddedDcc} submitMode={dock?.submitMode} bottomDock={dock?.policy.dock === 'bottom'} />
+            <CenterChatPane chat={desktopChat ? chat : undefined} compactHeader={compactChatHeader}
+              embedded={host.isEmbeddedDcc} submitMode={dock?.submitMode} bottomDock={dock?.policy.dock === 'bottom'} />
           )
         ) : railView === 'work' ? (
           <WorkTrackersAndInboxView collaboration={!host.isEmbeddedDcc} />
@@ -1809,7 +1687,11 @@ export default function MainWorkbench() {
           ))}
 
         {showRightSplit &&
-          (isRightContainerOverlay ? (
+          (desktopChat && chat.stacked ? (
+            <div className="dcc-stacked-preview min-h-0 shrink-0 overflow-hidden border-t border-[var(--dcc-divider)]">
+              <RightMultiTabPane fillOverlay overlayOccluding={overlayOccluding} onCollapse={chat.toggleRightPane} />
+            </div>
+          ) : isRightContainerOverlay ? (
             <>
               <div
                 onClick={toggleRightPane}
@@ -1852,6 +1734,7 @@ export default function MainWorkbench() {
               </div>
 
               <RightMultiTabPane
+                onCollapse={desktopChat ? chat.toggleRightPane : undefined}
                 widthPx={clampedDockedRightPx}
                 maxWidthPx={maxAllowedDockedRightPx}
                 expandedWide={rightExpandedWide}
