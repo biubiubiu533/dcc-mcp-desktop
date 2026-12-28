@@ -2548,6 +2548,9 @@ function magpieLauncherTab(): RightTab {
   };
 }
 
+let nextMediaRequestToken = 0;
+const latestMediaRequestByPath = new Map<string, number>();
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   railView: 'home',
   navHistory: initialNav.entries,
@@ -6442,7 +6445,28 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   openFileInRightPane: async (filePath, title, options) => {
     let requestedMediaPath = '';
     let requestedMediaKind: 'image' | 'video' | null = null;
+    let mediaRequestToken = 0;
     const isDecodedPath = Boolean(options?.isDecodedPath);
+    const revision = cuemeshClient.getConnectionRevision();
+    const mediaOrigin = (state: WorkbenchState) => {
+      const thread = state.threads.find(item => item.id === state.activeThreadId);
+      const root = thread
+        ? thread.worktreePath?.trim() || thread.projectDir?.trim()
+        : state.draftWorktreePath?.trim() || state.draftProjectDir?.trim();
+      return { id: state.activeThreadId, session: thread?.cuemeshSessionId, agent: state.activeAgentId, root };
+    };
+    const origin = mediaOrigin(get());
+    const currentMedia = () => {
+      const current = mediaOrigin(get());
+      return (
+        (!mediaRequestToken || latestMediaRequestByPath.get(requestedMediaPath) === mediaRequestToken) &&
+        revision === cuemeshClient.getConnectionRevision() &&
+        current.id === origin.id &&
+        current.session === origin.session &&
+        current.agent === origin.agent &&
+        current.root === origin.root
+      );
+    };
     try {
       const rawInput = filePath.trim();
       if (!isDecodedPath) {
@@ -6466,59 +6490,31 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const documentPreview = isWorkspaceDocument(trimmed);
 
       // Resolve relative and ellipsis-truncated paths against the originating workspace root or exact workspace files.
-      if (!documentPreview && (normalizedReq.isEllipsisTruncated || !/^(?:[a-zA-Z]:\/|\/)/.test(trimmed))) {
+      const relativeMedia = !normalizedReq.isEllipsisTruncated && isRelativeMediaPath(rawInput, { isDecodedPath });
+      if (!documentPreview && (relativeMedia || normalizedReq.isEllipsisTruncated || !/^(?:[a-zA-Z]:\/|\/)/.test(trimmed))) {
         const state = get();
-        const activeThread = state.threads.find((t) => t.id === state.activeThreadId);
-        const workspaceRoot =
-          activeThread?.worktreePath ||
-          activeThread?.projectDir ||
-          state.draftWorktreePath ||
-          state.draftProjectDir ||
-          undefined;
+        const workspaceRoot = origin.root;
         const normalizedRel = trimmed.replace(/\\/g, '/');
 
-        if (
-          !normalizedReq.isEllipsisTruncated &&
-          isRelativeMediaPath(rawInput, { isDecodedPath })
-        ) {
-          const resolvedMedia = resolveRelativeMediaPath(rawInput, workspaceRoot, {
-            isDecodedPath,
-          });
+        if (relativeMedia) {
+          const resolvedMedia = resolveRelativeMediaPath(rawInput, workspaceRoot, { isDecodedPath });
           if (!resolvedMedia) {
             state.showToast('无效的媒体路径或超出工作区范围');
             return;
           }
-          const resolvedLower = resolvedMedia.replace(/\\/g, '/').toLowerCase();
-          const suffixLower = normalizedRel.replace(/^\.\//, '').toLowerCase();
           if (workspaceRoot) {
-            const exactMediaMatch = state.workspaceFiles.find(
-              (f) => f.path.replace(/\\/g, '/').toLowerCase() === resolvedLower,
-            );
-            trimmed = exactMediaMatch ? exactMediaMatch.path : resolvedMedia;
+            trimmed = resolvedMedia;
           } else {
-            const exactMatches = state.workspaceFiles.filter(
-              (f) => f.relativePath.replace(/\\/g, '/').toLowerCase() === suffixLower,
+            const matches = state.workspaceFiles.filter(
+              (f) => f.relativePath.replace(/\\/g, '/') === resolvedMedia,
             );
-            if (exactMatches.length === 1) {
-              trimmed = exactMatches[0].path;
-            } else if (exactMatches.length > 1) {
-              state.showToast('存在多个同名媒体文件，请先选择来源项目或工作树');
+            if (matches.length !== 1) {
+              state.showToast(matches.length
+                ? '存在多个同名媒体文件，请先选择来源项目或工作树'
+                : '无法确定媒体所在的工作区，请先选择项目');
               return;
-            } else {
-              const suffixMatches = state.workspaceFiles.filter((f) => {
-                const rel = f.relativePath.replace(/\\/g, '/').toLowerCase();
-                const full = f.path.replace(/\\/g, '/').toLowerCase();
-                return rel.endsWith(`/${suffixLower}`) || full.endsWith(`/${suffixLower}`);
-              });
-              if (suffixMatches.length === 1) {
-                trimmed = suffixMatches[0].path;
-              } else if (suffixMatches.length > 1) {
-                state.showToast('存在多个同名媒体文件，请先选择来源项目或工作树');
-                return;
-              } else {
-                trimmed = resolvedMedia;
-              }
             }
+            trimmed = matches[0].path;
           }
         } else {
           const suffixLower = normalizedRel.replace(/^\.\//, '').toLowerCase();
@@ -6563,6 +6559,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       requestedMediaKind =
         detectMediaKind(rawInput, { isDecodedPath }) ??
         detectMediaKind(trimmed, { isDecodedPath });
+      if (requestedMediaKind && requestedMediaPath) {
+        mediaRequestToken = ++nextMediaRequestToken;
+        latestMediaRequestByPath.set(requestedMediaPath, mediaRequestToken);
+      }
 
       const isAbsoluteResolvedPath = /^(?:[a-zA-Z]:\/|\/)/.test(trimmed);
       // Built-in CueMesh serves media via `/api/v1/files/stream` (Range-capable, auth-guarded)
@@ -6591,6 +6591,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ? await previewDocumentForPane(trimmed, normalizedReq.isEllipsisTruncated, get)
         : await cuemeshClient.readWorkspaceFile(trimmed);
       if (!loaded) return;
+      if (requestedMediaKind && !currentMedia()) return;
+      if (requestedMediaKind && loaded.exists === false) {
+        throw Object.assign(new Error('Workspace media not found'), { status: 404 });
+      }
       void cuemeshClient.postTraceLog({
         category: 'file',
         action: 'file.opened_in_container',
@@ -6710,6 +6714,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         };
       });
     } catch (err) {
+      if (requestedMediaKind && !currentMedia()) return;
       const message = err instanceof Error ? err.message : String(err);
       const statusMatch = /\bHTTP\s+(\d{3})\b/i.exec(message);
       const errorStatus =
@@ -6738,9 +6743,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (requestedMediaKind && requestedMediaPath) {
         const displayTitle =
           title || requestedMediaPath.split(/[/\\]/).pop() || requestedMediaPath;
-        const tabId = `tab-media-err-${encodeURIComponent(requestedMediaPath)}`;
         set((s) => {
-          const exists = s.rightTabs.some((t) => t.id === tabId);
+          const existing = s.rightTabs.find(t => t.kind === 'media' && t.filePath === requestedMediaPath);
+          const tabId = existing?.id ?? `tab-media-err-${encodeURIComponent(requestedMediaPath)}`;
           const tab: RightTab = {
             id: tabId,
             fav: requestedMediaKind === 'video' ? '▶' : '▣',
@@ -6753,7 +6758,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             mediaErrorStatus: errorStatus,
           };
           return {
-            rightTabs: exists
+            rightTabs: existing
               ? s.rightTabs.map((t) => (t.id === tabId ? tab : t))
               : [...s.rightTabs, tab],
             activeRightTabId: tabId,
@@ -6764,6 +6769,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
       get().showToast(message);
+    } finally {
+      if (
+        mediaRequestToken &&
+        latestMediaRequestByPath.get(requestedMediaPath) === mediaRequestToken
+      ) {
+        latestMediaRequestByPath.delete(requestedMediaPath);
+      }
     }
   },
 
@@ -6860,15 +6872,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         targetPath,
         inferredKind === 'video' ? 'Video Preview' : 'Image Preview',
       );
+    // A successful retry must replace the error in the same tab.
     const existing = get().rightTabs.find(
-      (t) => t.kind === 'media' && t.url === resolvedUrl,
+      (t) => t.kind === 'media' && (t.url === resolvedUrl || (filePath && t.filePath === filePath)),
     );
     if (existing) {
       const nextFilePath = filePath || existing.filePath;
       set((s) => ({
         rightTabs: s.rightTabs.map((t) =>
           t.id === existing.id
-            ? { ...t, filePath: nextFilePath, mediaError: undefined, mediaErrorStatus: undefined }
+            ? { ...t, url: resolvedUrl, filePath: nextFilePath, mediaKind: inferredKind, mediaError: undefined, mediaErrorStatus: undefined }
             : t,
         ),
         activeRightTabId: existing.id,

@@ -25,6 +25,7 @@ import {
   normalizeWorkspaceMediaUrl,
 } from '../platform/platformAdapter';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
+import { probeWorkspaceMedia } from './workspaceStreamProbe';
 import { readWorkspaceDocumentPreview } from './workspaceDocumentPreview';
 import { isIncompatibleModelBackendPair, pickCompatibleModel } from '../lib/modelCompatibility';
 import { loadModelPreference, saveModelPreference } from '../lib/modelPreferences';
@@ -2125,20 +2126,25 @@ export class CueMeshClient {
     filePath: string, signal?: AbortSignal, purpose: 'read' | 'document-preview' = 'read',
   ): Promise<LoadedWorkspaceFile> {
     if (purpose === 'document-preview') return this.previewWorkspaceDocument(filePath, signal);
+    const revision = this.getConnectionRevision();
     const resp = await fetch(
       `${this.studioBridgeUrl}/api/workspace/file?path=${encodeURIComponent(filePath)}`,
       { signal },
     );
+    // Packaged CueMesh serves media via Range even without the optional Studio metadata route.
+    const routeMissing = resp.status === 404 && !resp.headers.get('content-type')?.toLowerCase().includes('json');
+    if (routeMissing && this.studioBridgeUrl === this.baseUrl && revision === this.getConnectionRevision()) {
+      const media = await probeWorkspaceMedia(this.baseUrl, filePath, signal);
+      if (revision !== this.getConnectionRevision()) throw new Error('Workspace connection changed');
+      if (media) return media;
+    }
     if (!resp.ok) {
-      const contentType = resp.headers.get('content-type') || '';
       const err = new Error(`Read file HTTP ${resp.status}`) as Error & {
         status?: number;
         routeMissing?: boolean;
       };
       err.status = resp.status;
-      if (resp.status === 404 && !contentType.toLowerCase().includes('application/json')) {
-        err.routeMissing = true;
-      }
+      if (routeMissing) err.routeMissing = true;
       throw err;
     }
     const loaded = (await resp.json()) as LoadedWorkspaceFile;
