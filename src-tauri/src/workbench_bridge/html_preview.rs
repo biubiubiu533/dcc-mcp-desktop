@@ -9,9 +9,15 @@ const SOURCE: &str = "/api/v1/files/html-source";
 const MAX_SOURCE: usize = 2 * 1024 * 1024;
 const UNAVAILABLE: &str = "HTML preview unavailable";
 
-pub(super) fn handles(url: &Url, origin: &str, method: &reqwest::Method) -> bool {
+pub(super) fn handles(
+    url: &Url,
+    origin: &str,
+    method: &reqwest::Method,
+    explicit_preview: bool,
+) -> bool {
     url.path() == SOURCE
-        || (method == reqwest::Method::GET
+        || (explicit_preview
+            && method == reqwest::Method::GET
             && url.path() == "/api/workspace/file"
             && url.query_pairs().any(|(name, value)| {
                 let path = value.to_ascii_lowercase();
@@ -166,10 +172,11 @@ mod tests {
     async fn refuses_a_source_for_an_unregistered_endpoint() {
         let origin = "http://127.0.0.1:1";
         let url = Url::parse(&format!("{origin}{SOURCE}?path=report.htm")).unwrap();
-        assert!(handles(&url, origin, &reqwest::Method::GET));
+        assert!(handles(&url, origin, &reqwest::Method::GET, false));
         let metadata =
             Url::parse(&format!("{origin}/api/workspace/file?path=report.html")).unwrap();
-        assert!(!handles(&metadata, origin, &reqwest::Method::PUT));
+        assert!(!handles(&metadata, origin, &reqwest::Method::GET, false));
+        assert!(!handles(&metadata, origin, &reqwest::Method::PUT, true));
         assert_eq!(fetch(url, origin).await.unwrap_err(), UNAVAILABLE);
     }
 }

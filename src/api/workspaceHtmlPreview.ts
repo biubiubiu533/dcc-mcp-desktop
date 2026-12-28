@@ -36,6 +36,10 @@ export function workspaceHtmlReader(file: LoadedWorkspaceFile, origin: string) {
   return reader && reader.base === origin && reader.current() ? reader : undefined;
 }
 
+const HTML_PREVIEW_HEADER = { 'x-dcc-html-preview': '1' };
+
+export const WORKSPACE_HTML_CHANGED = 'workspace-html-changed';
+
 function unavailable(): never {
   throw new Error('HTML preview unavailable');
 }
@@ -67,7 +71,12 @@ async function get(request: HtmlRequest, route: '/api/workspace/file' | '/api/v1
   const url = request.base + route + '?path=' + encodeURIComponent(request.path);
   // Keep the request outside general HTTP telemetry. The native transport must reject
   // redirects, enforce the byte bound before IPC and return the exact UTF-8 string.
-  const reply = await invoke<NativeReply>('cuemesh_workbench_fetch', { url, method: 'GET', headers: {}, body: null });
+  const reply = await invoke<NativeReply>('cuemesh_workbench_fetch', {
+    url,
+    method: 'GET',
+    headers: route === '/api/workspace/file' ? HTML_PREVIEW_HEADER : {},
+    body: null,
+  });
   await verifyHost(request, signal);
   if (reply.redirected || (reply.url !== undefined && reply.url !== url) || typeof reply.body !== 'string' ||
       !reply.headers || Object.getPrototypeOf(reply.headers) !== Object.prototype) unavailable();
@@ -127,11 +136,14 @@ export async function readWorkspaceHtmlPreview(request: HtmlRequest): Promise<Lo
           // A refresh must not bypass a newly available Studio route or a denial.
           const initial = pending;
           pending = false;
-          if (!initial && await metadata(request, signal)) unavailable();
+          if (!initial && await metadata(request, signal)) {
+            throw new Error(WORKSPACE_HTML_CHANGED);
+          }
           const reply = await get(request, '/api/v1/files/html-source', signal);
           if (!current() || signal.aborted) unavailable();
           return checkedSource(reply);
-        } catch {
+        } catch (error) {
+          if (error instanceof Error && error.message === WORKSPACE_HTML_CHANGED) throw error;
           return unavailable();
         }
       },

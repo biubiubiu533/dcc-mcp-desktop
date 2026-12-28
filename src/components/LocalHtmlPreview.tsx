@@ -1,11 +1,11 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Code2, Eye, FileCode2, FolderOpen, RefreshCw, ShieldCheck, X } from 'lucide-react';
-import { workspaceHtmlReader, type HtmlReader } from '../api/workspaceHtmlPreview';
+import { WORKSPACE_HTML_CHANGED, workspaceHtmlReader, type HtmlReader } from '../api/workspaceHtmlPreview';
 import { HTML_PREVIEW_REFERRER_POLICY } from '../lib/htmlPreviewSandbox';
 import { hasInlineHtml, prepareLocalHtml, readInlineHtml, readLocalHtml, type LocalHtmlDocument } from '../lib/localHtmlPreview';
 import type { LoadedWorkspaceFile } from '../types/workbench';
 
-type Input = { file: File } | { data: string } | { workspace: HtmlReader };
+type Input = { file: File } | { data: string } | { workspace: HtmlReader } | { text: string };
 type Preview =
   | { phase: 'loading'; input: Input }
   | { phase: 'failed'; input: Input; message: string }
@@ -20,6 +20,7 @@ function readError(error: unknown) {
     case 'size': return '文件超过 2 MiB，请选择更小的 HTML 文件。';
     case 'complexity': return '页面结构过于复杂，请选择精简后的 HTML 文件。';
     case 'content': return '未找到可读取的 HTML 内容，请检查文件或选择其他文件。';
+    case WORKSPACE_HTML_CHANGED: return '工作区中的 HTML 文件已更新，请重新打开该文件以加载最新版本。';
     default: return '读取失败。请检查文件是否可用，并确认它使用 UTF-8 编码。';
   }
 }
@@ -67,6 +68,10 @@ export function LocalHtmlPreview({ file, studioOrigin, reason }: {
     const { signal } = controller;
     setPreview({ phase: 'loading', input });
     try {
+      if ('text' in input) {
+        setPreview({ phase: 'ready', input, source: input.text, document: undefined, showSource: true });
+        return;
+      }
       const source = 'workspace' in input ? await input.workspace.read(signal)
         : 'file' in input ? await readLocalHtml(input.file) : readInlineHtml(input.data);
       if (signal.aborted) return;
@@ -160,6 +165,12 @@ export function LocalHtmlPreview({ file, studioOrigin, reason }: {
                   onClick={() => load({ workspace })}><RefreshCw aria-hidden size={14} />重新读取工作区 HTML</button>
               : !preview && inline && <button type="button" className={action} data-testid="html-preview-inline"
                   onClick={() => load({ data: inline })}>只读查看内嵌 HTML</button>}
+            {!preview && !inline && !workspace && file.content && (
+              <button type="button" className={action} data-testid="html-preview-raw-source"
+                onClick={() => load({ text: file.content! })}>
+                <Code2 aria-hidden size={14} />查看源码
+              </button>
+            )}
             <p className="text-[12px] leading-4 text-[var(--dcc-muted)]">.html / .htm · UTF-8 · 最大 2 MiB</p>
           </div>
         </div>

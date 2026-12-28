@@ -67,12 +67,21 @@ describe('explicit Desktop HTML preview', () => {
     const reader = workspaceHtmlReader(file, base)!;
     await expect(read(reader)).resolves.toBe(source);
     expect(JSON.stringify(file)).not.toContain('untrusted');
-    expect(native.mock.calls).toEqual(['/api/workspace/file', '/api/v1/files/html-source'].map(route => [
-      'cuemesh_workbench_fetch', { url: base + route + '?path=' + encodeURIComponent(path), method: 'GET', headers: {}, body: null },
-    ]));
+    expect(native.mock.calls).toEqual([
+      [
+        'cuemesh_workbench_fetch',
+        { url: base + '/api/workspace/file?path=' + encodeURIComponent(path), method: 'GET', headers: { 'x-dcc-html-preview': '1' }, body: null },
+      ],
+      [
+        'cuemesh_workbench_fetch',
+        { url: base + '/api/v1/files/html-source?path=' + encodeURIComponent(path), method: 'GET', headers: {}, body: null },
+      ],
+    ]);
     native.mockResolvedValueOnce({ ...missing, status: 403 });
     await expect(read(reader)).rejects.toThrow('HTML preview unavailable');
-    expect(native).toHaveBeenCalledTimes(3);
+    native.mockResolvedValueOnce({ status: 200, body: JSON.stringify({ path, name: 'regular.htm', mediaKind: 'html', content: source }), headers: {} });
+    await expect(read(reader)).rejects.toThrow('workspace-html-changed');
+    expect(native).toHaveBeenCalledTimes(4);
   });
 
   it('leaves ordinary file reads on the legacy route even for the same path and bare 404', async () => {

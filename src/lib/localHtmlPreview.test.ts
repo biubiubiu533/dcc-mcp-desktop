@@ -91,6 +91,9 @@ describe('restricted offline documents', () => {
   it('rejects excessive nesting and bounds source length', async () => {
     await expect(inertHtmlDocument('<section>'.repeat(120))).rejects.toThrow('complexity');
     await expect(inertHtmlDocument('<div>'.repeat(21_000))).rejects.toThrow('complexity');
+    await expect(
+      inertHtmlDocument('<p>' + Array.from({ length: 80 }, (_, i) => `<b id=x${i}>`).join('') + 'x</p>' + '<p>x</p>'.repeat(4000)),
+    ).rejects.toThrow('complexity');
     await expect(inertHtmlDocument('x'.repeat(MAX_LOCAL_HTML_BYTES + 1))).rejects.toThrow('size');
   });
 });
@@ -118,6 +121,7 @@ describe('bounded explicit HTML input', () => {
 
   it('bounds encoded and decoded input and rejects malformed payloads without a fetch', () => {
     expect(readInlineHtml('DATA:text/HTML;charset=utf-8,' + encodeURIComponent('<p>你好</p>'))).toBe('<p>你好</p>');
+    expect(readInlineHtml('data:text/html,<p>100% complete</p>')).toBe('<p>100% complete</p>');
     expect(readInlineHtml('data:text/html;base64,' + btoa('<p>A+B</p>'))).toBe('<p>A+B</p>');
     for (const data of ['', 'rawtext', '%ff', '%', '%00%3Cp%3E', 'javascript:bad()']) {
       expect(() => readInlineHtml('data:text/html,' + data)).toThrow();

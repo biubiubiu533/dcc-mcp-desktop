@@ -44,16 +44,39 @@ export async function readLocalHtml(file: File): Promise<string> {
   return readUtf8(new Uint8Array(bytes));
 }
 
+function decodeDataUrlBytes(raw: string): Uint8Array {
+  const bytes: number[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === '%' && /^[0-9a-f]{2}$/i.test(raw.slice(i + 1, i + 3))) {
+      bytes.push(Number.parseInt(raw.slice(i + 1, i + 3), 16));
+      i += 2;
+      continue;
+    }
+    const code = raw.codePointAt(0 + i)!;
+    if (code < 0x80) {
+      bytes.push(code);
+    } else {
+      const end = code > 0xffff ? i + 2 : i + 1;
+      for (const byte of new TextEncoder().encode(raw.slice(i, end))) bytes.push(byte);
+      i = end - 1;
+    }
+  }
+  return Uint8Array.from(bytes);
+}
+
 export function readInlineHtml(value: string): string {
   const header = dataHeader.exec(value.slice(0, 64));
   if (!header) throw new Error('content');
-  if (value.length - header[0].length > MAX_LOCAL_HTML_BYTES * 3) throw new Error('size');
-  const payload = decodeURIComponent(value.slice(header[0].length));
-  const limit = header[1] ? 4 * Math.ceil(MAX_LOCAL_HTML_BYTES / 3) : MAX_LOCAL_HTML_BYTES;
-  if (payload.length > limit) throw new Error('size');
+  const raw = value.slice(header[0].length);
+  if (raw.length > MAX_LOCAL_HTML_BYTES * 3) throw new Error('size');
+  const decodedBytes = decodeDataUrlBytes(raw);
   const bytes = header[1]
-    ? Uint8Array.from(atob(payload), char => char.charCodeAt(0))
-    : new TextEncoder().encode(payload);
+    ? (() => {
+        const payload = new TextDecoder('utf-8', { fatal: true }).decode(decodedBytes);
+        if (payload.length > 4 * Math.ceil(MAX_LOCAL_HTML_BYTES / 3)) throw new Error('size');
+        return Uint8Array.from(atob(payload), char => char.charCodeAt(0));
+      })()
+    : decodedBytes;
   const text = readUtf8(bytes);
   if (!/<(?:!doctype\s+html|[a-z][\w-]*)(?:\s|\/?>)/i.test(text)) throw new Error('content');
   return text;
@@ -72,8 +95,34 @@ export async function prepareLocalHtml(source: string): Promise<LocalHtmlDocumen
   for (let i = source.indexOf('<'); i >= 0; i = source.indexOf('<', i + 1)) {
     if (--remaining < 0) throw new Error('complexity');
   }
-  const { parse, parseFragment, serializeOuter, html } = await import('parse5');
-  const document = parse(source, { scriptingEnabled: false });
+  const { parse, parseFragment, serializeOuter, html, defaultTreeAdapter } = await import('parse5');
+  let createdNodes = 0;
+  const countNode = () => {
+    if (++createdNodes > maxNodes) throw new Error('complexity');
+  };
+  const treeAdapter: typeof defaultTreeAdapter = {
+    ...defaultTreeAdapter,
+    createElement(tagName, namespaceURI, attrs) {
+      countNode();
+      return defaultTreeAdapter.createElement(tagName, namespaceURI, attrs);
+    },
+    createCommentNode(data) {
+      countNode();
+      return defaultTreeAdapter.createCommentNode(data);
+    },
+    insertText(parentNode, text) {
+      const last = parentNode.childNodes[parentNode.childNodes.length - 1];
+      if (!last || last.nodeName !== '#text') countNode();
+      defaultTreeAdapter.insertText(parentNode, text);
+    },
+    insertTextBefore(parentNode, text, referenceNode) {
+      const idx = parentNode.childNodes.indexOf(referenceNode);
+      const prev = idx > 0 ? parentNode.childNodes[idx - 1] : undefined;
+      if (!prev || prev.nodeName !== '#text') countNode();
+      defaultTreeAdapter.insertTextBefore(parentNode, text, referenceNode);
+    },
+  };
+  const document = parse(source, { scriptingEnabled: false, treeAdapter });
   const root = document.childNodes.find(node => 'tagName' in node && node.tagName === 'html');
   if (!root || !('tagName' in root)) throw new Error('content');
   const head = root.childNodes.find(node => 'tagName' in node && node.tagName === 'head');

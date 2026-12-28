@@ -142,4 +142,41 @@ describe('local report presentation without inline CSS', () => {
     expect(page.tags).not.toContain('svg');
     expect(await inertHtmlDocument('<style>body{color:teal}</style><script>nothing()</script>')).toBeUndefined();
   });
+
+  it('normalizes rgb backgrounds and falls back for unsupported backgrounds, dir/lang, and white-space', async () => {
+    const rgb = read((await inertHtmlDocument('<body style="background:rgb(0,0,0);color:#fff"><p>READ ME</p></body>'))!);
+    expect(rgb.all('rect')[0].fill).toBe('#000000');
+    expect(rgb.all('text')[0].fill).toBe('#fff');
+
+    const unsupportedBg = read((await inertHtmlDocument('<body style="background:hsl(0,0%,0%);color:#fff"><p>READ ME</p></body>'))!);
+    expect(unsupportedBg.tags).not.toContain('svg');
+    expect(unsupportedBg.tags).toContain('p');
+
+    const rtl = read((await inertHtmlDocument('<style>p{color:teal}</style><p dir="rtl">مرحبا</p>'))!);
+    expect(rtl.tags).not.toContain('svg');
+    expect(rtl.all('p')[0].dir).toBe('rtl');
+
+    const pre = read((await inertHtmlDocument('<p style="white-space:pre">Frame 1\nFrame 2</p>'))!);
+    expect(pre.tags).not.toContain('svg');
+    expect(pre.tags).toContain('p');
+  });
+
+  it('keeps grapheme clusters together and expands narrow SVG viewports to avoid clipping', async () => {
+    const context = { font: '', measureText: vi.fn((s: string) => ({ width: s.length ? 10 : 0 })) };
+    vi.stubGlobal('OffscreenCanvas', class { getContext() { return context; } });
+    try {
+      const render = await prepareLocalHtml('<body style="margin:0;font:16px system-ui"><p>cafe\u0301</p></body>');
+      if (typeof render !== 'function') throw new Error('Expected a report');
+      const rows = read(render(32)).all('text');
+      expect(rows).toHaveLength(2);
+      expect(render(32)).toContain('e\u0301');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    const padded = await prepareLocalHtml('<body style="margin:0;padding:128px"><article>READ ME</article></body>');
+    if (typeof padded !== 'function') throw new Error('Expected a report');
+    const narrow = read(padded(100));
+    expect(Number(narrow.all('svg')[0].width)).toBeGreaterThan(Number(narrow.all('text')[0].x));
+  });
 });

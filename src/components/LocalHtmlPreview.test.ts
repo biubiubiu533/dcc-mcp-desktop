@@ -412,4 +412,17 @@ describe('private workspace HTML in the right pane', () => {
     await click('html-preview-retry');
     expectInert();
   });
+
+  it('keeps source-only inspection available when a blocked URL still has content', async () => {
+    const blocked: LoadedWorkspaceFile = {
+      ...original,
+      mediaUrl: undefined,
+      content: 'file:///report.html',
+    };
+    await act(async () => { view = create(pane(blocked)); });
+    expect(frames()).toHaveLength(0);
+    await click('html-preview-raw-source');
+    expect(frames()).toHaveLength(0);
+    expect(view.root.findByType('pre').children).toEqual(['file:///report.html']);
+  });
 });

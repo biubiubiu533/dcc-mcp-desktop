@@ -18,12 +18,24 @@ type Box = {
   width?: number;
   minHeight?: number;
   background?: string;
+  unsupportedBackground?: boolean;
+  preformatted?: boolean;
 };
 type Block = { tag: string; text: string; box: Box };
 type Measure = (text: string) => number;
 
 const zero = (): Edges => [0, 0, 0, 0];
 const color = /^(?:#[a-f\d]{3}|#[a-f\d]{6}|black|white|red|green|blue|teal|gray|grey|navy|maroon)$/i;
+const rgbColor = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i;
+
+function normalizeColor(value: string): string | undefined {
+  if (color.test(value)) return value;
+  const rgb = rgbColor.exec(value);
+  if (!rgb) return;
+  const channels = [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+  if (channels.some(channel => channel > 255)) return;
+  return '#' + channels.map(channel => channel.toString(16).padStart(2, '0')).join('');
+}
 const genericFamily = /^(?:system-ui|sans-serif|serif|monospace)$/;
 const blocks = new Set('h1 h2 h3 h4 h5 h6 article section header footer main div p aside'.split(' '));
 const headingScale = [0, 2, 1.5, 1.17, 1, 0.83, 0.67];
@@ -67,16 +79,26 @@ function apply(box: Box, declarations: string) {
       if (n && n <= 96 && name === 'font-size') box.size = n;
     } else if (name === 'font-weight' && /^(?:normal|bold|[1-9]00)$/.test(value)) {
       box.weight = value === 'bold' ? 700 : Number(value) || 400;
-    } else if (name === 'color' && color.test(value)) {
-      box.color = value;
-    } else if ((name === 'background' || name === 'background-color') && color.test(value)) {
-      box.background = value;
+    } else if (name === 'color') {
+      const normalized = normalizeColor(value);
+      if (normalized) box.color = normalized;
+    } else if (name === 'background' || name === 'background-color') {
+      const normalized = normalizeColor(value);
+      if (normalized) {
+        box.background = normalized;
+        box.unsupportedBackground = false;
+      } else {
+        box.unsupportedBackground = true;
+      }
+    } else if (name === 'white-space') {
+      box.preformatted = value !== 'normal';
     } else if (name === 'border' || name.startsWith('border-')) {
       const [width, style, paint, extra] = value.split(/\s+/);
       const n = pixels(width);
-      if (n && n <= 16 && style === 'solid' && !extra && color.test(paint)) {
+      const normalized = paint ? normalizeColor(paint) : undefined;
+      if (n && n <= 16 && style === 'solid' && !extra && normalized) {
         for (const side of sides) {
-          if (name === 'border' || name === 'border-' + side) box.borders[side] = { width: n, color: paint };
+          if (name === 'border' || name === 'border-' + side) box.borders[side] = { width: n, color: normalized };
         }
       }
     } else if (name === 'width' || name === 'min-height') {
@@ -149,6 +171,18 @@ function readRules(styles: Element[]): Rule[] | undefined {
   return rules.sort((a, b) => a.priority - b.priority);
 }
 
+function graphemes(text: string): string[] {
+  const Segmenter = (Intl as typeof Intl & {
+    Segmenter?: new (locale?: string, options?: { granularity: 'grapheme' }) => {
+      segment: (input: string) => Iterable<{ segment: string }>;
+    };
+  }).Segmenter;
+  if (Segmenter) {
+    return Array.from(new Segmenter(undefined, { granularity: 'grapheme' }).segment(text), part => part.segment);
+  }
+  return Array.from(text);
+}
+
 // Split by measured advances. The measurement surface never receives markup,
 // stylesheet input, source-specified font names or raster content.
 function lines(text: string, width: number, size: number, measure?: Measure): string[] {
@@ -156,19 +190,19 @@ function lines(text: string, width: number, size: number, measure?: Measure): st
   const advances = new Map<string, number>();
   let line = '';
   let used = 0;
-  for (const char of text) {
-    let advance = advances.get(char);
+  for (const cluster of graphemes(text)) {
+    let advance = advances.get(cluster);
     if (advance === undefined) {
-      advance = measure?.(char) ?? (char.charCodeAt(0) < 128 ? size * 0.6 : size);
-      advances.set(char, advance);
+      advance = measure?.(cluster) ?? (cluster.charCodeAt(0) < 128 ? size * 0.6 : size);
+      advances.set(cluster, advance);
     }
     if (line && used + advance > width) {
       result.push(line.trimEnd());
       line = '';
       used = 0;
     }
-    if (!line && char === ' ') continue;
-    line += char;
+    if (!line && cluster === ' ') continue;
+    line += cluster;
     used += advance;
   }
   if (line) result.push(line);
@@ -206,10 +240,15 @@ function insets(box: Box): Edges {
 // Only fixed presentation primitives are emitted. There is no foreignObject,
 // style attribute, author markup, URL, identifier, event or active SVG feature.
 function draw(body: Box, items: Block[], viewport: number): string {
-  const width = Number.isFinite(viewport) ? Math.max(1, Math.floor(viewport)) : 640;
+  const requestedWidth = Number.isFinite(viewport) ? Math.max(1, Math.floor(viewport)) : 640;
   const bodyInsets = insets(body);
   const left = body.margin[3] + bodyInsets[3];
   const right = body.margin[1] + bodyInsets[1];
+  const minBlockWidth = items.reduce((max, { box }) => {
+    const inset = insets(box);
+    return Math.max(max, left + box.margin[3] + inset[3] + 1 + inset[1] + box.margin[1] + right);
+  }, left + right + 1);
+  const width = Math.max(requestedWidth, minBlockWidth);
   const available = Math.max(1, Math.min(body.width ?? width, width - left - right));
   const measure = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(1, 1).getContext('2d') : null;
   const parts: string[] = [];
@@ -247,7 +286,8 @@ function draw(body: Box, items: Block[], viewport: number): string {
   const height = Math.ceil(body.margin[0] + bodyHeight + body.margin[2]);
   const surface: string[] = [];
   paintBox(surface, body, body.margin[3], body.margin[0], available + bodyInsets[1] + bodyInsets[3], bodyHeight);
-  return prologue + '<svg width="100%" height="' + height + '" role="document">' +
+  const svgWidth = width > requestedWidth ? String(width) : '100%';
+  return prologue + '<svg width="' + svgWidth + '" height="' + height + '" role="document">' +
     '<rect width="100%" height="100%" fill="' + (body.background ?? 'Canvas') + '" aria-hidden="true"/>' +
     surface.join('') + parts.join('') + '</svg></body></html>';
 }
@@ -260,6 +300,7 @@ export function reportPresentation(root: Element): ((width: number) => string) |
   const body = children.find(child => child.tagName === 'body');
   const head = children.find(child => child.tagName === 'head');
   if (!body || !head || body.childNodes.length > 1024) return;
+  if (attribute(body, 'dir').trim() || attribute(body, 'lang').trim()) return;
   const styles: Element[] = head.childNodes.filter((child): child is Element =>
     'tagName' in child && child.tagName === 'style');
   const content: Element[] = [];
@@ -272,6 +313,7 @@ export function reportPresentation(root: Element): ((width: number) => string) |
     }
     if (node.tagName === 'style') { styles.push(node); continue; }
     if (!blocks.has(node.tagName) || node.childNodes.some(child => child.nodeName !== '#text')) return;
+    if (attribute(node, 'dir').trim() || attribute(node, 'lang').trim()) return;
     if (attribute(node, 'style')) styled = true;
     budget -= plainText(node).length;
     if (budget < 0 || content.length >= 256) return;
@@ -281,8 +323,16 @@ export function reportPresentation(root: Element): ((width: number) => string) |
   const rules = readRules(styles);
   if (!rules || (!rules.length && !styled)) return;
   const base = styleFor(body, rules);
-  const items = content.map(node => ({
-    tag: node.tagName, text: plainText(node).trim().replace(/\s+/g, ' '), box: styleFor(node, rules, base),
-  }));
+  if ((base.unsupportedBackground && base.color !== 'CanvasText') || base.preformatted) return;
+  const items: Block[] = [];
+  for (const node of content) {
+    const box = styleFor(node, rules, base);
+    if ((box.unsupportedBackground && box.color !== 'CanvasText') || box.preformatted) return;
+    items.push({
+      tag: node.tagName,
+      text: plainText(node).trim().replace(/\s+/g, ' '),
+      box,
+    });
+  }
   return width => draw(base, items, width);
 }

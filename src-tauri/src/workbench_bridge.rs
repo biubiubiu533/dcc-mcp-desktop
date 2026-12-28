@@ -1186,10 +1186,25 @@ pub async fn cuemesh_workbench_fetch(
     let req_method = reqwest::Method::from_bytes(verb.as_bytes())
         .map_err(|_| format!("Unsupported HTTP method: {verb}"))?;
 
-    if html_preview::handles(&parsed_url, &base_origin, &req_method) {
+    let explicit_html_preview = headers.as_ref().is_some_and(|values| {
+        values.len() == 1
+            && values
+                .iter()
+                .any(|(key, value)| key.eq_ignore_ascii_case("x-dcc-html-preview") && value == "1")
+    });
+    if html_preview::handles(
+        &parsed_url,
+        &base_origin,
+        &req_method,
+        explicit_html_preview,
+    ) {
         if req_method != reqwest::Method::GET
             || body.is_some()
-            || headers.as_ref().is_some_and(|values| !values.is_empty())
+            || headers.as_ref().is_some_and(|values| {
+                values.iter().any(|(key, value)| {
+                    !(key.eq_ignore_ascii_case("x-dcc-html-preview") && value == "1")
+                })
+            })
         {
             return Err("HTML preview unavailable".into());
         }
