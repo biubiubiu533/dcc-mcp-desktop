@@ -8,6 +8,7 @@
  *    Desktop's right split pane and sidebar.
  */
 
+import type { ResolvedInterfaceActionEntry } from '../lib/interfaceActionCatalog';
 import {
   isLoopbackHostname,
   isTauriShell,
@@ -53,10 +54,23 @@ export interface ClientSurfaceSnapshotPayload {
   activeAgentId?: string | null;
   sidebarCollapsed: boolean;
   rightPaneCollapsed: boolean;
+  themePreference?: 'light' | 'dark' | 'system';
+  effectiveTheme?: 'light' | 'dark';
   openTabs: ClientSurfaceTabSnapshot[];
   onlineDccs: ClientSurfaceDccSnapshot[];
   hotspots: ClientSurfaceHotspotSnapshot[];
   supportedActions: string[];
+  actionCatalogVersion?: string;
+  actionCatalog?: ResolvedInterfaceActionEntry[];
+}
+
+export interface ClientSurfaceActionResultPayload {
+  actionId: string;
+  seq: number;
+  action: string;
+  ok: boolean;
+  result?: Record<string, unknown>;
+  error?: string;
 }
 
 export interface ClientSurfaceActionEvent {
@@ -71,6 +85,9 @@ export interface ClientSurfaceActionEvent {
     | 'navigate_view'
     | 'toggle_right_pane'
     | 'toggle_sidebar'
+    | 'collapse_side_panels'
+    | 'get_appearance'
+    | 'set_appearance'
     | 'switch_workspace_mode'
     | 'refresh_feed'
     | 'schedules_updated'
@@ -102,6 +119,22 @@ export async function pushClientSurfaceState(
   try {
     const origin = resolveCueMeshOrigin();
     const response = await fetch(`${origin}/api/v1/client/state`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function pushClientSurfaceActionResult(
+  payload: ClientSurfaceActionResultPayload,
+): Promise<boolean> {
+  try {
+    const origin = resolveCueMeshOrigin();
+    const response = await fetch(`${origin}/api/v1/client/actions/result`, {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload),

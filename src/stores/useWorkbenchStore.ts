@@ -334,6 +334,30 @@ function persistRunTrace(runId: string | undefined, trace: CachedRunTrace): void
   }
 }
 
+export type EffectiveTheme = 'dark' | 'light';
+export type ThemePreference = EffectiveTheme | 'system';
+
+export function resolveSystemPrefersLight(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return Boolean(window.matchMedia('(prefers-color-scheme: light)')?.matches);
+}
+
+export function resolveEffectiveTheme(
+  preference: ThemePreference,
+  prefersLight = resolveSystemPrefersLight(),
+): EffectiveTheme {
+  if (preference === 'system') {
+    return prefersLight ? 'light' : 'dark';
+  }
+  return preference;
+}
+
+export function isThemePreference(value: unknown): value is ThemePreference {
+  return value === 'dark' || value === 'light' || value === 'system';
+}
+
 interface PersistedPrefs {
   workspaceMode?: WorkspaceModeId;
   layoutOverrides?: WorkspaceLayoutOverrides;
@@ -342,6 +366,7 @@ interface PersistedPrefs {
   botSections?: BotSectionGroup[];
   skin?: VoxySkin;
   theme?: 'dark' | 'light';
+  themePreference?: ThemePreference;
   brightness?: number;
   chatSkin?: ChatSkinId;
   chatFont?: ChatFontPreset;
@@ -372,13 +397,31 @@ function loadPrefs(): PersistedPrefs {
   }
 }
 
-function savePrefs(prefs: PersistedPrefs): void {
+function savePrefs(prefs: PersistedPrefs): boolean {
   try {
     const current = loadPrefs();
     localStorage.setItem(WORKBENCH_PREFS, JSON.stringify({ ...current, ...prefs }));
+    return true;
   } catch {
-    // Ignore storage quota errors
+    // Report storage failure to callers that verify durable persistence.
+    return false;
   }
+}
+
+let pendingThemeRafId: number | null = null;
+let themeMutationSeq = 0;
+
+function cancelPendingThemeUpdate(): number {
+  themeMutationSeq += 1;
+  if (
+    pendingThemeRafId !== null &&
+    typeof window !== 'undefined' &&
+    typeof window.cancelAnimationFrame === 'function'
+  ) {
+    window.cancelAnimationFrame(pendingThemeRafId);
+  }
+  pendingThemeRafId = null;
+  return themeMutationSeq;
 }
 
 const rememberedBrowsedUrls = new Set<string>();
@@ -1168,6 +1211,7 @@ export interface WorkbenchState {
   // Local companion appearance never changes the agent's protocol role.
   skin: VoxySkin;
   theme: 'dark' | 'light';
+  themePreference: ThemePreference;
   brightness: number;
   chatSkin: ChatSkinId;
   // Workspace Interaction Mode (`muse` default | `grok-bots` | `studio`) & Mode-Specific Sidebar State
@@ -1378,8 +1422,22 @@ export interface WorkbenchState {
   ) => Promise<void>;
   toggleSidebar: () => void;
   toggleRightPane: () => void;
+  setSidebarCollapsed: (collapsed: boolean) => void;
+  setRightPaneCollapsed: (collapsed: boolean) => void;
   setSkin: (skin: VoxySkin) => void;
   setTheme: (theme: 'dark' | 'light') => void;
+  setThemePreference: (preference: ThemePreference) => {
+    preference: ThemePreference;
+    effectiveTheme: EffectiveTheme;
+    source: 'user' | 'system';
+    saved: boolean;
+  };
+  syncSystemTheme: (prefersLight: boolean) => EffectiveTheme;
+  getAppearanceState: () => {
+    preference: ThemePreference;
+    effectiveTheme: EffectiveTheme;
+    source: 'user' | 'system';
+  };
   setBrightness: (value: number) => void;
   setChatSkin: (chatSkin: ChatSkinId) => void;
   setChatFont: (chatFont: ChatFontPreset) => void;
@@ -2116,7 +2174,12 @@ const initialEffectiveLayout = resolveEffectiveLayoutConfig(
   initialWorkspaceMode,
   initialLayoutOverrides,
 );
-const initialTheme = initialPrefs.theme ?? 'dark';
+const initialThemePreference: ThemePreference = isThemePreference(initialPrefs.themePreference)
+  ? initialPrefs.themePreference
+  : initialPrefs.theme === 'light' || initialPrefs.theme === 'dark'
+    ? initialPrefs.theme
+    : 'dark';
+const initialTheme: EffectiveTheme = resolveEffectiveTheme(initialThemePreference);
 const initialBrightness = initialPrefs.brightness ?? 1;
 const initialChatSkin: ChatSkinId =
   initialPrefs.chatSkin ?? initialEffectiveLayout.recommendedChatSkin;
@@ -2573,6 +2636,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   skin: initialPrefs.skin ?? readCompanionSkin(true, agentSkin(initialLead, hostProfile)),
   theme: initialTheme,
+  themePreference: initialThemePreference,
   brightness: initialBrightness,
   chatSkin: initialChatSkin,
   chatFont: initialChatFont,
@@ -2985,6 +3049,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   toggleRightPane: () => set((s) => ({ rightPaneCollapsed: !s.rightPaneCollapsed })),
+  setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: Boolean(collapsed) }),
+  setRightPaneCollapsed: (collapsed) => set({ rightPaneCollapsed: Boolean(collapsed) }),
 
   setSkin: (skin) => {
     savePrefs({ skin });
@@ -2993,7 +3059,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   setTheme: (theme) => {
-    savePrefs({ theme });
+    const mutationSeq = cancelPendingThemeUpdate();
+    savePrefs({ theme, themePreference: theme });
     applyDocumentAppearance(
       theme,
       get().brightness,
@@ -3002,10 +3069,62 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       get().workspaceMode,
     );
     if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-      window.requestAnimationFrame(() => set({ theme }));
+      pendingThemeRafId = window.requestAnimationFrame(() => {
+        pendingThemeRafId = null;
+        if (mutationSeq !== themeMutationSeq) return;
+        set({ theme, themePreference: theme });
+      });
     } else {
-      set({ theme });
+      set({ theme, themePreference: theme });
     }
+  },
+
+  setThemePreference: (preference) => {
+    cancelPendingThemeUpdate();
+    const effectiveTheme = resolveEffectiveTheme(preference);
+    const saved = savePrefs({ themePreference: preference, theme: effectiveTheme });
+    applyDocumentAppearance(
+      effectiveTheme,
+      get().brightness,
+      get().chatSkin,
+      get().chatFont,
+      get().workspaceMode,
+    );
+    set({ themePreference: preference, theme: effectiveTheme });
+    return {
+      preference,
+      effectiveTheme,
+      source: preference === 'system' ? 'system' : 'user',
+      saved,
+    };
+  },
+
+  syncSystemTheme: (prefersLight) => {
+    const current = get();
+    if (current.themePreference !== 'system') {
+      return current.theme;
+    }
+    cancelPendingThemeUpdate();
+    const effectiveTheme = resolveEffectiveTheme('system', prefersLight);
+    savePrefs({ themePreference: 'system', theme: effectiveTheme });
+    applyDocumentAppearance(
+      effectiveTheme,
+      current.brightness,
+      current.chatSkin,
+      current.chatFont,
+      current.workspaceMode,
+    );
+    set({ theme: effectiveTheme });
+    return effectiveTheme;
+  },
+
+  getAppearanceState: () => {
+    const current = get();
+    return {
+      preference: current.themePreference,
+      effectiveTheme: current.theme,
+      source: current.themePreference === 'system' ? 'system' : 'user',
+    };
   },
 
   setBrightness: (brightness) => {

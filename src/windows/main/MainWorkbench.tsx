@@ -5,6 +5,7 @@ import { installEmbeddedBrowserAgentGlobal } from '../../lib/embeddedBrowserAgen
 
 installEmbeddedBrowserAgentGlobal();
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
+import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { useBuddyStore } from '../../stores/useBuddyStore';
 import { configureBuddyBridgeEndpoint } from '../../lib/buddyDispatchBridge';
 import { cuemeshClient } from '../../api/cuemeshClient';
@@ -27,10 +28,17 @@ import {
 } from 'lucide-react';
 import { subscribeArtifactWorkspaceEvents } from '../../api/artifactsClient';
 import {
+  pushClientSurfaceActionResult,
   pushClientSurfaceState,
   subscribeClientSurfaceActions,
   type ClientSurfaceSnapshotPayload,
 } from '../../api/surfaceBridgeClient';
+import {
+  getCallableInterfaceActionIds,
+  INTERFACE_ACTION_CATALOG_VERSION,
+  resolveInterfaceActionCatalog,
+} from '../../lib/interfaceActionCatalog';
+import { isThemePreference } from '../../stores/useWorkbenchStore';
 import {
   emitBuddyEvent,
   isTauriRuntime,
@@ -137,6 +145,7 @@ export default function MainWorkbench() {
   const {
     chatFont,
     theme,
+    themePreference,
     reasoningDisplayMode,
     locale,
     railView,
@@ -269,8 +278,26 @@ export default function MainWorkbench() {
   const [rightExpandedWide, setRightExpandedWide] = useState(false);
   const sidebarRestorableRef = useRef(false);
   const [draggingSplit, setDraggingSplit] = useState(false);
-  const [mobileTab, setMobileTab] = useState<MobilePrimaryTab>('chat');
-  const [mobileThreads, setMobileThreads] = useState(false);
+  const [mobileTab, setMobileTabState] = useState<MobilePrimaryTab>('chat');
+  const [mobileThreads, setMobileThreadsState] = useState(false);
+  const mobileTabRef = useRef<MobilePrimaryTab>('chat');
+  const mobileThreadsRef = useRef(false);
+  const setMobileTab = useCallback(
+    (next: MobilePrimaryTab | ((prev: MobilePrimaryTab) => MobilePrimaryTab)) => {
+      const resolved = typeof next === 'function' ? next(mobileTabRef.current) : next;
+      mobileTabRef.current = resolved;
+      setMobileTabState(resolved);
+    },
+    [],
+  );
+  const setMobileThreads = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const resolved = typeof next === 'function' ? next(mobileThreadsRef.current) : next;
+      mobileThreadsRef.current = resolved;
+      setMobileThreadsState(resolved);
+    },
+    [],
+  );
   const showMobilePreview = useCallback(() => {
     setMobileThreads(false);
     setAgentProfileOpen(false);
@@ -294,6 +321,24 @@ export default function MainWorkbench() {
   const surfaceSidebarCollapsed = isMobileHttpLayout ? !(mobileConversation && mobileThreads) : sidebarCollapsed;
   const surfaceRightCollapsed = isMobileHttpLayout ? mobileTab !== 'artifacts' || !rightTabs.length : rightPaneCollapsed;
 
+  const supportsRightPaneInView =
+    railView === 'home' ||
+    railView === 'feed' ||
+    railView === 'memory';
+  const liveCallActive = useLiveCallStore((s) => isLiveCallActive(s.phase));
+
+  const resolvedActionCatalog = useMemo(
+    () =>
+      resolveInterfaceActionCatalog({
+        cuemeshOnline,
+        isMobile: isMobileHttpLayout,
+        supportsRightPane: supportsRightPaneInView,
+        activeCall: liveCallActive,
+      }),
+    [cuemeshOnline, isMobileHttpLayout, supportsRightPaneInView, liveCallActive],
+  );
+  const callableActionIds = useMemo(() => getCallableInterfaceActionIds(), []);
+
   const surfaceSnapshotPayload = useMemo<ClientSurfaceSnapshotPayload>(
     () => ({
       clientId: 'dcc-mcp-desktop',
@@ -305,6 +350,8 @@ export default function MainWorkbench() {
       activeAgentId: activeAgentId || leadAgentId || null,
       sidebarCollapsed: surfaceSidebarCollapsed,
       rightPaneCollapsed: surfaceRightCollapsed,
+      themePreference,
+      effectiveTheme: theme,
       openTabs: rightTabs.slice(0, 20).map((tab) => ({
         id: tab.id,
         kind: tab.kind,
@@ -335,18 +382,9 @@ export default function MainWorkbench() {
         publishedAt: item.publishedAt,
         liked: Boolean(item.liked),
       })),
-      supportedActions: [
-        'open_url',
-        'open_file',
-        'open_report',
-        'open_artifact',
-        'open_session_tab',
-        'navigate_view',
-        'toggle_right_pane',
-        'toggle_sidebar',
-        'switch_workspace_mode',
-        'refresh_feed',
-      ],
+      supportedActions: callableActionIds,
+      actionCatalogVersion: INTERFACE_ACTION_CATALOG_VERSION,
+      actionCatalog: resolvedActionCatalog,
     }),
     [
       workspaceMode,
@@ -356,9 +394,13 @@ export default function MainWorkbench() {
       leadAgentId,
       surfaceSidebarCollapsed,
       surfaceRightCollapsed,
+      themePreference,
+      theme,
       rightTabs,
       instances,
       feedItems,
+      callableActionIds,
+      resolvedActionCatalog,
     ],
   );
 
@@ -440,15 +482,31 @@ export default function MainWorkbench() {
     return () => window.clearTimeout(timer);
   }, [cuemeshOnline, surfaceSnapshotPayload, flushSurfaceSnapshot]);
 
+  // Keep effective theme synchronized with OS color scheme changes when preference is `system`.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const media = window.matchMedia('(prefers-color-scheme: light)');
+    if (!media) return undefined;
+    const onChange = (event: MediaQueryListEvent) => {
+      useWorkbenchStore.getState().syncSystemTheme(event.matches);
+    };
+    media.addEventListener?.('change', onChange);
+    return () => {
+      media.removeEventListener?.('change', onChange);
+    };
+  }, []);
+
   // Execute agent-dispatched UI actions & schedule refresh notifications from CueMesh in real time.
+  const actionEpochRef = useRef(0);
   useEffect(() => {
     if (!cuemeshOnline) return undefined;
+    const epoch = ++actionEpochRef.current;
+    let lastHandledSeq = 0;
     const ensureRightPaneVisible = (st: ReturnType<typeof useWorkbenchStore.getState>) => {
       const supportsRightPane =
         st.railView === 'home' ||
         st.railView === 'feed' ||
-        st.railView === 'memory' ||
-        st.railView === 'files';
+        st.railView === 'memory';
       if (!supportsRightPane) {
         st.setRailView('home');
       }
@@ -457,37 +515,146 @@ export default function MainWorkbench() {
       }
       setMobileTab('artifacts');
     };
+    const pendingRetryTimers = new Set<ReturnType<typeof setTimeout>>();
+    const MAX_RESULT_RETRIES = 3;
+    const deliverResult = (
+      payload: Parameters<typeof pushClientSurfaceActionResult>[0],
+      attempt = 0,
+    ) => {
+      if (epoch !== actionEpochRef.current || !useWorkbenchStore.getState().cuemeshOnline) {
+        return;
+      }
+      if (typeof pushClientSurfaceActionResult !== 'function') {
+        return;
+      }
+      void pushClientSurfaceActionResult(payload)
+        .then((delivered) => {
+          if (delivered || epoch !== actionEpochRef.current || !useWorkbenchStore.getState().cuemeshOnline) {
+            return;
+          }
+          if (attempt >= MAX_RESULT_RETRIES) {
+            console.warn(
+              `[surface-bridge] Failed to deliver action result for "${payload.action}" (${payload.actionId}, seq=${payload.seq}) after ${MAX_RESULT_RETRIES + 1} attempts.`,
+            );
+            return;
+          }
+          const delayMs = 500 * Math.pow(2, attempt);
+          const timer = setTimeout(() => {
+            pendingRetryTimers.delete(timer);
+            deliverResult(payload, attempt + 1);
+          }, delayMs);
+          pendingRetryTimers.add(timer);
+        })
+        .catch((err) => {
+          if (epoch !== actionEpochRef.current || !useWorkbenchStore.getState().cuemeshOnline) {
+            return;
+          }
+          if (attempt >= MAX_RESULT_RETRIES) {
+            console.warn(
+              `[surface-bridge] Action result delivery threw for "${payload.action}" (${payload.actionId}, seq=${payload.seq}) after ${MAX_RESULT_RETRIES + 1} attempts:`,
+              err,
+            );
+            return;
+          }
+          const delayMs = 500 * Math.pow(2, attempt);
+          const timer = setTimeout(() => {
+            pendingRetryTimers.delete(timer);
+            deliverResult(payload, attempt + 1);
+          }, delayMs);
+          pendingRetryTimers.add(timer);
+        });
+    };
+    const reportResult = (
+      ev: { id: string; seq: number; action: string },
+      ok: boolean,
+      result?: Record<string, unknown>,
+      error?: string,
+    ) => {
+      deliverResult({
+        actionId: ev.id,
+        seq: ev.seq,
+        action: ev.action,
+        ok,
+        result,
+        error,
+      });
+    };
     const stop = subscribeClientSurfaceActions(
       (ev) => {
+        if (epoch !== actionEpochRef.current || !useWorkbenchStore.getState().cuemeshOnline) {
+          return;
+        }
+        if (typeof ev.seq === 'number') {
+          if (ev.seq <= lastHandledSeq) {
+            return;
+          }
+          lastHandledSeq = ev.seq;
+        }
         const st = useWorkbenchStore.getState();
         const params = ev.params || {};
         switch (ev.action) {
           case 'open_url': {
             const url = typeof params.url === 'string' ? params.url : '';
             const title = typeof params.title === 'string' ? params.title : undefined;
-            if (url) {
-              st.openBrowserTab(url, title);
-              ensureRightPaneVisible(useWorkbenchStore.getState());
-              st.showToast(`已在右侧分栏打开：${title || url}`);
+            if (!url) {
+              reportResult(ev, false, undefined, 'missing_url');
+              break;
             }
+            st.openBrowserTab(url, title);
+            ensureRightPaneVisible(useWorkbenchStore.getState());
+            const after = useWorkbenchStore.getState();
+            reportResult(ev, true, {
+              tabId: after.activeRightTabId,
+              url,
+              rightPaneCollapsed: after.rightPaneCollapsed,
+            });
+            st.showToast(`已在右侧分栏打开：${title || url}`);
             break;
           }
           case 'open_file': {
             const fp = typeof params.filePath === 'string' ? params.filePath : '';
             const title = typeof params.title === 'string' ? params.title : undefined;
-            if (fp) {
-              ensureRightPaneVisible(useWorkbenchStore.getState());
-              void st.openFileInRightPane(fp, title);
+            if (!fp) {
+              reportResult(ev, false, undefined, 'missing_file_path');
+              break;
             }
+            ensureRightPaneVisible(useWorkbenchStore.getState());
+            void st.openFileInRightPane(fp, title).then(
+              () => {
+                const after = useWorkbenchStore.getState();
+                reportResult(ev, true, {
+                  tabId: after.activeRightTabId,
+                  filePath: fp,
+                  rightPaneCollapsed: after.rightPaneCollapsed,
+                });
+              },
+              (err: unknown) => {
+                reportResult(
+                  ev,
+                  false,
+                  { filePath: fp },
+                  err instanceof Error ? err.message : String(err),
+                );
+              },
+            );
             break;
           }
           case 'open_report': {
             const title = typeof params.title === 'string' ? params.title : 'Agent 报告';
             const md = typeof params.markdown === 'string' ? params.markdown : '';
-            if (md) {
-              st.openReportTab(title, md);
-              ensureRightPaneVisible(useWorkbenchStore.getState());
+            if (!md) {
+              reportResult(ev, false, undefined, 'missing_markdown');
+              break;
             }
+            st.openReportTab(title, md);
+            ensureRightPaneVisible(useWorkbenchStore.getState());
+            const after = useWorkbenchStore.getState();
+            reportResult(ev, true, {
+              tabId: after.activeRightTabId,
+              title,
+              rightPaneCollapsed: after.rightPaneCollapsed,
+              diagramRenderingVerified: false,
+            });
             break;
           }
           case 'open_artifact': {
@@ -495,6 +662,12 @@ export default function MainWorkbench() {
             const title = typeof params.title === 'string' ? params.title : undefined;
             st.openArtifactTab({ artifactId, title });
             ensureRightPaneVisible(useWorkbenchStore.getState());
+            const after = useWorkbenchStore.getState();
+            reportResult(ev, true, {
+              tabId: after.activeRightTabId,
+              artifactId: artifactId ?? null,
+              rightPaneCollapsed: after.rightPaneCollapsed,
+            });
             break;
           }
           case 'open_session_tab': {
@@ -525,31 +698,52 @@ export default function MainWorkbench() {
             const model = typeof params.model === 'string' ? params.model : undefined;
             const effort = typeof params.effort === 'string' ? params.effort : undefined;
             const role = typeof params.role === 'string' ? params.role : undefined;
-            if (sessionId) {
-              st.openSessionTab({
-                sessionId,
-                parentSessionId,
-                agentId,
-                label,
-                role,
-                model,
-                effort,
-              });
-              ensureRightPaneVisible(useWorkbenchStore.getState());
-              st.showToast(`已在右侧分屏打开子代理：${label || sessionId}`);
+            if (!sessionId) {
+              reportResult(ev, false, undefined, 'missing_session_id');
+              break;
             }
+            st.openSessionTab({
+              sessionId,
+              parentSessionId,
+              agentId,
+              label,
+              role,
+              model,
+              effort,
+            });
+            ensureRightPaneVisible(useWorkbenchStore.getState());
+            const after = useWorkbenchStore.getState();
+            reportResult(ev, true, {
+              tabId: after.activeRightTabId,
+              sessionId,
+              rightPaneCollapsed: after.rightPaneCollapsed,
+            });
+            st.showToast(`已在右侧分屏打开子代理：${label || sessionId}`);
             break;
           }
           case 'navigate_view': {
             const view = typeof params.view === 'string' ? (params.view as RailViewId) : null;
-            if (view) {
-              st.setRailView(view);
+            if (!view) {
+              reportResult(ev, false, undefined, 'missing_view');
+              break;
             }
+            st.setRailView(view);
+            reportResult(ev, true, {
+              view: useWorkbenchStore.getState().railView,
+            });
             break;
           }
           case 'toggle_right_pane': {
             if (detectPlatformCapabilities(window.innerWidth).isMobileWeb) {
-              setMobileTab(tab => (params.open ?? (tab !== 'artifacts')) ? 'artifacts' : 'chat');
+              const nextOpen =
+                typeof params.open === 'boolean'
+                  ? params.open
+                  : mobileTabRef.current !== 'artifacts';
+              setMobileTab(nextOpen ? 'artifacts' : 'chat');
+              reportResult(ev, true, {
+                rightPaneCollapsed: !nextOpen,
+                mobile: true,
+              });
               break;
             }
             const wantOpen = typeof params.open === 'boolean' ? params.open : null;
@@ -560,12 +754,23 @@ export default function MainWorkbench() {
             } else if (!wantOpen && !st.rightPaneCollapsed) {
               st.toggleRightPane();
             }
+            reportResult(ev, true, {
+              rightPaneCollapsed: useWorkbenchStore.getState().rightPaneCollapsed,
+            });
             break;
           }
           case 'toggle_sidebar': {
             if (detectPlatformCapabilities(window.innerWidth).isMobileWeb) {
               returnToChat();
-              setMobileThreads(open => typeof params.open === 'boolean' ? params.open : !open);
+              const nextOpen =
+                typeof params.open === 'boolean'
+                  ? params.open
+                  : !mobileThreadsRef.current;
+              setMobileThreads(nextOpen);
+              reportResult(ev, true, {
+                sidebarCollapsed: !nextOpen,
+                mobile: true,
+              });
               break;
             }
             const wantOpen = typeof params.open === 'boolean' ? params.open : null;
@@ -576,22 +781,130 @@ export default function MainWorkbench() {
             } else if (!wantOpen && !st.sidebarCollapsed) {
               st.toggleSidebar();
             }
+            reportResult(ev, true, {
+              sidebarCollapsed: useWorkbenchStore.getState().sidebarCollapsed,
+            });
+            break;
+          }
+          case 'collapse_side_panels': {
+            const wantLeftCollapsed = typeof params.left === 'boolean' ? params.left : true;
+            const wantRightCollapsed = typeof params.right === 'boolean' ? params.right : true;
+            const tabsBefore = st.rightTabs.map((tab) => tab.id);
+            const callPhaseBefore = useLiveCallStore.getState().phase;
+            const errors: string[] = [];
+
+            if (detectPlatformCapabilities(window.innerWidth).isMobileWeb) {
+              if (wantLeftCollapsed) {
+                setMobileThreads(false);
+              }
+              if (wantRightCollapsed) {
+                setMobileTab('chat');
+              }
+              const leftCollapsed = !mobileThreadsRef.current;
+              const rightCollapsed = mobileTabRef.current !== 'artifacts';
+              reportResult(ev, true, {
+                leftCollapsed,
+                rightCollapsed,
+                partialFailure: false,
+                tabsPreserved: true,
+                liveCallPreserved: true,
+                mobile: true,
+              });
+              break;
+            }
+
+            try {
+              if (wantLeftCollapsed) {
+                st.setSidebarCollapsed(true);
+              }
+            } catch (err) {
+              errors.push(`left:${err instanceof Error ? err.message : String(err)}`);
+            }
+            try {
+              if (wantRightCollapsed) {
+                st.setRightPaneCollapsed(true);
+              }
+            } catch (err) {
+              errors.push(`right:${err instanceof Error ? err.message : String(err)}`);
+            }
+
+            const after = useWorkbenchStore.getState();
+            const leftOk = !wantLeftCollapsed || after.sidebarCollapsed;
+            const rightOk = !wantRightCollapsed || after.rightPaneCollapsed;
+            if (!leftOk) errors.push('left:verification_failed');
+            if (!rightOk) errors.push('right:verification_failed');
+            const tabsAfter = after.rightTabs.map((tab) => tab.id);
+            const tabsPreserved =
+              tabsBefore.length === tabsAfter.length &&
+              tabsBefore.every((id, idx) => tabsAfter[idx] === id);
+            const liveCallPreserved = useLiveCallStore.getState().phase === callPhaseBefore;
+            const partialFailure = (leftOk !== rightOk) || (!leftOk || !rightOk) && (leftOk || rightOk);
+            reportResult(
+              ev,
+              leftOk && rightOk && tabsPreserved && liveCallPreserved,
+              {
+                leftCollapsed: after.sidebarCollapsed,
+                rightCollapsed: after.rightPaneCollapsed,
+                leftOk,
+                rightOk,
+                partialFailure,
+                tabsCount: after.rightTabs.length,
+                tabsPreserved,
+                liveCallPreserved,
+                errors,
+              },
+              errors.length > 0 ? errors.join('; ') : undefined,
+            );
+            break;
+          }
+          case 'get_appearance': {
+            const appearance = st.getAppearanceState();
+            reportResult(ev, true, { ...appearance });
+            break;
+          }
+          case 'set_appearance': {
+            const desired = params.theme;
+            if (!isThemePreference(desired)) {
+              reportResult(ev, false, undefined, 'invalid_theme_preference');
+              break;
+            }
+            const applied = st.setThemePreference(desired);
+            reportResult(
+              ev,
+              applied.saved,
+              { ...applied },
+              applied.saved ? undefined : 'theme_persistence_failed',
+            );
             break;
           }
           case 'switch_workspace_mode': {
             const normalized = normalizeWorkspaceModeId(params.mode);
-            if (normalized) {
-              st.setWorkspaceMode(normalized, { applyDefaults: true });
+            if (!normalized) {
+              reportResult(ev, false, undefined, 'invalid_workspace_mode');
+              break;
             }
+            st.setWorkspaceMode(normalized, { applyDefaults: true });
+            reportResult(ev, true, {
+              workspaceMode: useWorkbenchStore.getState().workspaceMode,
+            });
             break;
           }
           case 'refresh_feed': {
             const query = typeof params.query === 'string' ? params.query : '';
-            if (query) {
-              void st.refreshFeedWithPrompt(query);
-            } else {
-              void st.loadFeed(true);
-            }
+            const req = query ? st.refreshFeedWithPrompt(query) : st.loadFeed(true);
+            void Promise.resolve(req).then(
+              () => {
+                reportResult(ev, true, { refreshed: true, query: query || null });
+              },
+              (err: unknown) => {
+                reportResult(
+                  ev,
+                  false,
+                  { refreshed: false, query: query || null },
+                  err instanceof Error ? err.message : String(err),
+                );
+              },
+            );
             break;
           }
           case 'schedules_updated': {
@@ -685,13 +998,23 @@ export default function MainWorkbench() {
       },
       {
         onConnected: ({ reconnected, instanceReset }) => {
+          if (instanceReset) {
+            lastHandledSeq = 0;
+          }
           if (reconnected || instanceReset) {
             flushSurfaceSnapshot();
           }
         },
       },
     );
-    return () => stop();
+    return () => {
+      actionEpochRef.current += 1;
+      for (const timer of pendingRetryTimers) {
+        clearTimeout(timer);
+      }
+      pendingRetryTimers.clear();
+      stop();
+    };
   }, [cuemeshOnline, flushSurfaceSnapshot, returnToChat]);
 
   const effectiveLayout = useMemo(

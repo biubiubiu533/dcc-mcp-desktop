@@ -698,6 +698,7 @@ export function RightMultiTabPane({
             <div className="mx-auto max-w-[680px]">
               <RichMarkdown
                 content={activeTab.markdown || ''}
+                surface="report"
                 onOpenFile={(fp) => void openFileInRightPane(fp)}
                 onOpenWebLink={(url, label) => openBrowserTab(url, label)}
                 onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}

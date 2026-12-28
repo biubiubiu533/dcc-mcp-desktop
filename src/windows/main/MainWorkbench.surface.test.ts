@@ -8,6 +8,7 @@ import { MobileBottomNav } from '../../components/mobile/MobileBottomNav';
 import { buildAppContractSnapshot } from '../../lib/appContract';
 
 vi.mock('../../api/surfaceBridgeClient', () => ({
+  pushClientSurfaceActionResult: vi.fn(async () => true),
   pushClientSurfaceState: vi.fn(async () => true),
   subscribeClientSurfaceActions: vi.fn(() => () => {}),
 }));
