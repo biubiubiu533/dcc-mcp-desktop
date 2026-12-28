@@ -109,6 +109,7 @@ async function syncWorkbenchPermissionMode(params: {
 import { createApprovalToolContext, mergeApprovalSnapshotDescriptions, resolveApprovalDescription } from '../lib/approvalDescription';
 import { deferToIdle, runStages } from '../lib/stagedRefresh';
 import { endSpan, logTelemetry, startSpan } from '../lib/telemetryLogger';
+import { RunLatencyTracker, resolveRunStageFromEvents } from '../lib/runLatencyTracker';
 import { normalizeWorkspaceFileRequest } from '../lib/fileUri';
 import { detectMediaKind, isRelativeMediaPath, resolveRelativeMediaPath } from '../lib/mediaPreview';
 import {
@@ -1795,16 +1796,31 @@ function applyLiveCueMeshEventsToTurn(
   let lastProgressAtMs = tr.lastProgressAtMs;
   let approvalRequestedAtMs = tr.approvalRequestedAtMs;
   let approvalExpiresAtMs = tr.approvalExpiresAtMs;
+  let runStage = resolveRunStageFromEvents(tr.runStage, events);
+  let lastProgressSummary = tr.lastProgressSummary;
+  let pendingPublicSummary = tr.replyMarkdown;
 
   let attempt = tr.replySource?.attempt;
   for (const ev of events) {
     const retried = attempt != null && ev.data.attempt != null && ev.data.attempt > attempt;
     attempt = ev.data.attempt ?? attempt;
-    if (ev.event_type === 'prompt.reply.promote_to_thought') pictures = undefined;
+    if (ev.event_type === 'prompt.delta' && typeof ev.data.delta === 'string') {
+      pendingPublicSummary += ev.data.delta;
+    }
+    if (ev.event_type === 'prompt.reply.promote_to_thought') {
+      pictures = undefined;
+      const promoted = pendingPublicSummary.trim();
+      if (promoted) {
+        lastProgressSummary = promoted.length > 280 ? `${promoted.slice(0, 279)}…` : promoted;
+      }
+      pendingPublicSummary = '';
+    }
     const progressAtMs = cueMeshEventTimeMs(ev);
     if (ev.event_type === 'prompt.started' || retried) {
       agentRequestId = undefined;
       pictures = undefined;
+      lastProgressSummary = undefined;
+      pendingPublicSummary = '';
       steps = steps.filter(step => step.id.startsWith('step_cuemesh_'));
       startedAtMs = progressAtMs;
       lastProgressAtMs = progressAtMs;
@@ -2054,6 +2070,8 @@ function applyLiveCueMeshEventsToTurn(
     thoughtText: '',
     steps,
     thoughtDurationSec: elapsedSec ?? tr.thoughtDurationSec,
+    runStage,
+    lastProgressSummary: reply.text ? undefined : lastProgressSummary,
     startedAtMs,
     lastProgressAtMs,
     approvalRequestedAtMs,
@@ -5325,6 +5343,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       },
     });
     let firstTokenMs: number | undefined;
+    const isFollowUp = thread.turns.some((tr) => tr.kind !== 'fresh-start');
+    const latency = new RunLatencyTracker({
+      turnId,
+      sessionId,
+      isFollowUp,
+      gestureEpochMs: turnStartedAtMs,
+      gesturePerfMs: startedAtMs,
+    });
 
     const voiceMeta = useOwnInputs ? null : state.composerVoiceMeta;
     // Only attribute speech to the actual draft, never to a supplied prompt.
@@ -5357,6 +5383,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       steeredNotes: [],
       replyMarkdown: '',
       streaming: true,
+      runStage: 'queued',
       startedAtMs: turnStartedAtMs,
       lastProgressAtMs: turnStartedAtMs,
       timestamp: formatClock(),
@@ -5729,6 +5756,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
       admission.submitted = true;
+      latency.markPermissionReady();
+      set((s) => ({
+        threads: s.threads.map((t) =>
+          t.id !== thread!.id
+            ? t
+            : {
+                ...t,
+                turns: t.turns.map((tr) =>
+                  tr.id === turnId && tr.runStage === 'queued'
+                    ? { ...tr, runStage: 'connecting' }
+                    : tr,
+                ),
+              },
+        ),
+      }));
       const startCursor = thread.eventCursor;
       const isCanonicalPersonal = sessionId === 'personal_voxy-lead';
       const run = isCanonicalPersonal
@@ -5771,6 +5813,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
       void get().refreshActiveLanes();
+      latency.markAdmitted(run.id);
 
       set((s) => ({
         oraPhase: 'reason',
@@ -5785,6 +5828,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                         ...tr,
                         dccRun: retryDccRun,
                         runId: run.id,
+                        runStage: tr.runStage === 'active' ? 'active' : 'awaiting_output',
                         steps: [
                           ...tr.steps,
                           {
@@ -5807,8 +5851,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         runId: run.id,
         initialCursor: startCursor,
         onEvents: (events, nextCursor, snapshots) => {
-          if (firstTokenMs === undefined && events.length > 0) {
-            firstTokenMs = Math.round(performance.now() - startedAtMs);
+          latency.observeEvents(events);
+          if (latency.firstDeltaMs !== undefined) {
+            firstTokenMs = latency.firstDeltaMs;
           }
           if (!dccRun.target && get().autoFollowDccViewport && surfaceSource === 'desktop') {
             for (const ev of events) {
@@ -5853,10 +5898,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
 
       if (!finalRun) {
-        endSpan(turnSpan.spanId, { status: 'error', ttftMs: firstTokenMs, meta: { runId: run.id, aborted: true } });
+        const abortMetrics = latency.snapshot('aborted');
+        endSpan(turnSpan.spanId, {
+          status: 'error',
+          ttftMs: firstTokenMs,
+          meta: { runId: run.id, aborted: true, latency: abortMetrics },
+        });
+        logTelemetry({
+          category: 'thread',
+          level: 'warn',
+          action: 'prompt.latency',
+          traceId: turnSpan.traceId,
+          durationMs: abortMetrics.totalMs,
+          ok: false,
+          meta: { ...abortMetrics },
+        });
         return;
       }
       const totalSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
+      const latencyMetrics = latency.snapshot(finalRun.status);
       endSpan(turnSpan.spanId, {
         status: finalRun.status === 'failed' ? 'error' : 'ok',
         ttftMs: firstTokenMs,
@@ -5865,7 +5925,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           totalSec,
           model: currentCatalog.currentModel,
           effort: currentCatalog.currentEffort,
+          latency: latencyMetrics,
         },
+      });
+      logTelemetry({
+        category: 'thread',
+        level: 'info',
+        action: 'prompt.latency',
+        traceId: turnSpan.traceId,
+        durationMs: latencyMetrics.totalMs,
+        ok: finalRun.status !== 'failed',
+        meta: { ...latencyMetrics },
       });
       let completedReplyText = finalRun.output || '';
 
@@ -5892,6 +5962,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             return {
               ...tr,
               streaming: false,
+              runStage: undefined,
+              lastProgressSummary: undefined,
               interrupted: finalRun.status === 'cancelled',
               thoughtDurationSec: totalSec,
               replyMarkdown: resolvedReply,
