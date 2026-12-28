@@ -24,6 +24,88 @@ export interface LiveCallConnection {
   readonly sameAccount: () => boolean;
 }
 
+export type CueMeshLiveVideoMode = 'webrtc_video' | 'image_frames' | 'none';
+export type CueMeshLiveVideoControlAction =
+  | 'pause'
+  | 'stop'
+  | 'revoke'
+  | 'expire'
+  | 'disconnect';
+
+export interface CueMeshLiveVideoLimits {
+  maxWidth: number;
+  maxHeight: number;
+  maxFps: number;
+  maxBitrateKbps: number;
+  maxFrameBytes: number;
+  maxShareDurationSec: number;
+}
+
+export interface CueMeshLiveVideoCapability {
+  provider: string;
+  voiceModel: string;
+  transport: string;
+  mode: CueMeshLiveVideoMode;
+  verified: boolean;
+  verifiedCodecs: string[];
+  limits?: CueMeshLiveVideoLimits | null;
+  unavailableReasons?: string[];
+}
+
+export interface CueMeshLiveVideoConfigV1 {
+  version: number;
+  capabilities: CueMeshLiveVideoCapability[];
+}
+
+export interface CueMeshLiveVideoRequest {
+  version: 1;
+  mode: CueMeshLiveVideoMode;
+  codec?: string | null;
+  shareId: string;
+  generation: number;
+  expiresAtMs?: number | null;
+}
+
+export interface CueMeshLiveVideoAccepted {
+  version: number;
+  mode: CueMeshLiveVideoMode;
+  codec?: string | null;
+  shareId: string;
+  generation: number;
+  callId: string;
+  provider: string;
+  transport: string;
+  state: 'active' | 'paused' | 'inactive' | 'stopped';
+  direction: string;
+  limits?: CueMeshLiveVideoLimits | null;
+  negotiatedAtMs?: number | null;
+  expiresAtMs?: number | null;
+  stoppedReason?: string | null;
+}
+
+export interface CueMeshLiveVideoControl {
+  version: 1;
+  action: CueMeshLiveVideoControlAction;
+  shareId: string;
+  generation: number;
+  reason?: string | null;
+}
+
+export interface CueMeshLiveVideoControlResult {
+  callId: string;
+  sessionId?: string | null;
+  accepted: boolean;
+  acknowledged: boolean;
+  duplicate: boolean;
+  ignored?: boolean;
+  generationInvalidated?: boolean;
+  ackMode?: 'peer_ack' | 'local_fenced';
+  state?: 'paused' | 'stopped';
+  shareId?: string;
+  generation?: number;
+  reason?: string;
+}
+
 export interface CueMeshLiveSessionResponse {
   callId: string;
   dccTarget?: LiveDccTarget;
@@ -39,6 +121,7 @@ export interface CueMeshLiveSessionResponse {
   sdp: string;
   eventsUrl: string;
   voice: string;
+  liveVideo?: CueMeshLiveVideoAccepted | null;
   contextReceipt?: Record<string, unknown>;
 }
 
@@ -54,6 +137,7 @@ export interface CueMeshLiveConfig {
   voice?: string | null;
   execution_model?: string | null;
   execution_effort?: string | null;
+  liveVideoV1?: CueMeshLiveVideoConfigV1 | null;
 }
 
 export interface CueMeshLiveUtteranceResponse {
@@ -166,13 +250,14 @@ export async function startCueMeshLiveSession(params: {
   agentId?: string | null;
   voice?: string | null;
   voiceModel?: string | null;
-  provider?: 'auto' | 'codex' | 'gemini' | 'openai';
+  provider?: 'auto' | 'codex' | 'gemini' | 'openai' | 'local-webrtc';
   source?: string;
   context?: string | null;
   replaceExisting?: boolean;
   model?: string | null;
   effort?: string | null;
   permissionMode?: string | null;
+  liveVideo?: CueMeshLiveVideoRequest | null;
 }): Promise<CueMeshLiveSessionResponse> {
   const { dccTarget: selected, sessionId, agentId } = params;
   if (selected !== undefined && (
@@ -216,6 +301,7 @@ export async function startCueMeshLiveSession(params: {
       model: cleanModel,
       effort: params.effort?.trim() || undefined,
       permissionMode: params.permissionMode?.trim() || undefined,
+      liveVideo: params.liveVideo ?? undefined,
     }),
   }).catch(() => {
     throw runtimeUnavailable();
@@ -291,6 +377,7 @@ export async function updateCueMeshLiveSession(
     permissionMode?: string | null;
     sessionId?: string | null;
     context?: string | null;
+    liveVideo?: CueMeshLiveVideoControl | null;
   },
   connection?: LiveCallConnection | string,
 ): Promise<{
@@ -300,6 +387,7 @@ export async function updateCueMeshLiveSession(
   effort?: string | null;
   permissionMode?: string | null;
   context?: string | null;
+  liveVideo?: CueMeshLiveVideoControlResult | CueMeshLiveVideoAccepted | null;
 } | null> {
   const origin = callOrigin(connection);
   const payload: Record<string, unknown> = {
@@ -312,6 +400,9 @@ export async function updateCueMeshLiveSession(
   }
   if (params.context !== undefined && params.context?.trim()) {
     payload.context = params.context.trim();
+  }
+  if (params.liveVideo !== undefined) {
+    payload.liveVideo = params.liveVideo ?? undefined;
   }
   const response = await fetch(`${origin}/api/v1/live/sessions/${encodeURIComponent(callId)}`, {
     method: 'PATCH',
@@ -331,7 +422,24 @@ export async function updateCueMeshLiveSession(
     effort?: string | null;
     permissionMode?: string | null;
     context?: string | null;
+    liveVideo?: CueMeshLiveVideoControlResult | CueMeshLiveVideoAccepted | null;
   };
+}
+
+/**
+ * Stop or revoke a share without interrupting the audio call or its run.
+ *
+ * This is a transport helper only. The caller must obtain and validate the
+ * liveVideoV1 capability, local consent, and the accepted call binding.
+ */
+export async function controlCueMeshLiveVideo(
+  callId: string,
+  control: CueMeshLiveVideoControl,
+  connection?: LiveCallConnection | string,
+): Promise<CueMeshLiveVideoControlResult | null> {
+  const result = await updateCueMeshLiveSession(callId, { liveVideo: control }, connection);
+  if (!result?.liveVideo || !('accepted' in result.liveVideo)) return null;
+  return result.liveVideo;
 }
 
 function callOrigin(expected?: LiveCallConnection | string): string {
