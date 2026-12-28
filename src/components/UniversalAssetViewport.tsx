@@ -1127,7 +1127,7 @@ export function UniversalAssetViewport({
             </span>
             <span
               data-testid="html-sandbox-badge"
-              title="HTML 预览运行在独立不透明源沙箱中（仅允许脚本交互，禁止访问桌面端存储与 IPC）"
+              title={isolatedHtml ? '只读沙箱 · 脚本已停用' : 'HTML 预览运行在独立不透明源沙箱中（仅允许脚本交互，禁止访问桌面端存储与 IPC）'}
               className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[10px] font-medium text-[var(--dcc-secondary)]"
             >
               <ShieldCheck size={11} className="shrink-0 text-[var(--dcc-success)]" />
@@ -1166,10 +1166,11 @@ export function UniversalAssetViewport({
           </div>
         ) : (
           <iframe
+            key={isolatedHtml ? 'static' : 'interactive'}
             src={htmlBinding.mode === 'src' ? htmlBinding.src : undefined}
             srcDoc={htmlBinding.mode === 'srcDoc' ? htmlBinding.srcDoc : undefined}
             title={file.name}
-            sandbox={htmlBinding.sandbox}
+            sandbox={isolatedHtml ? '' : htmlBinding.sandbox}
             referrerPolicy={htmlBinding.referrerPolicy}
             className="h-full w-full flex-1 border-0 bg-[var(--dcc-canvas)]"
           />
