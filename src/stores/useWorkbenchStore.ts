@@ -9,7 +9,7 @@ import {
 } from '../lib/personalTimeline';
 import { chatPictures, sessionImageIds, sessionPictures } from '../lib/conversationMedia';
 import { belongsToRun } from '../lib/assistantExecution';
-import { advanceReply, currentReplyEvents, finalReply, sessionMessages } from '../lib/chatTranscript';
+import { advanceReply, currentReplyEvents, finalReply, isAssistantSnapshot, sessionMessages } from '../lib/chatTranscript';
 import { commandSummary, publicActivityText, settledSteps } from '../lib/chatActivity';
 import {
   attachmentLimit, attachmentName, canPreviewChatPath, fileMetadata, isPreviewText, localSelection, readSelection, restoredFiles,
@@ -307,6 +307,7 @@ function cachedStep(step: ExecutionStep): ExecutionStep {
   const relative = file && !/^(?:[a-z]:|[\\/])/i.test(file.path) && canPreviewChatPath(file.path);
   return {
     id: step.id, status: step.status, text: publicActivityText(step.text),
+    ...(step.kind ? { kind: step.kind } : {}),
     toolKind: step.toolKind, cancelled: step.cancelled, durationMs: step.durationMs,
     command: step.command && { exitCode: step.command.exitCode, output: publicActivityText(step.command.output ?? '') },
     file: relative ? { ...file, id: file.path, name: attachmentName(file.name) } : undefined,
@@ -1801,6 +1802,9 @@ function applyLiveCueMeshEventsToTurn(
   let pendingPublicSummary = tr.replyMarkdown;
 
   let attempt = tr.replySource?.attempt;
+  const scopedReplyEvents = new Set(currentReplyEvents(events, tr.replySource));
+  let draftText = tr.replyMarkdown;
+  let draftAttempt = tr.replySource?.attempt ?? 0;
   for (const ev of events) {
     const retried = attempt != null && ev.data.attempt != null && ev.data.attempt > attempt;
     attempt = ev.data.attempt ?? attempt;
@@ -1826,6 +1830,37 @@ function applyLiveCueMeshEventsToTurn(
       lastProgressAtMs = progressAtMs;
       approvalRequestedAtMs = undefined;
       approvalExpiresAtMs = undefined;
+    }
+    if (scopedReplyEvents.has(ev)) {
+      const resetDraft = ev.event_type === 'prompt.started' ||
+        (ev.data.attempt != null && ev.data.attempt > draftAttempt);
+      draftAttempt = ev.data.attempt ?? draftAttempt;
+      if (resetDraft) draftText = '';
+      if (ev.event_type === 'prompt.delta' && typeof ev.data.delta === 'string') {
+        draftText += ev.data.delta;
+      } else if (isAssistantSnapshot(ev) && snapshots) {
+        const owner = ev.session_id ?? ev.data.session_id;
+        let snapshot: CueMeshRawMessage | undefined;
+        for (let i = snapshots.length - 1; i >= 0; i--) {
+          const row = snapshots[i];
+          if (row?.id === ev.data.message_id && (!owner || !row.session_id || row.session_id === owner)) {
+            snapshot = row;
+            break;
+          }
+        }
+        if (snapshot?.role === 'assistant' && typeof snapshot.content === 'string' &&
+            (!snapshot.run_id || snapshot.run_id === ev.data.run_id)) {
+          draftText = snapshot.content;
+        }
+      } else if (ev.event_type === 'prompt.reply.promote_to_thought') {
+        const summary = publicActivityText(draftText);
+        const summaryId = `summary_${ev.id || ev.seq}`;
+        if (summary && !steps.some(st => st.id === summaryId)) {
+          if (steps === tr.steps) steps = [...steps];
+          steps.push({ id: summaryId, kind: 'summary', status: 'done', text: summary });
+        }
+        draftText = '';
+      }
     }
     if (
       ev.event_type === 'prompt.delta' ||
