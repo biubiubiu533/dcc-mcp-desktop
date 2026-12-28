@@ -1292,6 +1292,60 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Resolve an indexed file under its live thread's project without launching an OS handler.
+/// Return only a stable error code to the assistant, never a filesystem diagnostic.
+#[tauri::command]
+pub fn inspect_library_file(project_root: String, path: String) -> Result<String, &'static str> {
+    use std::path::{Component, Path};
+
+    fn check(raw: &str) -> Result<&Path, &'static str> {
+        let path = Path::new(raw);
+        if !path.is_absolute()
+            || raw.len() > 4096
+            || raw.trim() != raw
+            || raw.chars().any(char::is_control)
+            || raw.starts_with("//")
+            || path
+                .components()
+                .any(|part| matches!(part, Component::ParentDir))
+        {
+            return Err("denied");
+        }
+        #[cfg(windows)]
+        {
+            // Only ordinary drive paths, never UNC servers, devices or alternate data streams.
+            let Some(Component::Prefix(prefix)) = path.components().next() else {
+                return Err("denied");
+            };
+            if !matches!(prefix.kind(), std::path::Prefix::Disk(_)) || raw[2..].contains(':') {
+                return Err("denied");
+            }
+        }
+        Ok(path)
+    }
+
+    let resolve = |path: &Path| {
+        std::fs::canonicalize(path).map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => "missing_file",
+            std::io::ErrorKind::PermissionDenied => "denied",
+            _ => "unavailable",
+        })
+    };
+    let root = check(&project_root)?;
+    let candidate = check(&path)?;
+    if !candidate.starts_with(root) {
+        return Err("denied");
+    }
+    let root = resolve(root)?;
+    let file = resolve(candidate)?;
+    if !file.starts_with(root) || !file.is_file() {
+        return Err("denied");
+    }
+    Ok(strip_windows_verbatim_prefix(
+        file.to_str().ok_or("unavailable")?,
+    ))
+}
+
 fn validate_local_os_path(raw: &str) -> Result<std::path::PathBuf, String> {
     let mut trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 4096 || trimmed.chars().any(char::is_control) {
@@ -2346,6 +2400,42 @@ mod tests {
         assert!(claude.models.iter().any(|m| m.value == "claude-opus-4-6"));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn library_checks_project_boundaries_and_reports_missing_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let check = |path: &std::path::Path| {
+            inspect_library_file(root.to_string_lossy().into(), path.to_string_lossy().into())
+        };
+        let render = root.join("render.png");
+        std::fs::write(&render, b"fixture").unwrap();
+        assert!(check(&render).unwrap().ends_with("render.png"));
+        assert_eq!(check(&root.join("lost.png")), Err("missing_file"));
+        assert_eq!(check(&root), Err("denied"));
+        assert_eq!(
+            check(&temp.path().join("project-other/file")),
+            Err("denied")
+        );
+        assert_eq!(check(&root.join("../file")), Err("denied"));
+        assert_eq!(check(std::path::Path::new("relative")), Err("denied"));
+        #[cfg(windows)]
+        {
+            assert_eq!(check(&root.join("render.png:hidden")), Err("denied"));
+            assert_eq!(
+                check(std::path::Path::new(r"\\server\share\file")),
+                Err("denied")
+            );
+        }
+        #[cfg(unix)]
+        {
+            let outside = temp.path().join("outside");
+            std::fs::write(&outside, b"outside").unwrap();
+            std::os::unix::fs::symlink(outside, root.join("link")).unwrap();
+            assert_eq!(check(&root.join("link")), Err("denied"));
+        }
     }
 
     #[test]

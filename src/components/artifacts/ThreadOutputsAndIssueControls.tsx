@@ -22,6 +22,7 @@ import {
   type OutputAssetRecord,
 } from '../../api/cuemeshNextClient';
 import { resolvePreviewableMediaUrl } from '../RichMarkdown';
+import { HeaderPopoverBoundary } from '../ui/HeaderPopoverBoundary';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { ChatTurn } from '../../types/workbench';
 
@@ -145,15 +146,17 @@ export function ThreadIssueHeaderPill({
   };
 
   return (
-    <AgentThreadIssuePill
-      boundIssue={boundIssue ? toIssueSummary(boundIssue) : null}
-      recentIssues={recentIssues.slice(0, 8).map(toIssueSummary)}
-      busy={busy}
-      onCreateIssue={handleCreateIssue}
-      onBindIssue={handleBindIssue}
-      onOpenTracker={() => setRailView('work')}
-      labels={ZH_HEADER_LABELS}
-    />
+    <HeaderPopoverBoundary>
+      <AgentThreadIssuePill
+        boundIssue={boundIssue ? toIssueSummary(boundIssue) : null}
+        recentIssues={recentIssues.slice(0, 8).map(toIssueSummary)}
+        busy={busy}
+        onCreateIssue={handleCreateIssue}
+        onBindIssue={handleBindIssue}
+        onOpenTracker={() => setRailView('work')}
+        labels={ZH_HEADER_LABELS}
+      />
+    </HeaderPopoverBoundary>
   );
 }
 
@@ -254,17 +257,19 @@ export function ThreadOutputsHeaderControl({
   }, [serverItems, turns, sessionId]);
 
   return (
-    <AgentThreadOutputsPopover
-      items={items}
-      onPreview={(item) => void openFileInRightPane(item.previewUrl || item.path, item.title)}
-      onJumpToTurn={(item) =>
-        onJumpToTurn({
-          turnAnchor: item.messageId || undefined,
-          turnIndex: typeof item.turnIndex === 'number' ? item.turnIndex : undefined,
-        })
-      }
-      onOpenLibrary={() => setRailView('files')}
-      labels={ZH_HEADER_LABELS}
-    />
+    <HeaderPopoverBoundary>
+      <AgentThreadOutputsPopover
+        items={items}
+        onPreview={(item) => void openFileInRightPane(item.previewUrl || item.path, item.title)}
+        onJumpToTurn={(item) =>
+          onJumpToTurn({
+            turnAnchor: item.messageId || undefined,
+            turnIndex: typeof item.turnIndex === 'number' ? item.turnIndex : undefined,
+          })
+        }
+        onOpenLibrary={() => setRailView('files')}
+        labels={ZH_HEADER_LABELS}
+      />
+    </HeaderPopoverBoundary>
   );
 }

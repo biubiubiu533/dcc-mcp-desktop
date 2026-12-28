@@ -91,6 +91,22 @@ describe('workspace preview tab identity', () => {
     expect(useWorkbenchStore.getState().rightTabs).toBe(before);
   });
 
+  it('keeps private resource details in the view and out of preview traces', async () => {
+    initial.openMediaInRightPane('/artifacts/private-render.png', 'private-image', 'image');
+    initial.openPresentationInRightPane('/artifacts/private-deck.pptx', 'private-deck');
+    await initial.openFileInRightPane('/workspace/private-scene.py');
+    await initial.openMarkdownEditorTab({ path: '/workspace/private-note.md', scope: 'workspace' });
+    const tabs = useWorkbenchStore.getState().rightTabs;
+    expect(tabs).toHaveLength(4);
+    expect(tabs[0]).toMatchObject({ title: 'private-image', kind: 'media' });
+    expect(tabs[1]).toMatchObject({ title: 'private-deck', kind: 'presentation' });
+    const traces = vi.mocked(cuemeshClient.postTraceLog).mock.calls.map(([event]) => event);
+    expect(traces.map(event => event.action)).toEqual(expect.arrayContaining([
+      'media.preview_opened', 'presentation.preview_opened', 'file.opened_in_container', 'memory.editor_opened',
+    ]));
+    expect(JSON.stringify(traces)).not.toContain('private');
+  });
+
   it.each(['.py', '.md', '.glb'])('reopens a %s file without replacing its namesake', async ext => {
     const name = 'asset' + ext;
     const paths = ['甲', '乙'].map(dir => '/workspace/' + dir + '/' + 'folder/'.repeat(8) + name);

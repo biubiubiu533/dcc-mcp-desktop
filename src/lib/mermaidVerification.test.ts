@@ -19,7 +19,9 @@ describe('mermaidVerification', () => {
     });
 
     const seq = classifyMermaidSource('sequenceDiagram\n  Alice->>Bob: Hi');
-    expect(seq.status).toBe('unsupported');
+    expect(seq.status).toBe('ok');
+    expect(classifyMermaidSource('sequenceDiagram\n  incomplete').status).toBe('parse_error');
+    expect(classifyMermaidSource('pie\n  "A" : 1').status).toBe('unsupported');
     expect(seq.diagramType).toBe('sequenceDiagram');
 
     expect(classifyMermaidSource('').status).toBe('parse_error');
@@ -68,7 +70,7 @@ describe('mermaidVerification', () => {
       // Rendered SVG output counts as success.
       const rendered = verifyRenderedMermaidBlock(
         {
-          querySelector: (selector) => (selector === 'svg' ? { innerHTML: '<g></g>' } : null),
+          querySelector: (selector) => (selector === 'svg.av-diagram-svg' ? { innerHTML: '<g></g>' } : null),
           textContent: '',
         },
         VALID_FLOWCHART,
@@ -122,7 +124,7 @@ describe('mermaidVerification', () => {
       // Valid flowchart whose node label contains "Syntax error" must remain rendered.
       const syntaxLabelRendered = verifyRenderedMermaidBlock(
         {
-          querySelector: (selector) => (selector === 'svg' ? { innerHTML: '<g></g>' } : null),
+          querySelector: (selector) => (selector === 'svg.av-diagram-svg' ? { innerHTML: '<g></g>' } : null),
           textContent: 'Syntax error',
         },
         'flowchart TD\n  A[Syntax error] --> B[Report]',

@@ -190,6 +190,40 @@ describe('Muse draft composer focus', () => {
     expect(JSON.stringify(showToast.mock.calls)).not.toContain('private');
   });
 
+  it('keeps the real editor, project context and send path when switching to Minimal', async () => {
+    vi.setSystemTime(new Date(2026, 11, 24));
+    const focus = vi.fn();
+    const sendPrompt = vi.fn(async () => {});
+    useWorkbenchStore.setState({ sendPrompt, workspaceMode: 'muse', draftProjectDir: 'sample-project' });
+    mountComposer(focus);
+    await act(async () => { vi.runOnlyPendingTimers(); });
+    const editor = view!.root.findByType('textarea');
+    const snow = () => view!.root.findAllByProps({ className: 'dcc-composer-snow' });
+    expect(snow()).toHaveLength(1);
+    act(() => { view!.update(createElement(HybridComposer, { home: true })); });
+    expect(snow()).toHaveLength(0);
+    act(() => { editor.props.onChange({ target: { value: 'Check this model' } }); });
+    act(() => { view!.update(createElement(HybridComposer, { home: true, minimal: true })); });
+    expect(view!.root.findByType('textarea')).toBe(editor);
+    expect(editor.props.value).toBe('Check this model');
+    expect(useWorkbenchStore.getState().draftProjectDir).toBe('sample-project');
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(sendPrompt).not.toHaveBeenCalled();
+    const send = view!.root.findByProps({ 'data-dcc-slot': 'send' });
+    expect(send.props.disabled).toBe(false);
+    await act(async () => { send.props.onClick(); });
+    expect(sendPrompt).toHaveBeenCalledOnce();
+    act(() => {
+      useWorkbenchStore.setState({ composerText: '', threads: [{ ...makeThread('draft-a', false), running: true }] });
+      view!.update(createElement(HybridComposer, { minimal: true }));
+    });
+    expect(view!.root.findByType('textarea')).toBe(editor);
+    expect(view!.root.findAllByProps({ 'data-dcc-slot': 'stop' })).toHaveLength(1);
+    act(() => { view!.update(createElement(HybridComposer)); });
+    expect(snow()).toHaveLength(0);
+    expect(focus).toHaveBeenCalledTimes(1);
+  });
+
   it('focuses the composer textarea when a draft becomes active and when New Chat reuses it', async () => {
     const focus = vi.fn();
     mountComposer(focus);

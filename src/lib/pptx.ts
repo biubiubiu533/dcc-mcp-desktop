@@ -2,6 +2,9 @@ import { unzipSync, zipSync } from 'fflate';
 
 const REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 export const EMU_PER_INCH = 914400;
+// The synchronous player and exporter both hold the archive in memory. Check
+// the central directory before allocating any oversized decompression buffer.
+const MAX_DECK_BYTES = 256 * 1024 * 1024;
 
 export interface PptxShape {
   id: string;
@@ -52,7 +55,9 @@ function attr(node: Element | null, name: string, namespace?: string): string {
 }
 
 function numberAttr(node: Element | null, name: string, fallback = 0): number {
-  const value = Number(attr(node, name));
+  const raw = attr(node, name);
+  if (!raw.trim()) return fallback;
+  const value = Number(raw);
   return Number.isFinite(value) ? value : fallback;
 }
 
@@ -75,7 +80,7 @@ function toCssColor(node: Element | null): string | undefined {
   if (!node) return undefined;
   const srgb = localName(node, 'srgbClr');
   const value = srgb ? attr(srgb, 'val') : '';
-  return value ? `#${value}` : undefined;
+  return /^[a-f\d]{6}$/i.test(value) ? `#${value}` : undefined;
 }
 
 function mediaType(path: string): string {
@@ -103,7 +108,7 @@ function readRelationships(entries: Record<string, Uint8Array>, relsPath: string
   return map;
 }
 
-function parseShape(shape: Element, slideRelationships: Map<string, string>, entries: Record<string, Uint8Array>, objectUrls: string[]): PptxShape | null {
+function parseShape(shape: Element, slideRelationships: Map<string, string>, entries: Record<string, Uint8Array>, images: Map<string, string>): PptxShape | null {
   const nv = localName(shape, 'cNvPr');
   const transform = localName(localName(shape, 'spPr') || shape, 'xfrm');
   const off = localName(transform || shape, 'off');
@@ -120,11 +125,12 @@ function parseShape(shape: Element, slideRelationships: Map<string, string>, ent
     const relationshipId = attr(blip, 'embed', REL_NS) || attr(blip, 'r:embed');
     const mediaPath = slideRelationships.get(relationshipId);
     if (!mediaPath || !entries[mediaPath]) return null;
-    const bytes = entries[mediaPath]!;
-    const copy = new Uint8Array(bytes.byteLength);
-    copy.set(bytes);
-    const url = URL.createObjectURL(new Blob([copy.buffer], { type: mediaType(mediaPath) }));
-    objectUrls.push(url);
+    let url = images.get(mediaPath);
+    if (!url) {
+      const bytes = entries[mediaPath]!;
+      url = URL.createObjectURL(new Blob([bytes.slice()], { type: mediaType(mediaPath) }));
+      images.set(mediaPath, url);
+    }
     return { id, name, kind: 'image', x, y, width, height, text: '', imageUrl: url, xmlId: id };
   }
 
@@ -230,12 +236,27 @@ export function updateSlideXmlShapeText(xml: string, shape: PptxShape): string {
   return new XMLSerializer().serializeToString(doc);
 }
 
-function replaceShapeText(xml: string, shape: PptxShape): string {
-  return updateSlideXmlShapeText(xml, shape);
+export async function parsePptx(arrayBuffer: ArrayBuffer): Promise<PptxDeck> {
+  let remaining = MAX_DECK_BYTES;
+  const entries = unzipSync(new Uint8Array(arrayBuffer), {
+    filter: ({ name, size, originalSize }) => {
+      remaining -= Math.max(size, originalSize);
+      if (remaining < 0 || !Number.isSafeInteger(remaining) || /(^|[/\\])\.\.([/\\]|$)/.test(name)) {
+        throw new Error('Invalid or oversized presentation');
+      }
+      return true;
+    },
+  });
+  const images = new Map<string, string>();
+  try {
+    return readDeck(entries, images);
+  } catch (error) {
+    images.forEach((url) => URL.revokeObjectURL(url));
+    throw error;
+  }
 }
 
-export async function parsePptx(arrayBuffer: ArrayBuffer): Promise<PptxDeck> {
-  const entries = unzipSync(new Uint8Array(arrayBuffer));
+function readDeck(entries: Record<string, Uint8Array>, images: Map<string, string>): PptxDeck {
   const presentationPath = 'ppt/presentation.xml';
   const presentationXml = decode(entries[presentationPath]);
   if (!presentationXml) throw new Error('PPTX 缺少 ppt/presentation.xml');
@@ -245,7 +266,6 @@ export async function parsePptx(arrayBuffer: ArrayBuffer): Promise<PptxDeck> {
   const height = numberAttr(slideSize, 'cy', 6858000);
   const presentationRels = readRelationships(entries, 'ppt/_rels/presentation.xml.rels');
   const slideIds = allLocal(presentation, 'sldId');
-  const objectUrls: string[] = [];
   const slides: PptxSlide[] = [];
 
   for (let index = 0; index < slideIds.length; index += 1) {
@@ -261,12 +281,12 @@ export async function parsePptx(arrayBuffer: ArrayBuffer): Promise<PptxDeck> {
     const background = toCssColor(localName(backgroundNode, 'solidFill')) || '#ffffff';
     const shapes = allLocal(doc.documentElement, 'sp')
       .concat(allLocal(doc.documentElement, 'pic'))
-      .map((shape) => parseShape(shape, relationships, entries, objectUrls))
+      .map((shape) => parseShape(shape, relationships, entries, images))
       .filter((shape): shape is PptxShape => Boolean(shape));
     slides.push({ id: attr(slideId, 'id') || `slide-${index + 1}`, index, xmlPath: slidePath, xml, backgroundColor: background, shapes });
   }
 
-  return { width, height, slides, entries, objectUrls };
+  return { width, height, slides, entries, objectUrls: Array.from(images.values()) };
 }
 
 export function disposePptxDeck(deck: PptxDeck): void {
@@ -275,10 +295,18 @@ export function disposePptxDeck(deck: PptxDeck): void {
 
 export function buildPptxBlob(deck: PptxDeck, slides: PptxSlide[]): Blob {
   const entries: Record<string, Uint8Array> = { ...deck.entries };
+  const originals = new Map(deck.slides.map((slide) => [slide.xmlPath, slide]));
   for (const slide of slides) {
+    // Preserve runs, styles and whitespace in every shape the user left untouched.
+    const original = originals.get(slide.xmlPath);
+    if (original === slide) continue;
+    const originalText = new Map(original?.shapes.map((shape) => [shape.id, shape.text]));
     let xml = slide.xml;
-    for (const shape of slide.shapes) xml = replaceShapeText(xml, shape);
-    entries[slide.xmlPath] = new TextEncoder().encode(xml);
+    for (const shape of slide.shapes) {
+      if (shape.kind !== 'text' || originalText.get(shape.id) === shape.text) continue;
+      xml = updateSlideXmlShapeText(xml, shape);
+    }
+    if (xml !== slide.xml) entries[slide.xmlPath] = new TextEncoder().encode(xml);
   }
   const zipped = zipSync(entries, { level: 6 });
   return new Blob([zipped], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });

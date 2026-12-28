@@ -523,6 +523,7 @@ function CodeBlockCard({
   const [copied, setCopied] = useState(false);
   const [wrapLines, setWrapLines] = useState(true);
   const mermaidRef = useRef<HTMLDivElement | null>(null);
+  const [diagramExpanded, setDiagramExpanded] = useState(false);
   const theme = useWorkbenchStore((s) => s.theme);
   const lowLang = lang.toLowerCase();
   const lines = useMemo(() => code.split('\n'), [code]);
@@ -535,6 +536,7 @@ function CodeBlockCard({
     if (!mermaidClassification) return 'pending';
     return mermaidClassification.status === 'ok' ? 'pending' : mermaidClassification.status;
   });
+  useOverlayOcclusion(diagramExpanded && mermaidClassification?.status === 'ok');
 
   useEffect(() => {
     if (lowLang !== 'mermaid' || !mermaidClassification) return undefined;
@@ -543,17 +545,18 @@ function CodeBlockCard({
       return undefined;
     }
     const check = () => {
+      setDiagramExpanded(Boolean(mermaidRef.current?.querySelector('.av-diagram-lightbox')));
       const result = verifyRenderedMermaidBlock(mermaidRef.current, code, theme, surface);
       setMermaidStatus(result.status);
     };
     check();
     const timer = window.setTimeout(check, 250);
     const node = mermaidRef.current;
-    const observer =
-      node && typeof MutationObserver !== 'undefined'
-        ? new MutationObserver(() => check())
-        : null;
-    observer?.observe(node, { childList: true, subtree: true, attributes: true });
+    const observer = node && typeof MutationObserver !== 'undefined' ? new MutationObserver(check) : null;
+    if (node) observer?.observe(node, {
+      childList: true, subtree: true, characterData: true,
+      attributes: true, attributeFilter: ['data-diagram-kind', 'data-view-mode', 'data-diagram-error'],
+    });
     return () => {
       window.clearTimeout(timer);
       observer?.disconnect();
@@ -596,6 +599,11 @@ function CodeBlockCard({
         data-mermaid-surface={surface}
         data-mermaid-type={mermaidClassification?.diagramType ?? 'unknown'}
       >
+        {(mermaidStatus === 'unsupported' || mermaidStatus === 'parse_error') && (
+          <p role="status" className="mb-2 break-words text-xs leading-5 text-[var(--dcc-secondary)]">
+            {t(mermaidStatus === 'unsupported' ? 'diagramStatus.unsupported' : 'diagramStatus.parseError')}
+          </p>
+        )}
         <AgentDiagramBlock
           code={code}
           language="mermaid"

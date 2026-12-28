@@ -131,7 +131,7 @@ export function MobileEmulatorSettingsPage() {
               className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
                 sdkReady
                   ? 'border-[var(--dcc-connected)]/35 bg-[var(--dcc-connected)]/10 text-[var(--dcc-connected)]'
-                  : 'border-[var(--dcc-warning)]/35 bg-[var(--dcc-warning)]/10 text-[var(--dcc-warning)]'
+                  : 'border-[var(--dcc-warning)]/35 bg-[var(--dcc-warning)]/10 text-[var(--dcc-text)]'
               }`}
             >
               {sdkReady ? t('guidance.emulator.sdkReady') : t('guidance.emulator.sdkNeedsSetup')}
@@ -231,7 +231,7 @@ export function MobileEmulatorSettingsPage() {
                 className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
                   prefs.cliSkillInstalled
                     ? 'border-[var(--dcc-connected)]/35 bg-[var(--dcc-connected)]/10 text-[var(--dcc-connected)]'
-                    : 'border-[var(--dcc-warning)]/35 bg-[var(--dcc-warning)]/10 text-[var(--dcc-warning)]'
+                    : 'border-[var(--dcc-warning)]/35 bg-[var(--dcc-warning)]/10 text-[var(--dcc-text)]'
                 }`}
               >
                 {prefs.cliSkillInstalled

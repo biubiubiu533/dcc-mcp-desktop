@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="112" viewBox="0 0 256 112">
+  <title>Camera study in three matching views</title>
+  <defs>
+    <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse">
+      <path d="M16 0H0V16" stroke="#B2C4D9" opacity=".4" fill="none"/>
+    </pattern>
+    <g id="lens">
+      <circle r="17" fill="#465785"/>
+      <circle r="13" fill="#102544" stroke="#B2C4D9" stroke-width="2"/>
+      <circle r="9" fill="#215AC4"/>
+      <circle r="6" fill="#102544"/>
+      <circle cx="-4" cy="-4" r="2.5" fill="#FFFAF0"/>
+      <circle cx="4" cy="4" r="1.5" fill="#62C6D2"/>
+    </g>
+  </defs>
+  <path fill="#E6EEF6" d="M0 0h256v112H0z"/>
+  <path fill="url(#grid)" d="M0 0h256v112H0z"/>
+  <g stroke="#49607A" stroke-dasharray="3 3" opacity=".55">
+    <path d="M0 35h256M0 79h256"/>
+  </g>
+  <g fill="#B2C4D9">
+    <ellipse cx="47" cy="81" rx="34" ry="4"/>
+    <ellipse cx="127" cy="81" rx="26" ry="4"/>
+    <ellipse cx="208" cy="81" rx="38" ry="5"/>
+  </g>
+  <g stroke="#102544" stroke-width="1.6" stroke-linejoin="round">
+    <path d="M25 35v-5h10v5m6 0 4-8h15l4 8" fill="#465785"/>
+    <rect x="15" y="35" width="64" height="44" rx="6" fill="#FFFAF0"/>
+    <path d="M15 49h64v24H15z" fill="#62C6D2"/>
+    <rect x="22" y="40" width="12" height="5" rx="1" fill="#FFCB46"/>
+    <path fill="#465785" d="M109 35v-7h15l3 7"/>
+    <rect x="106" y="35" width="22" height="44" rx="6" fill="#FFFAF0"/>
+    <path fill="#62C6D2" d="M106 49h22v24h-22z"/>
+    <path fill="#465785" d="M128 42h15v34h-15z"/>
+    <path fill="#102544" d="M143 46h6v26h-6z"/>
+    <path d="M176 37 194 30l45 5-15 8z" fill="#FFFAF0"/>
+    <path d="M176 37v39l48 7V43z" fill="#FFF6E5"/>
+    <path d="M224 43v40l15-9V35z" fill="#B2C4D9"/>
+    <path d="m176 50 48 6v22l-48-7z" fill="#62C6D2"/>
+    <path d="m224 56 15-7v20l-15 9z" fill="#49607A"/>
+    <path d="m192 39 3-8 11-5 13 2-3 6-9 7z" fill="#465785"/>
+    <path d="m183 41 9 1v5l-9-1z" fill="#FFCB46"/>
+  </g>
+  <use href="#lens" x="52" y="59"/>
+  <path d="M193 46l10-2a13 16 0 0 1 0 32l-10 2z" fill="#102544"/>
+  <use href="#lens" transform="translate(193 62) skewY(7) scale(.84 .95)"/>
+</svg>

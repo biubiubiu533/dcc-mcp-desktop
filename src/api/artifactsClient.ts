@@ -21,13 +21,16 @@ async function fetchCueMeshJson<T>(path: string, init?: RequestInit): Promise<T>
     credentials: 'include',
     headers: {
       Accept: 'application/json',
+      ...cuemeshClient.getAuthHeaders(),
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
       ...(init?.headers ?? {}),
     },
   });
   if (!resp.ok) {
     const errBody = (await resp.json().catch(() => ({}))) as { error?: string; message?: string };
-    throw new Error(errBody.error || errBody.message || `HTTP ${resp.status}`);
+    throw Object.assign(new Error(errBody.error || errBody.message || `HTTP ${resp.status}`), {
+      status: resp.status,
+    });
   }
   return (await resp.json()) as T;
 }

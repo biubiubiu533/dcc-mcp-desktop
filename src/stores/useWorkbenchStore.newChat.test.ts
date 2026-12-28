@@ -15,6 +15,30 @@ afterEach(() => {
 });
 
 describe('useWorkbenchStore Muse new chat and session selection', () => {
+  it('keeps an in-flight conversation, draft and open artifact when starting a different chat', async () => {
+    const running = {
+      id: 'running', cuemeshSessionId: 'running', agentId: 'lead', title: 'Session',
+      turns: [], eventCursor: 5, running: true, activeRunId: 'run', updatedAt: '',
+    };
+    const discover = vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue(initialState.modelCatalog);
+    useWorkbenchStore.setState({
+      threads: [running], activeThreadId: running.id, composerText: 'prior draft', leadAgentId: 'lead',
+      activeAgentId: 'lead', bootstrapPhase: 'starting', cuemeshOnline: false,
+    });
+    useWorkbenchStore.getState().openArtifactTab({ artifactId: 'result' });
+    const before = useWorkbenchStore.getState();
+    const fresh = await before.createNewThread();
+    const after = useWorkbenchStore.getState();
+    expect(after.newChatThreadId).toBe(fresh);
+    expect(after.threads.find(thread => thread.id === 'running')).toBe(running);
+    expect(after.draftsByThreadId.running).toBe('prior draft');
+    expect(after.composerText).toBe('');
+    expect(after.rightTabs).toBe(before.rightTabs);
+    expect(after.activeRightTabId).toBe(before.activeRightTabId);
+    expect(after.rightPaneCollapsed).toBe(false);
+    discover.mockRestore();
+  });
+
   it('materializes a real CueMesh session on New Chat when online and bumps composerFocusSeq', async () => {
     const createSession = vi.spyOn(cuemeshClient, 'createSession').mockResolvedValue({
       id: 'ses_created_9001',
@@ -46,6 +70,7 @@ describe('useWorkbenchStore Muse new chat and session selection', () => {
     expect(createdId).toBe('ses_created_9001');
     const state = useWorkbenchStore.getState();
     expect(state.activeThreadId).toBe('ses_created_9001');
+    expect(state.newChatThreadId).toBe(state.activeThreadId);
     expect(state.threads[0].cuemeshSessionId).toBe('ses_created_9001');
     expect(state.threads[0].isDraft).toBe(false);
     expect(state.composerFocusSeq).toBeGreaterThanOrEqual(2);
@@ -78,6 +103,7 @@ describe('useWorkbenchStore Muse new chat and session selection', () => {
     const state = useWorkbenchStore.getState();
     expect(draftId).toBeTruthy();
     expect(state.threads[0].isDraft).toBe(true);
+    expect(state.newChatThreadId).toBe(draftId);
     expect(state.composerFocusSeq).toBe(1);
   });
 
@@ -123,6 +149,7 @@ describe('useWorkbenchStore Muse new chat and session selection', () => {
     expect(materializedId).toBe('ses_materialized_9002');
     const state = useWorkbenchStore.getState();
     expect(state.activeThreadId).toBe('ses_materialized_9002');
+    expect(state.newChatThreadId).toBe('ses_materialized_9002');
     expect(state.threads[0].cuemeshSessionId).toBe('ses_materialized_9002');
     expect(state.threads[0].isDraft).toBe(false);
     expect(state.composerFocusSeq).toBeGreaterThanOrEqual(3);
@@ -146,6 +173,7 @@ describe('useWorkbenchStore Muse new chat and session selection', () => {
       leadAgentId: 'lead',
       activeAgentId: 'lead',
       activeThreadId: 'other',
+      newChatThreadId: 'other',
       composerFocusSeq: 0,
       showToast,
       threads: [
@@ -165,6 +193,7 @@ describe('useWorkbenchStore Muse new chat and session selection', () => {
     await useWorkbenchStore.getState().selectThread('ses_real_777', { focusComposer: true });
     const state = useWorkbenchStore.getState();
     expect(state.activeThreadId).toBe('thread_alias_1');
+    expect(state.newChatThreadId).toBeNull();
     expect(state.composerFocusSeq).toBe(1);
     expect(showToast).toHaveBeenCalledWith(expect.stringContaining('ses_real_777'));
     expect(showToast).toHaveBeenCalledWith(expect.stringContaining('HTTP 502 Bad Gateway'));

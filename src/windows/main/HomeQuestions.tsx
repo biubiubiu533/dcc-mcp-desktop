@@ -35,7 +35,10 @@ function keyOf(action: HomeAction) {
   return action.kind;
 }
 
-export function HomeQuestions({portrait}: {portrait: React.ReactNode}) {
+export function HomeQuestions({ portrait, landing }: {
+  portrait: React.ReactNode;
+  landing?: 'standard' | 'minimal';
+}) {
   const { t } = useTranslation();
   const [more, setMore] = useState(false);
   const [, refresh] = useState(0);
@@ -52,7 +55,10 @@ export function HomeQuestions({portrait}: {portrait: React.ReactNode}) {
   useGuidanceStore((state) => state.onboardingStatus);
   useProactiveAgentStore((state) => state.detectedDccs);
   useProactiveAgentStore((state) => state.preferences);
-  const { first, actions } = currentIdeas();
+  const { first, actions: suggestions } = currentIdeas();
+  // The desktop landing page has its own editable shortcut row below the input.
+  const actions = landing ? suggestions.filter(item => item.kind === 'approval' ||
+    (landing === 'standard' && item.kind === 'setup')) : suggestions;
   const expires = actions.find((action) => 'expires' in action);
   const deadline = expires && 'expires' in expires ? expires.expires : undefined;
   useEffect(() => {
@@ -88,8 +94,8 @@ export function HomeQuestions({portrait}: {portrait: React.ReactNode}) {
 
   return (
     <section data-testid="home-questions" className="w-full min-w-0">
-      <div className="mb-2 flex min-w-0 items-center gap-2 px-1">
-        <span className="grid size-8 shrink-0 place-items-center">{portrait}</span>
+      <div className="dcc-welcome-heading mb-2 flex min-w-0 items-center gap-2 px-1">
+        {landing !== 'minimal' && <span className="grid size-8 shrink-0 place-items-center">{portrait}</span>}
         <h1 className="min-w-0 flex-1 text-xl font-semibold leading-7 tracking-tight text-[var(--dcc-text)]">
           {t(first ? 'homeIdeas.first' : 'homeIdeas.welcome')}
         </h1>

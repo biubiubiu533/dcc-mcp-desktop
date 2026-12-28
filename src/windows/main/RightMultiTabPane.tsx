@@ -95,6 +95,7 @@ export function RightMultiTabPane({
   maxWidthPx,
   fillOverlay = false,
   onMobileClose,
+  onCollapse,
   expandedWide: controlledExpandedWide,
   onToggleExpandedWide,
   overlayOccluding = false,
@@ -104,6 +105,7 @@ export function RightMultiTabPane({
   maxWidthPx?: number;
   fillOverlay?: boolean;
   onMobileClose?: () => void;
+  onCollapse?: () => void;
   expandedWide?: boolean;
   onToggleExpandedWide?: () => void;
   overlayOccluding?: boolean;
@@ -334,6 +336,7 @@ export function RightMultiTabPane({
   return (
     <aside
       style={widthStyle}
+      data-chat-preview={onCollapse ? true : undefined}
       className="flex h-full min-w-0 shrink-0 flex-col overflow-hidden bg-[var(--dcc-pane)] text-[var(--dcc-text)]"
     >
       {/* Compact Single-Row Multi-Tab Header Bar */}
@@ -434,7 +437,7 @@ export function RightMultiTabPane({
           </button>
           <button
             type="button"
-            onClick={onMobileClose ?? toggleRightPane}
+            onClick={onMobileClose ?? onCollapse ?? toggleRightPane}
             className={onMobileClose ? 'grid h-11 w-11 shrink-0 place-items-center rounded-md' : 'grid h-[26px] w-[26px] place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'}
             aria-label={onMobileClose ? t('conversationNav.back') : undefined}
             title={onMobileClose ? t('conversationNav.back') : t('rightPane.collapseTitle')}
@@ -695,7 +698,7 @@ export function RightMultiTabPane({
             </button>
           </div>
           <div className="flex-1 overflow-y-auto px-6 py-5">
-            <div className="mx-auto max-w-[680px]">
+            <div className="mx-auto max-w-[680px]" data-buddy-report={activeTab.id}>
               <RichMarkdown
                 content={activeTab.markdown || ''}
                 surface="report"

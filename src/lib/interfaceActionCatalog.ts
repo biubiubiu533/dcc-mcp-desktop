@@ -8,7 +8,20 @@
  * - Explicit reasons for excluded / non-callable actions
  */
 
-export const INTERFACE_ACTION_CATALOG_VERSION = '1.0.0';
+import type { RailViewId } from '../types/workbench';
+import bridge from './cueMeshSurface.json';
+import { actionFields, ASSISTANT_ACTIONS, isAssistantAction, libraryKinds, type AssistantAction } from './assistantActions';
+import { MANAGE_SIDEBAR_INPUT_SCHEMA, SIDEBAR_OPERATIONS } from './personalSidebar/contract';
+
+export const INTERFACE_ACTION_CATALOG_VERSION = '1.1.0';
+
+const views = [
+  'home', 'work', 'feed', 'memory', 'agents', 'files', 'automations', 'assay', 'plugins', 'settings',
+] as const satisfies readonly RailViewId[];
+
+export function isRailView(value: unknown): value is RailViewId {
+  return views.some(view => view === value);
+}
 
 export type InterfaceActionSurface =
   | 'chat'
@@ -17,6 +30,8 @@ export type InterfaceActionSurface =
   | 'settings'
   | 'feed'
   | 'workspace'
+  | 'collaboration'
+  | 'library'
   | 'updates'
   | 'dcc'
   | 'overlay';
@@ -47,11 +62,12 @@ export interface InterfaceActionDefinition {
   id: string;
   surface: InterfaceActionSurface;
   kind: InterfaceActionKind;
-  /** Whether the assistant may invoke this action directly via Surface Bridge. */
+  /** Desktop implements a handler. Invocation also requires currentlyAvailable. */
   callable: boolean;
   availability: InterfaceActionAvailability;
   permission: InterfaceActionPermission;
   inputs: readonly InterfaceActionInputSpec[];
+  inputSchema?: Readonly<Record<string, unknown>>;
   returns: string;
   summary: string;
   /** Required whenever `callable` is false. */
@@ -63,6 +79,9 @@ export interface InterfaceActionRuntimeContext {
   isMobile: boolean;
   supportsRightPane: boolean;
   activeCall?: boolean;
+  scopedSession?: boolean;
+  sidebarAvailable?: boolean;
+  targetedDispatch?: boolean;
 }
 
 export interface ResolvedInterfaceActionEntry extends InterfaceActionDefinition {
@@ -70,7 +89,58 @@ export interface ResolvedInterfaceActionEntry extends InterfaceActionDefinition 
   unavailableReason?: string;
 }
 
+const descriptions: Record<AssistantAction, [string, string]> = {
+  get_collaboration_state: ['Read the selected project, connected sources and counts.', 'Scoped counts and freshness.'],
+  list_collaboration_items: ['List inbox, task or review items.', 'Bounded page with stable references and freshness.'],
+  open_collaboration_item: ['Open a current authorized item by reference.', 'Selected item, view and tab.'],
+  query_library: ['Find project outputs across the Library.', 'Deduplicated results, source, time and origin availability.'],
+  open_library_item: ['Recheck access and open an output or its conversation.', 'Result reference, target or explicit failure.'],
+};
+
+function assistantInput(action: AssistantAction, name: string): InterfaceActionInputSpec {
+  const field = { name, required: name === 'id' };
+  switch (name) {
+    case 'kind': return { ...field, type: 'enum', description: 'Filter by item type.',
+      enumValues: action === 'query_library' ? libraryKinds : ['inbox', 'task', 'review'] };
+    case 'target': return { ...field, type: 'enum', enumValues: ['preview', 'origin'], description: 'Defaults to preview.' };
+    case 'limit': return { ...field, type: 'number', description: 'Page size from 1 through 100, default 20.' };
+    case 'offset': return { ...field, type: 'number', description: 'Nonnegative integer offset.' };
+    case 'from': return { ...field, type: 'string', description: 'Inclusive ISO 8601 start time.' };
+    case 'to': return { ...field, type: 'string', description: 'Exclusive ISO 8601 end time.' };
+    case 'id': return { ...field, type: 'string', description: 'Authorized reference from a current result page.' };
+    default: return { ...field, type: 'string', description: `Filter by ${name} in the active account.` };
+  }
+}
+
 export const INTERFACE_ACTION_CATALOG: readonly InterfaceActionDefinition[] = [
+  ...ASSISTANT_ACTIONS.map((id): InterfaceActionDefinition => ({
+    id, surface: id.includes('library') ? 'library' : 'collaboration',
+    kind: id.startsWith('open_') ? 'write' : 'read',
+    callable: true, availability: 'desktop_only', permission: 'surface_bridge',
+    inputs: actionFields[id].map(name => assistantInput(id, name)),
+    summary: descriptions[id][0], returns: descriptions[id][1],
+  })),
+  {
+    id: 'manage_sidebar', surface: 'sidebar', kind: 'write', callable: true,
+    availability: 'desktop_only', permission: 'user_confirmation',
+    inputs: [
+      { name: 'operation', type: 'enum', required: true, enumValues: SIDEBAR_OPERATIONS, description: 'Operation to review or request.' },
+      { name: 'scope', type: 'enum', required: false, enumValues: ['profile', 'project'], description: 'Defaults to this profile.' },
+      { name: 'manifest', type: 'object', required: false, description: 'Versioned manifest for validate, preview or install.' },
+      { name: 'id', type: 'string', required: false, description: 'Contribution to reorder, disable or remove.' },
+      { name: 'order', type: 'number', required: false, description: 'New position for reorder.' },
+    ],
+    inputSchema: MANAGE_SIDEBAR_INPUT_SCHEMA,
+    returns: 'Effective sidebar or a review request. A proposal does not authorize a change.',
+    summary: 'Inspect personal tabs and propose scoped changes for local approval.',
+  },
+  {
+    id: 'inspect_diagram', surface: 'workspace', kind: 'read', callable: true,
+    availability: 'desktop_only', permission: 'surface_bridge',
+    inputs: [{ name: 'surface', type: 'enum', required: true, enumValues: ['chat', 'report'], description: 'Latest chat turn or current report.' }],
+    returns: 'Rendered, pending, unsupported, parse error or unavailable. No diagram source.',
+    summary: 'Verify a mounted Mermaid diagram against the active theme.',
+  },
   {
     id: 'open_url',
     surface: 'right_pane',
@@ -93,7 +163,7 @@ export const INTERFACE_ACTION_CATALOG: readonly InterfaceActionDefinition[] = [
     availability: 'available',
     permission: 'surface_bridge',
     inputs: [
-      { name: 'filePath', type: 'string', required: true, description: 'Workspace-readable file path.' },
+      { name: 'file_path', type: 'string', required: true, description: 'Workspace-readable file path.' },
       { name: 'title', type: 'string', required: false, description: 'Optional tab title.' },
     ],
     returns: 'Opened file tab state.',
@@ -121,7 +191,7 @@ export const INTERFACE_ACTION_CATALOG: readonly InterfaceActionDefinition[] = [
     availability: 'available',
     permission: 'surface_bridge',
     inputs: [
-      { name: 'artifactId', type: 'string', required: false, description: 'Optional artifact identifier.' },
+      { name: 'artifact_id', type: 'string', required: false, description: 'Optional artifact identifier.' },
       { name: 'title', type: 'string', required: false, description: 'Optional tab title.' },
     ],
     returns: 'Opened artifact tab state.',
@@ -135,13 +205,8 @@ export const INTERFACE_ACTION_CATALOG: readonly InterfaceActionDefinition[] = [
     availability: 'available',
     permission: 'surface_bridge',
     inputs: [
-      { name: 'session_id', type: 'string', required: true, description: 'Target session identifier (also accepts sessionId).' },
-      { name: 'parent_session_id', type: 'string', required: false, description: 'Parent session identifier.' },
-      { name: 'agent_id', type: 'string', required: false, description: 'Owning agent identifier.' },
-      { name: 'label', type: 'string', required: false, description: 'Display label for the tab.' },
-      { name: 'role', type: 'string', required: false, description: 'Optional specialist role.' },
-      { name: 'model', type: 'string', required: false, description: 'Requested model name.' },
-      { name: 'effort', type: 'string', required: false, description: 'Requested reasoning effort.' },
+      { name: 'session_id', type: 'string', required: true, description: 'Target session identifier.' },
+      { name: 'title', type: 'string', required: false, description: 'Display label for the right pane tab.' },
     ],
     returns: 'Deduplicated subagent session split tab state.',
     summary: 'Open or update a subagent session tab in the right split pane.',
@@ -154,7 +219,7 @@ export const INTERFACE_ACTION_CATALOG: readonly InterfaceActionDefinition[] = [
     availability: 'available',
     permission: 'surface_bridge',
     inputs: [
-      { name: 'view', type: 'string', required: true, description: 'Target activity rail view identifier.' },
+      { name: 'view', type: 'enum', required: true, enumValues: bridge.views, description: 'Activity rail view. Use files for Library.' },
     ],
     returns: 'Active rail view identifier.',
     summary: 'Navigate the main activity rail to a view.',
@@ -237,7 +302,7 @@ export const INTERFACE_ACTION_CATALOG: readonly InterfaceActionDefinition[] = [
     availability: 'available',
     permission: 'surface_bridge',
     inputs: [
-      { name: 'mode', type: 'string', required: true, description: 'Target workspace interaction mode.' },
+      { name: 'mode', type: 'enum', required: true, enumValues: bridge.modes, description: 'Target mode. Both legacy bot modes select Studio.' },
     ],
     returns: 'Active workspaceMode identifier.',
     summary: 'Switch between supported workspace modes.',
@@ -374,7 +439,7 @@ export function resolveInterfaceActionCatalog(
         unavailableReason: entry.exclusionReason ?? 'not_callable',
       };
     }
-    if (entry.availability === 'connected_only' && !context.cuemeshOnline) {
+    if (!context.cuemeshOnline) {
       return {
         ...entry,
         currentlyAvailable: false,
@@ -386,6 +451,27 @@ export function resolveInterfaceActionCatalog(
         ...entry,
         currentlyAvailable: false,
         unavailableReason: 'mobile_layout',
+      };
+    }
+    if ((isAssistantAction(entry.id) || entry.id === 'manage_sidebar') && !context.scopedSession) {
+      return { ...entry, currentlyAvailable: false, unavailableReason: 'no_active_session' };
+    }
+    if (entry.id === 'manage_sidebar' && !context.sidebarAvailable) {
+      return { ...entry, currentlyAvailable: false, unavailableReason: 'profile_unavailable' };
+    }
+    // The linked service publishes the full catalog, but dispatches a fixed subset.
+    // An automation tool with the same name may accept a different scope and schema.
+    if (!bridge.actions.includes(entry.id) && !context.targetedDispatch) {
+      const scoped = isAssistantAction(entry.id) || entry.id === 'manage_sidebar';
+      return { ...entry, currentlyAvailable: false, unavailableReason:
+        scoped ? 'targeted_dispatch_unavailable' : 'bridge_action_unavailable' };
+    }
+    if (context.targetedDispatch && entry.id === 'navigate_view') {
+      return {
+        ...entry, currentlyAvailable: true,
+        inputs: entry.inputs.map(input => input.name === 'view'
+          ? { ...input, enumValues: [...bridge.views, 'work', 'collaboration', 'trackers', 'inbox', 'library'] }
+          : input),
       };
     }
     if (

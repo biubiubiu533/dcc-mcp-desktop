@@ -38,6 +38,7 @@ import { getNeedsYouInbox } from '../api/cuemeshNextClient';
 import { acpEventTimeMs } from '../lib/acpTurnTiming';
 import {
   DEFAULT_WORKSPACE_MODE,
+  chatChrome,
   normalizeWorkspaceModeId,
   resolveEffectiveLayoutConfig,
   resolvePersonalSessionId,
@@ -395,6 +396,12 @@ function loadPrefs(): PersistedPrefs {
   } catch {
     return {};
   }
+}
+
+export function readSavedTheme(): ThemePreference | null {
+  const prefs = loadPrefs();
+  const value = prefs.themePreference ?? prefs.theme;
+  return isThemePreference(value) ? value : null;
 }
 
 function savePrefs(prefs: PersistedPrefs): boolean {
@@ -1282,6 +1289,8 @@ export interface WorkbenchState {
   // Real CueMesh Sessions & Streaming Turns (ZERO mock seed threads!)
   threads: WorkbenchThread[];
   activeThreadId: string | null;
+  /** A blank New Chat can already have a server ID before the first send. */
+  newChatThreadId: string | null;
   sidebarQuery: string;
   pendingApprovalsBySession: Record<string, CueMeshPendingApproval[]>;
   resolvingApprovalIds: Record<string, boolean>;
@@ -1330,6 +1339,8 @@ export interface WorkbenchState {
   // Right Multi-Tab Pane (Real Diff, Real Code, Built-in Native Browser, Live DCC Stage, Render Slides)
   rightTabs: RightTab[];
   activeRightTabId: string;
+  /** Distinguish the preselected starter tab from an explicit Changes request. */
+  diffTabRequested: boolean;
   autoFollowDccViewport: boolean;
   browserAddressInput: string;
   lightboxImageUrl: string | null;
@@ -2199,8 +2210,7 @@ if (i18n.language !== initialLocale) {
   void setAppLocale(initialLocale);
 }
 
-const initialDesktopWide =
-  typeof window === 'undefined' ? true : window.innerWidth >= 1080;
+const initialChrome = chatChrome(initialEffectiveLayout, initialLayoutOverrides);
 const initialCachedFeed = cuemeshClient.readLocalFeedCache();
 const initialFeedPrefs = cuemeshClient.readLocalFeedPrefs();
 const initialLocalBindings = cuemeshClient.readLocalBotBindings();
@@ -2613,8 +2623,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   railView: 'home',
   navHistory: initialNav.entries,
   navHistoryIndex: initialNav.index,
-  sidebarCollapsed: initialDesktopWide ? !initialEffectiveLayout.defaultSidebarOpen : true,
-  rightPaneCollapsed: !initialEffectiveLayout.defaultRightPaneOpen,
+  sidebarCollapsed: !initialChrome.sidebarOpen,
+  rightPaneCollapsed: !initialChrome.rightPaneOpen,
 
   workspaceMode: initialWorkspaceMode,
   layoutOverrides: initialLayoutOverrides,
@@ -2693,6 +2703,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   threads: initialCachedThreads,
   activeThreadId: initialCachedThreads[0]?.id ?? null,
+  newChatThreadId: null,
   sidebarQuery: '',
   pendingApprovalsBySession: {},
   resolvingApprovalIds: {},
@@ -2745,6 +2756,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     },
   ],
   activeRightTabId: 'tab-diff',
+  diffTabRequested: false,
   autoFollowDccViewport: true,
   browserAddressInput: resolveCueMeshOrigin(),
   lightboxImageUrl: null,
@@ -2897,14 +2909,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       canonicalMode,
     );
 
-    const isWide = typeof window === 'undefined' ? true : window.innerWidth >= 1080;
+    const chrome = chatChrome(effective, nextOverrides);
     set({
       workspaceMode: canonicalMode,
       layoutOverrides: nextOverrides,
       chatSkin: nextChatSkin,
       reasoningDisplayMode: nextReasoning,
-      sidebarCollapsed: isWide ? !effective.defaultSidebarOpen : true,
-      rightPaneCollapsed: !effective.defaultRightPaneOpen,
+      sidebarCollapsed: !chrome.sidebarOpen,
+      rightPaneCollapsed: !chrome.rightPaneOpen,
     });
     get().showToast(`已切换至「${preset.name}」交互模式`);
   },
@@ -2916,12 +2928,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     };
     savePrefs({ layoutOverrides: nextOverrides });
     const effective = resolveEffectiveLayoutConfig(get().workspaceMode, nextOverrides);
+    const chrome = chatChrome(effective, nextOverrides);
     const nextState: Partial<WorkbenchState> = { layoutOverrides: nextOverrides };
-    if (typeof patch.defaultSidebarOpen === 'boolean') {
-      nextState.sidebarCollapsed = !patch.defaultSidebarOpen;
+    if ('chatLayout' in patch || (chrome.minimal ? 'minimalSidebarOpen' in patch : 'defaultSidebarOpen' in patch)) {
+      nextState.sidebarCollapsed = !chrome.sidebarOpen;
     }
-    if (typeof patch.defaultRightPaneOpen === 'boolean') {
-      nextState.rightPaneCollapsed = !patch.defaultRightPaneOpen;
+    if ('chatLayout' in patch || (chrome.minimal ? 'minimalRightPaneOpen' in patch : 'defaultRightPaneOpen' in patch)) {
+      nextState.rightPaneCollapsed = !chrome.rightPaneOpen;
+      nextState.diffTabRequested = false;
     }
     if (patch.recommendedChatSkin) {
       nextState.chatSkin = patch.recommendedChatSkin;
@@ -2934,7 +2948,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         get().workspaceMode,
       );
     }
-    void effective;
     set(nextState);
   },
 
@@ -3821,16 +3834,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   /**
-   * Open an in-memory blank New Chat draft (only persisted to CueMesh on first message).
-   * No empty session row is created in CueMesh or shown in the sidebar until the
-   * user sends the first message or starts a Live Call.
+   * Open a blank New Chat. Online drafts can acquire a session ID immediately.
    */
   createNewThread: async (targetAgentId) => {
     const agentId = targetAgentId || get().activeAgentId || get().leadAgentId;
     const { draftProjectDir, draftGitBranch, draftWorktreePath, threads, activeThreadId, activeAgentId } = get();
     const existingActive = threads.find((t) => t.id === activeThreadId);
     if (existingActive?.isDraft && existingActive.agentId === agentId && existingActive.turns.length === 0) {
-      set((s) => ({ railView: 'home', composerFocusSeq: s.composerFocusSeq + 1 }));
+      set((s) => ({ railView: 'home', newChatThreadId: existingActive.id, composerFocusSeq: s.composerFocusSeq + 1 }));
       if (get().bootstrapPhase === 'ready' && get().cuemeshOnline) {
         const materializedId = await get().materializeDraftThread(existingActive.id);
         if (materializedId) return materializedId;
@@ -3865,6 +3876,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       ],
       ...composerForThread(s, draftId),
       activeThreadId: draftId,
+      newChatThreadId: draftId,
       railView: 'home',
       composerFocusSeq: s.composerFocusSeq + 1,
     }));
@@ -3959,6 +3971,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (existing) {
         return {
           activeRightTabId: existing.id,
+          diffTabRequested: true,
           rightPaneCollapsed: false,
         };
       }
@@ -3972,6 +3985,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return {
         rightTabs: [diffTab, ...s.rightTabs],
         activeRightTabId: diffTab.id,
+        diffTabRequested: true,
         rightPaneCollapsed: false,
       };
     });
@@ -4047,6 +4061,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             queuedPrompts: s.queuedPrompts.map(item => queuedForThread(item, target)
               ? { ...item, threadId: sess.id, inputOwner: inputOwner(materialized) } : item),
             activeThreadId: isStillSelected ? sess.id : s.activeThreadId,
+            newChatThreadId: isStillSelected && s.newChatThreadId === targetId ? sess.id : s.newChatThreadId,
             railView: isStillSelected ? 'home' : s.railView,
             ...(isStillSelected ? { composerFocusSeq: s.composerFocusSeq + 1 } : {}),
           };
@@ -4312,6 +4327,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       );
       return {
         activeThreadId: resolvedId,
+        newChatThreadId: thread.isDraft ? resolvedId : null,
         activeAgentId: thread.agentId,
         modelCatalogRequestId: threadCatalogRequestId,
         ...(!thread.isDraft && prevState.activeThreadId !== resolvedId ? { modelCatalog: pendingCatalog() } : {}),
@@ -5334,6 +5350,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     admitting.set(turnId, admission);
     set((s) => ({
+      newChatThreadId: s.newChatThreadId === thread!.id ? null : s.newChatThreadId,
       composerText: overrideText || useOwnInputs ? s.composerText : '',
       composerVoiceMeta: overrideText || useOwnInputs ? s.composerVoiceMeta : null,
       draftGeneration: useOwnInputs ? s.draftGeneration : s.draftGeneration + 1,
@@ -6542,6 +6559,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({
       rightTabs: tab && canonicalId !== tabId ? canonicalizeScreenTabs(state.rightTabs, { ...tab, id: canonicalId }) : state.rightTabs,
       activeRightTabId: canonicalId,
+      diffTabRequested: tab?.kind === 'diff',
       rightPaneCollapsed: false,
       browserAddressInput: tab?.kind === 'browser' && tab.url ? tab.url : get().browserAddressInput,
     });
@@ -6924,8 +6942,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       void cuemeshClient.postTraceLog({
         category: 'memory',
         action: 'memory.editor_opened',
-        summary: `Opened ${displayTitle} (${scope}) in right Markdown editor`,
-        data: { path: normalizedPath, scope },
+        summary: 'Opened Markdown editor in right container',
+        data: { scope },
       });
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));

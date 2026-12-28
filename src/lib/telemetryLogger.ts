@@ -108,6 +108,12 @@ export function createTraceId(prefix = 'tr'): string {
 export function sanitizeUrl(rawUrl: string): string {
   try {
     const u = new URL(rawUrl, 'http://localhost');
+    const artifact = u.pathname.toLowerCase().indexOf('/artifacts/');
+    if (artifact >= 0) {
+      u.pathname = u.pathname.slice(0, artifact) + '/artifacts/[REDACTED]';
+      u.search = '';
+      u.hash = '';
+    }
     for (const key of Array.from(u.searchParams.keys())) {
       if (SENSITIVE_KEY_RE.test(key)) {
         u.searchParams.set(key, '[REDACTED]');
@@ -133,6 +139,7 @@ export function sanitizeMessage(message: string): string {
   // global error hooks, which runs synchronously and can freeze the UI.
   const bounded = message.length > 320 ? message.slice(0, 320) : message;
   const redacted = bounded
+    .replace(/\/artifacts\/[^\r\n"']*/gi, '/artifacts/[REDACTED]')
     // `?token=abc`, `&api_key=abc`, `?access-token=abc` (URL query parameters)
     .replace(/([?&])([a-z0-9_-]+)=([^\s&"']+)/gi, (whole, sep, key) =>
       SENSITIVE_KEY_RE.test(key) ? `${sep}${key}=[REDACTED]` : whole,

@@ -934,6 +934,7 @@ export function UniversalAssetViewport({
   file,
   studioOrigin,
   agentName = 'DCC Buddy',
+  isolatedHtml = false,
   onOpenFile,
   onAskAgentToGenerate,
   onCaptureToChat,
@@ -941,6 +942,8 @@ export function UniversalAssetViewport({
   file: LoadedWorkspaceFile;
   studioOrigin: string;
   agentName?: string;
+  /** Resource Space imports are untrusted, including same-origin HTML and srcdoc. */
+  isolatedHtml?: boolean;
   onOpenFile: (path: string, title?: string) => void;
   onAskAgentToGenerate: (prompt: string) => void;
   onCaptureToChat?: (dataUrl: string, label: string) => void;

@@ -37,6 +37,12 @@ describe('telemetryLogger', () => {
   });
 
   it('redacts preview destinations in requests, error strings and nested metadata', () => {
+    for (const suffix of ['/artifacts/private/run.png?sig=private#private', '/artifacts/private%20name.glb']) {
+      expect(sanitizeUrl('http://localhost' + suffix)).not.toContain('private');
+      expect(sanitizeUrl(suffix)).not.toContain('private');
+      expect(sanitizeMessage('Failed GET ' + suffix)).not.toContain('private');
+    }
+    expect(sanitizeUrl('/api/v1/artifacts?limit=2')).toBe('/api/v1/artifacts?limit=2');
     const path = 'C:/private/hero#2.mjs';
     const request = '/api/v1/files/stream?path=' + encodeURIComponent(path);
     expect(sanitizeUrl(request)).toBe('/api/v1/files/stream?path=%5BREDACTED%5D');
