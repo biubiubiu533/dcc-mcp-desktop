@@ -956,6 +956,7 @@ export function UniversalAssetViewport({
       <LocalHtmlPreview
         key={JSON.stringify([studioOrigin, isolatedHtml, file.path, file.name, file.updatedAt, file.sizeBytes])}
         file={file}
+        studioOrigin={studioOrigin}
         reason={htmlBinding.reason}
       />
     );
@@ -1162,6 +1163,7 @@ export function UniversalAssetViewport({
           </pre>
         ) : (
           <iframe
+            key={isolatedHtml ? 'static' : 'interactive'}
             src={htmlBinding.mode === 'src' ? htmlBinding.src : undefined}
             srcDoc={htmlBinding.mode === 'srcDoc' ? htmlBinding.srcDoc : undefined}
             title={file.name}

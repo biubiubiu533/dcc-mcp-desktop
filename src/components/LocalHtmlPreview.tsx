@@ -1,10 +1,11 @@
-import { useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Code2, Eye, FileCode2, FolderOpen, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { workspaceHtmlReader, type HtmlReader } from '../api/workspaceHtmlPreview';
 import { HTML_PREVIEW_REFERRER_POLICY } from '../lib/htmlPreviewSandbox';
 import { hasInlineHtml, inertHtmlDocument, readInlineHtml, readLocalHtml } from '../lib/localHtmlPreview';
 import type { LoadedWorkspaceFile } from '../types/workbench';
 
-type Input = { file: File } | { data: string };
+type Input = { file: File } | { data: string } | { workspace: HtmlReader };
 type Preview =
   | { phase: 'loading'; input: Input }
   | { phase: 'failed'; input: Input; message: string }
@@ -24,37 +25,54 @@ function readError(error: unknown) {
 }
 
 /** A local selection belongs to this pane only. Never store it on the workspace file or tab. */
-export function LocalHtmlPreview({ file, reason }: {
+export function LocalHtmlPreview({ file, studioOrigin, reason }: {
   file: LoadedWorkspaceFile;
+  studioOrigin: string;
   reason: 'empty' | 'unsafe-url';
 }) {
   const picker = useRef<HTMLInputElement>(null);
-  const generation = useRef(0);
+  const workspace = reason === 'empty' ? workspaceHtmlReader(file, studioOrigin) : undefined;
+  const activeRead = useRef<AbortController | undefined>(undefined);
   const [preview, setPreview] = useState<Preview>();
   const close = () => {
-    generation.current++;
+    activeRead.current?.abort();
     setPreview(undefined);
   };
 
-  useLayoutEffect(() => {
-    setPreview(undefined);
-    return () => { generation.current++; };
-  }, [file, file.mediaUrl]);
-
-  async function load(input: Input) {
-    const ticket = ++generation.current;
+  const load = useCallback(async (input: Input) => {
+    activeRead.current?.abort();
+    const controller = new AbortController();
+    activeRead.current = controller;
+    const { signal } = controller;
     setPreview({ phase: 'loading', input });
     try {
-      const source = 'file' in input ? await readLocalHtml(input.file) : readInlineHtml(input.data);
-      if (ticket !== generation.current) return;
+      const source = 'workspace' in input ? await input.workspace.read(signal)
+        : 'file' in input ? await readLocalHtml(input.file) : readInlineHtml(input.data);
+      if (signal.aborted) return;
       const document = await inertHtmlDocument(source);
-      if (ticket === generation.current) {
-        setPreview({ phase: 'ready', input, source, document, showSource: !document });
+      if (signal.aborted) return;
+      if ('workspace' in input && !input.workspace.current()) {
+        setPreview(undefined);
+        return;
       }
+      setPreview({ phase: 'ready', input, source, document, showSource: !document });
     } catch (error) {
-      if (ticket === generation.current) setPreview({ phase: 'failed', input, message: readError(error) });
+      if (!signal.aborted) setPreview({ phase: 'failed', input, message: readError(error) });
     }
-  }
+  }, []);
+
+  useLayoutEffect(() => {
+    setPreview(undefined);
+    let mounted = true;
+    // Consume an explicit open only once, even under StrictMode's setup/cleanup replay.
+    if (workspace?.pending) queueMicrotask(() => {
+      if (mounted && workspace.pending) void load({ workspace });
+    });
+    return () => {
+      mounted = false;
+      activeRead.current?.abort();
+    };
+  }, [file, file.mediaUrl, workspace, load]);
 
   function choose(event: ChangeEvent<HTMLInputElement>) {
     const selected = event.currentTarget.files?.[0];
@@ -118,6 +136,8 @@ export function LocalHtmlPreview({ file, reason }: {
             {preview?.phase === 'failed'
               ? <button type="button" className={action} data-testid="html-preview-retry"
                   onClick={() => load(preview.input)}><RefreshCw aria-hidden size={14} />重新读取</button>
+              : !preview && workspace ? <button type="button" className={action} data-testid="html-preview-retry"
+                  onClick={() => load({ workspace })}><RefreshCw aria-hidden size={14} />重新读取工作区 HTML</button>
               : !preview && inline && <button type="button" className={action} data-testid="html-preview-inline"
                   onClick={() => load({ data: inline })}>只读查看内嵌 HTML</button>}
             <p className="text-[12px] leading-4 text-[var(--dcc-muted)]">.html / .htm · UTF-8 · 最大 2 MiB</p>

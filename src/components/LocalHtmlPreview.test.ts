@@ -1,9 +1,15 @@
-import { act, createElement } from 'react';
+import { act, createElement, StrictMode } from 'react';
 import { create, type ReactTestRenderer } from 'react-test-renderer';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as tauri from '@tauri-apps/api/core';
+import * as commands from '../api/workbenchCommands';
+import * as platform from '../platform/platformAdapter';
+import { CueMeshClient } from '../api/cuemeshClient';
 import type { LoadedWorkspaceFile } from '../types/workbench';
 import { UniversalAssetViewport } from './UniversalAssetViewport';
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
 const unsafe = 'javascript:window.untrusted()';
 const page = '<h1>Lighting QA</h1><script>window.untrusted()</script>';
@@ -61,6 +67,7 @@ afterEach(() => {
   expect(ask).not.toHaveBeenCalled();
   expect(network).not.toHaveBeenCalled();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
 });
 
 describe('explicit HTML recovery in the asset pane', () => {
@@ -231,6 +238,22 @@ describe('explicit HTML recovery in the asset pane', () => {
     expect(JSON.stringify(view.toJSON())).not.toContain('obsolete');
   });
 
+  it('replaces the existing frame when changing isolation in either direction', () => {
+    const report = { ...original, mediaUrl: '/reports/same.html', content: page };
+    mount(report);
+    const interactive = frames()[0];
+    expect(interactive.props.sandbox).toBe('allow-scripts');
+    act(() => view.update(pane(report, true)));
+    const isolated = frames()[0];
+    expect(isolated === interactive).toBe(false);
+    expect(isolated.props.sandbox).toBe('');
+    expect(isolated.props.src).toBe(report.mediaUrl);
+    expect(isolated.props.srcDoc).toBeUndefined();
+    act(() => view.update(pane(report)));
+    expect(frames()[0] === isolated).toBe(false);
+    expect(frames()[0].props.sandbox).toBe('allow-scripts');
+  });
+
   it('does not carry source mode or local content across tab switches and validated refreshes', async () => {
     mount();
     await choose(new File([page], 'local.html'));
@@ -263,3 +286,90 @@ async function startRead(file: File) {
   await act(async () => { void view.root.findByType('input').props.onChange({ currentTarget: { files: [file], value: '' } }); });
   expect(view.root.findByProps({ role: 'status' })).toBeTruthy();
 }
+
+describe('private workspace HTML in the right pane', () => {
+  const base = 'http://127.0.0.1:7474';
+  const path = '/qa/unsafe-preview-probe.html';
+  const missing = { status: 404, headers: {}, body: '' };
+  const reply = (body: string) => ({
+    status: 200, body, headers: {
+      'content-type': 'text/plain; charset=utf-8', 'content-length': String(new TextEncoder().encode(body).length),
+      'cache-control': 'no-store', 'content-disposition': 'attachment', 'x-content-type-options': 'nosniff',
+      'content-security-policy': "default-src 'none'; sandbox",
+    },
+  });
+
+  async function request() {
+    vi.spyOn(platform, 'isTauriShell').mockReturnValue(true);
+    vi.spyOn(platform, 'usesManagedCueMeshOrigin').mockReturnValue(true);
+    vi.spyOn(platform, 'resolveCueMeshOrigin').mockReturnValue(base);
+    vi.spyOn(commands, 'getCueMeshHostStatus').mockResolvedValue({
+      online: true, mode: 'inproc', port: 7474, loopback_url: base, bind: '127.0.0.1:7474',
+      lan_enabled: false, token_required: false, home_dir: '', version: 'test', web_bundle_hosted: false,
+    });
+    const send = vi.mocked(tauri.invoke).mockReset().mockResolvedValueOnce(missing)
+      .mockImplementation(async () => { throw new Error('Unexpected native request'); });
+    const file = await new CueMeshClient(base, base).previewWorkspaceHtml(path, () => true);
+    return { file, send };
+  }
+
+  it.each([false, true])('renders only inert HTML and refreshes through new authorization (isolated=%s)', async isolated => {
+    const { file, send } = await request();
+    send.mockResolvedValueOnce(reply(page));
+    await act(async () => { view = create(createElement(StrictMode, null, pane(file, isolated, base))); });
+    await vi.waitFor(() => expect(frames().length).toBe(1));
+    expectInert();
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(file.content).toBe('');
+    await click('html-preview-source');
+    expect(view.root.findByType('pre').children).toEqual([page]);
+    expect(frames()).toHaveLength(0);
+    send.mockResolvedValueOnce(missing).mockResolvedValueOnce(reply('<h1>Updated</h1>'));
+    await click('html-preview-refresh');
+    expect(frames()[0].props.srcDoc).toContain('Updated');
+    expect(frames()[0].props.sandbox).toBe('');
+    expect(JSON.stringify(file)).not.toMatch(/Updated|untrusted|Lighting QA/);
+    send.mockResolvedValueOnce({ status: 403, headers: {}, body: 'private reason' });
+    await click('html-preview-refresh');
+    expect(send).toHaveBeenCalledTimes(5);
+    expect(frames()).toHaveLength(0);
+    expect(JSON.stringify(view.toJSON())).not.toMatch(/private reason|Updated|untrusted|Lighting QA/);
+    expect(select('html-preview-choose')).toBeTruthy();
+    send.mockResolvedValueOnce(missing).mockResolvedValueOnce(reply(page));
+    await click('html-preview-retry');
+    expectInert();
+  });
+
+  it('does not render or expose a source denial, and preserves the explicit local picker', async () => {
+    const { file, send } = await request();
+    send.mockResolvedValueOnce({ status: 403, headers: {}, body: page });
+    await act(async () => { view = create(pane(file, false, base)); });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(frames()).toHaveLength(0);
+    expect(view.root.findAllByType('pre')).toHaveLength(0);
+    expect(view.root.findByProps({ role: 'alert' })).toBeTruthy();
+    expect(JSON.stringify(view.toJSON())).not.toMatch(/Lighting QA|untrusted|html-source/);
+    await choose(new File([page], 'local.html'));
+    expectInert();
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not read for copied metadata or a different origin, and drops late replies on tab change', async () => {
+    const { file, send } = await request();
+    await act(async () => { view = create(pane({ ...file }, false, base)); });
+    await act(async () => { view.update(pane(file, false, 'different')); });
+    expect(send).toHaveBeenCalledOnce();
+    let finish!: () => void;
+    send.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(reply(page)); }));
+    await act(async () => { view.update(pane(file, false, base)); });
+    expect(send).toHaveBeenCalledTimes(2);
+    await act(async () => { view.update(pane(original)); finish(); });
+    expect(frames()).toHaveLength(0);
+    expect(JSON.stringify(view.toJSON())).not.toContain('Lighting QA');
+    await act(async () => { view.update(pane(file, false, base)); });
+    expect(send).toHaveBeenCalledTimes(2);
+    send.mockResolvedValueOnce(missing).mockResolvedValueOnce(reply(page));
+    await click('html-preview-retry');
+    expectInert();
+  });
+});

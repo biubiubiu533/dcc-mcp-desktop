@@ -30,6 +30,7 @@ import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
 import { probeWorkspaceMedia } from './workspaceStreamProbe';
 import { readWorkspaceDocumentPreview } from './workspaceDocumentPreview';
 import { isCuratedArticle, isFeedTimestamp, requireFeedSnapshot, withFeedDeadline } from './feedGuard';
+import { isDesktopHtmlOrigin, readWorkspaceHtmlPreview } from './workspaceHtmlPreview';
 import { isIncompatibleModelBackendPair, pickCompatibleModel } from '../lib/modelCompatibility';
 import { loadModelPreference, saveModelPreference } from '../lib/modelPreferences';
 import {
@@ -397,6 +398,7 @@ export class CueMeshClient {
   private preferenceAccount?: Promise<string | null>;
   private readonly profileModels = new Map<string, string>();
   private endpointGeneration = 0;
+  private htmlBridgeGeneration = 0;
   private currentPreferenceScopes = new WeakSet<ModelPreferenceScope>();
 
   private async resolveEndpointAccount(): Promise<{
@@ -493,6 +495,7 @@ export class CueMeshClient {
     } else if (this.studioBridgeUrl === previousBaseUrl || !this.studioBridgeUrl) {
       this.studioBridgeUrl = clean;
     }
+    if (previousBridge !== this.studioBridgeUrl) this.htmlBridgeGeneration++;
     this.bearerToken = token;
     if (previousRevision !== this.endpointGeneration || previousBridge !== this.studioBridgeUrl) {
       this.feedMemory = {};
@@ -2104,6 +2107,22 @@ export class CueMeshClient {
       !Number.isFinite(file.sizeBytes) || file.sizeBytes < 0
     )) throw new Error('Invalid workspace file list');
     return body.items;
+  }
+
+  canPreviewWorkspaceHtml(): boolean {
+    return !this.bearerToken && this.baseUrl === this.studioBridgeUrl && isDesktopHtmlOrigin(this.baseUrl);
+  }
+
+  /** Only an explicit pane open may opt in. General reads never request HTML source. */
+  async previewWorkspaceHtml(filePath: string, current: () => boolean): Promise<LoadedWorkspaceFile> {
+    const revision = this.getConnectionRevision();
+    const bridge = this.htmlBridgeGeneration;
+    return readWorkspaceHtmlPreview({
+      base: this.baseUrl, path: filePath,
+      current: () => revision === this.getConnectionRevision() && bridge === this.htmlBridgeGeneration &&
+        this.canPreviewWorkspaceHtml() && current(),
+      normalize: file => this.normalizeWorkspaceFile(file),
+    });
   }
 
   private async previewWorkspaceDocument(filePath: string, signal?: AbortSignal): Promise<LoadedWorkspaceFile> {
