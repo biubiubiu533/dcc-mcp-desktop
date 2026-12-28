@@ -360,6 +360,45 @@ export function assertFrozenRelease(record, release, draft, prerelease) {
   }
 }
 
+export function detectPublishedBeta(api, { tag, commit }) {
+  const release = api.find(tag);
+  if (!release || release.draft !== false || release.prerelease !== true) {
+    return { published: false, id: '' };
+  }
+  if (!positiveId.test(String(release.id ?? '')) || release.target_commitish !== commit || api.tagCommit(tag) !== commit) {
+    throw new Error('Existing public Beta release does not match build commit');
+  }
+  return { published: true, id: String(release.id) };
+}
+
+export function selectFrozenArtifact(artifacts, currentAttempt) {
+  const attempt = Number(currentAttempt);
+  if (!Number.isSafeInteger(attempt) || attempt < 2) {
+    throw new Error('Reconciling a published Beta requires a retry run attempt');
+  }
+  const matches = (Array.isArray(artifacts) ? artifacts : [])
+    .filter(a => a && a.expired === false && /^frozen-candidate-([1-9]\d*)$/.test(a.name))
+    .map(a => ({ name: a.name, attempt: Number(a.name.slice('frozen-candidate-'.length)) }))
+    .filter(a => a.attempt < attempt)
+    .sort((a, b) => b.attempt - a.attempt);
+  if (!matches.length) {
+    throw new Error('Missing original frozen-candidate artifact for Beta reconciliation');
+  }
+  return matches[0].name;
+}
+
+export function verifyRestoredFrozenManifest(frozen, { id, tag, commit, manifestName, manifestBytes }) {
+  if (!frozen || frozen.candidate?.channel !== 'beta' || String(frozen.release_id) !== String(id) ||
+      frozen.candidate.tag !== tag || frozen.candidate.source_commit !== commit) {
+    throw new Error('Restored frozen candidate does not match the published Beta release');
+  }
+  const asset = frozen.candidate.assets?.find(a => a.name === manifestName);
+  if (!asset) throw new Error('Restored frozen candidate is missing ' + manifestName);
+  const actual = createHash('sha256').update(manifestBytes).digest('hex');
+  if (actual !== asset.sha256) throw new Error('Local manifest differs from the restored frozen candidate');
+  return actual;
+}
+
 export function promoteRelease(api, identity, hashes, notes) {
   const { id, tag, commit, nightly, beta = false, frozen, candidateFrom = '' } = identity;
   const prerelease = nightly || beta;
@@ -494,16 +533,49 @@ async function main() {
     return;
   }
   const publishing = ['stage', 'publish'].includes(command);
+  const detecting = ['detect-beta', 'select-frozen-artifact', 'verify-restored-frozen'].includes(command);
   const reconciling = ['reconcile', 'reconcile-assets'].includes(command);
-  if (!publishing && !reconciling) throw new Error('Expected plan, stage, publish, reconcile or reconcile-assets');
-  if (env.GITHUB_ACTIONS !== 'true' || !env.GH_TOKEN || (publishing && !['stable', 'beta', 'nightly'].includes(env.CHANNEL))) {
+  if (!publishing && !detecting && !reconciling) {
+    throw new Error('Expected plan, detect-beta, select-frozen-artifact, verify-restored-frozen, stage, publish, reconcile or reconcile-assets');
+  }
+  if (env.GITHUB_ACTIONS !== 'true' || !env.GH_TOKEN || ((publishing || detecting) && !['stable', 'beta', 'nightly'].includes(env.CHANNEL))) {
     throw new Error('Publishing requires a release job');
   }
   if (command === 'reconcile-assets') {
     verifyReconciledAssets(process.argv[3], process.argv[4], new Map(Object.entries(json('release-hashes.json'))));
     return;
   }
+  if (command === 'select-frozen-artifact') {
+    const payload = json(process.argv[3]);
+    const name = selectFrozenArtifact(payload.artifacts, env.GITHUB_RUN_ATTEMPT);
+    output('name', name);
+    console.log(name);
+    return;
+  }
+  if (command === 'verify-restored-frozen') {
+    if (env.CHANNEL !== 'beta') throw new Error('Restored frozen verification requires the beta channel');
+    const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    releaseVersion(env.TAG);
+    const sha256 = verifyRestoredFrozenManifest(json('frozen-candidate.json'), {
+      id: env.DRAFT_ID,
+      tag: env.TAG,
+      commit,
+      manifestName: env.MANIFEST,
+      manifestBytes: readFileSync(join('release-artifacts', env.MANIFEST)),
+    });
+    output('manifest_sha256', sha256);
+    return;
+  }
   const api = github(env.GITHUB_REPOSITORY);
+  if (command === 'detect-beta') {
+    if (env.CHANNEL !== 'beta') throw new Error('Beta detection requires the beta channel');
+    const commit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    releaseVersion(env.TAG);
+    const detected = detectPublishedBeta(api, { tag: env.TAG, commit });
+    output('published', String(detected.published));
+    output('id', detected.id);
+    return;
+  }
   if (command === 'reconcile') {
     if (env.CHANNEL !== 'stable') throw new Error('Reconciliation requires the stable channel');
     const expectedFiles = Object.keys(json('release-hashes.json')).sort();

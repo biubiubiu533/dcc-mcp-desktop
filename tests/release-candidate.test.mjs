@@ -10,7 +10,10 @@ import { qualificationEvent, runCandidateJob, verifyOrigin } from '../scripts/ci
 import {
   checkoutSchema, freezeCandidate, promoteCandidate, repository, sha256, stableSnapshot,
 } from '../scripts/ci/release-candidate.mjs';
-import { promoteRelease, releasePlan, stageRelease } from '../scripts/ci/release-draft.mjs';
+import {
+  detectPublishedBeta, promoteRelease, releasePlan, selectFrozenArtifact, stageRelease,
+  verifyRestoredFrozenManifest,
+} from '../scripts/ci/release-draft.mjs';
 import {
   MANUAL_MODULE_ACCEPTANCE_GATE, REQUIRED_E2E_GATES, VERIFIED_NATIVE_TARGETS, compareSemver,
   loadExpectedSidecarVersions, simulateRollbackStop,
@@ -700,4 +703,80 @@ test('real prepared-note and manifest CLIs freeze identical bytes on two retries
     assert.throws(() => exec('create-updater-manifest', ...args), /EEXIST/);
   }
   assert.deepEqual(manifests[1], manifests[0]);
+});
+
+test('publish-job retry detects an already-public Beta, restores its frozen record, and reconciles without restaging or PATCH', t => {
+  const f = fixture(t);
+  const hashes = new Map(f.record.candidate.assets.map(a => [a.name, a.sha256]));
+  const betaManifestBytes = f.files.get('latest-beta.json');
+  const notes = JSON.parse(f.inputs.preparedNotes);
+
+  // Unpublished private draft keeps normal staging/readback path.
+  assert.deepEqual(detectPublishedBeta(f.api, { tag: f.inputs.tag, commit }), { published: false, id: '' });
+
+  // Publish Beta on attempt 1, then simulate a post-publish job failure and rerun on attempt 2.
+  f.optIn();
+  const patchCountAfterPublish = f.patches.length;
+  const detected = detectPublishedBeta(f.api, { tag: f.inputs.tag, commit });
+  assert.deepEqual(detected, { published: true, id: String(f.release.id) });
+
+  // Commit mismatch on an existing public Beta fails closed.
+  assert.throws(
+    () => detectPublishedBeta(f.api, { tag: f.inputs.tag, commit: 'b'.repeat(40) }),
+    /does not match build commit/,
+  );
+
+  // Artifact selection picks the latest non-expired frozen-candidate-<n> prior to attempt 2.
+  const artifactName = selectFrozenArtifact([
+    { name: 'desktop-x86_64-pc-windows-msvc', expired: false },
+    { name: 'frozen-candidate-1', expired: false },
+    { name: 'frozen-candidate-2', expired: false },
+    { name: 'frozen-candidate-0', expired: false },
+  ], '2');
+  assert.equal(artifactName, 'frozen-candidate-1');
+  assert.throws(() => selectFrozenArtifact([{ name: 'frozen-candidate-1', expired: true }], '2'), /Missing original/);
+  assert.throws(() => selectFrozenArtifact([{ name: 'frozen-candidate-1', expired: false }], '1'), /retry run attempt/);
+
+  // Restored frozen record matches the published release ID, tag, commit, and manifest bytes.
+  const manifestSha = verifyRestoredFrozenManifest(f.record, {
+    id: detected.id,
+    tag: f.inputs.tag,
+    commit,
+    manifestName: 'latest-beta.json',
+    manifestBytes: betaManifestBytes,
+  });
+  assert.equal(manifestSha, sha256(betaManifestBytes));
+  assert.throws(
+    () => verifyRestoredFrozenManifest(f.record, {
+      id: detected.id,
+      tag: f.inputs.tag,
+      commit,
+      manifestName: 'latest-beta.json',
+      manifestBytes: Buffer.from('tampered'),
+    }),
+    /differs from the restored frozen candidate/,
+  );
+
+  // Passing the detected release ID and restored frozen record into promoteRelease reconciles without PATCH.
+  const result = promoteRelease({ ...f.api, latest: () => f.inputs.previous.tag }, {
+    id: detected.id,
+    tag: f.inputs.tag,
+    commit,
+    nightly: false,
+    beta: true,
+    frozen: f.record,
+    candidateFrom: f.inputs.version,
+  }, hashes, notes);
+  assert.deepEqual(result, { reconciled: true });
+  assert.equal(f.patches.length, patchCountAfterPublish);
+
+  // Workflow wires detection and artifact restoration ahead of draft-only steps.
+  const workflowText = readFileSync('.github/workflows/release.yml', 'utf8');
+  assert.match(workflowText, /id:\s*detect[\s\S]*?release-draft\.mjs detect-beta/);
+  assert.match(workflowText, /id:\s*restore-frozen[\s\S]*?steps\.detect\.outputs\.published == 'true'/);
+  assert.match(workflowText, /id:\s*stage[\s\S]*?steps\.detect\.outputs\.published != 'true'/);
+  assert.match(workflowText, /id:\s*readback[\s\S]*?steps\.detect\.outputs\.published != 'true'/);
+  assert.match(workflowText, /Freeze both feeds and every verified Beta asset before opt-in[\s\S]*?steps\.detect\.outputs\.published != 'true'/);
+  assert.match(workflowText, /Retain immutable candidate identity separately from release assets[\s\S]*?steps\.detect\.outputs\.published != 'true'/);
+  assert.match(workflowText, /manifest_sha256: \$\{\{ steps\.detect\.outputs\.published == 'true' && steps\.restore-frozen\.outputs\.manifest_sha256 \|\| steps\.readback\.outputs\.manifest_sha256 \}\}/);
 });
