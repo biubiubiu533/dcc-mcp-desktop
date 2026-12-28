@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { pushClientSurfaceState, subscribeClientSurfaceActions } from '../../api/surfaceBridgeClient';
 import MainWorkbench from './MainWorkbench';
-import { readWorkbenchPanels, setWorkbenchPanels, type WorkbenchPanels } from './workbenchPanels';
+import { readWorkbenchPanels, setWorkbenchPanels, useWorkbenchPanels, type WorkbenchPanels } from './workbenchPanels';
 import { CenterChatPane } from './CenterChatPane';
 import { RightMultiTabPane } from './RightMultiTabPane';
 import type { ChatLayout } from './useChatLayout';
@@ -124,6 +124,23 @@ function apply(patch: Partial<WorkbenchPanels>) {
 const chat = (): ChatLayout => view.root.findByType(CenterChatPane).props.chat;
 const bothClosed = { sidebarCollapsed: true, rightPaneCollapsed: true };
 const bothOpen = { sidebarCollapsed: false, rightPaneCollapsed: false };
+
+it('bounds a refused panel transition and settles pending readbacks on unmount', async () => {
+  function FixedPanels() {
+    useWorkbenchPanels(bothOpen, () => {});
+    return null;
+  }
+  act(() => { view = create(createElement(FixedPanels)); });
+  const refused = setWorkbenchPanels(bothClosed);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(await refused).toEqual(bothOpen);
+  const detached = setWorkbenchPanels(bothClosed);
+  await Promise.resolve();
+  expect(vi.getTimerCount()).toBe(1);
+  act(() => { view.unmount(); });
+  expect(await detached).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 it('reads back repeated panel commands, preserves tabs and rejects a detached owner', async () => {
   expect(readWorkbenchPanels()).toBeNull();

@@ -73,6 +73,17 @@ export interface ClientSurfaceActionResultPayload {
   error?: string;
 }
 
+const MAX_ACTION_RESULT_BYTES = 64 * 1024;
+
+function boundedReceipt(payload: ClientSurfaceActionResultPayload): ClientSurfaceActionResultPayload {
+  if (payload.result === undefined ||
+      new TextEncoder().encode(JSON.stringify(payload.result)).byteLength <= MAX_ACTION_RESULT_BYTES) {
+    return payload;
+  }
+  const { actionId, seq, action } = payload;
+  return { actionId, seq, action, ok: false, error: 'result_too_large' };
+}
+
 export interface ClientSurfaceActionEvent {
   seq: number;
   id: string;
@@ -141,7 +152,7 @@ export async function pushClientSurfaceActionResult(
       method: 'POST',
       signal: source?.signal,
       headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(payload),
+      body: JSON.stringify(boundedReceipt(payload)),
     });
     return response.ok;
   } catch {
@@ -254,9 +265,12 @@ export function subscribeClientSurfaceActions(
               signal: stream.signal,
             });
             if (stateResp.ok) {
-              const stateBody = (await stateResp.json()) as { snapshot?: unknown };
-              if (stateBody.snapshot == null) {
+              const stateBody = (await stateResp.json()) as { state?: unknown; snapshot?: unknown };
+              // The current endpoint returns "state". Older servers used "snapshot".
+              // An unrecognized response must not discard the last replay position.
+              if (('state' in stateBody ? stateBody.state : stateBody.snapshot) === null) {
                 lastSeq = 0;
+                lastInstanceKey = null;
                 instanceReset = true;
               }
             }

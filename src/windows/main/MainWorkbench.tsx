@@ -324,9 +324,12 @@ export default function MainWorkbench() {
       if (patch.sidebarCollapsed !== undefined) setMobileThreads(!patch.sidebarCollapsed);
     } else if (desktopChat) {
       chat.setPanels(patch);
-    } else if (!host.isEmbeddedDcc) {
-      if (supportsSidebar && patch.sidebarCollapsed !== undefined && patch.sidebarCollapsed !== sidebarCollapsed) toggleSidebar();
-      if (supportsRightSplit && patch.rightPaneCollapsed !== undefined && patch.rightPaneCollapsed !== rightPaneCollapsed) toggleRightPane();
+    } else {
+      const left = supportsSidebar && patch.sidebarCollapsed !== undefined && patch.sidebarCollapsed !== sidebarCollapsed;
+      const right = supportsRightSplit && patch.rightPaneCollapsed !== undefined && patch.rightPaneCollapsed !== rightPaneCollapsed;
+      if (host.isEmbeddedDcc || (!left && !right)) return false;
+      if (left) toggleSidebar();
+      if (right) toggleRightPane();
     }
   });
 

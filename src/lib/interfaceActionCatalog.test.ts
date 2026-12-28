@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { actionFields, ASSISTANT_ACTIONS } from './assistantActions';
+import bridge from './cueMeshSurface.json';
 import { MANAGE_SIDEBAR_INPUT_SCHEMA, SIDEBAR_OPERATIONS } from './personalSidebar/contract';
 import {
   getCallableInterfaceActionIds,
@@ -26,16 +27,37 @@ function extractMainWorkbenchActionCases(): string[] {
 }
 
 describe('interfaceActionCatalog', () => {
+  it('only advertises compatible control_desktop_ui operations and request fields', () => {
+    const catalog = resolveInterfaceActionCatalog({
+      cuemeshOnline: true, isMobile: false, supportsRightPane: true,
+      scopedSession: true, sidebarAvailable: true,
+    });
+    expect(catalog.length).toBeLessThanOrEqual(64);
+    expect(bridge.actions.length).toBeLessThanOrEqual(24);
+    expect(catalog.filter(entry => entry.currentlyAvailable).map(entry => entry.id)).toEqual(bridge.actions);
+    const fields = (id: string) => catalog.find(entry => entry.id === id)?.inputs ?? [];
+    expect(fields('open_file').map(field => field.name)).toEqual(['file_path', 'title']);
+    expect(fields('open_artifact').map(field => field.name)).toEqual(['artifact_id', 'title']);
+    expect(fields('open_session_tab').map(field => field.name)).toEqual(['session_id', 'title']);
+    expect(fields('navigate_view')[0].enumValues).toEqual(bridge.views);
+    expect(fields('switch_workspace_mode')[0].enumValues).toEqual(bridge.modes);
+  });
+
   it('advertises scoped fields exactly and never exposes a local approval over the bridge', () => {
     const context = { cuemeshOnline: true, isMobile: false, supportsRightPane: true };
     const ready = { ...context, scopedSession: true, sidebarAvailable: true };
     const available = resolveInterfaceActionCatalog(ready);
     for (const id of ASSISTANT_ACTIONS) {
       const entry = available.find(item => item.id === id);
-      expect(entry?.currentlyAvailable).toBe(true);
+      expect(entry?.callable).toBe(true);
+      expect(entry?.currentlyAvailable).toBe(false);
+      expect(entry?.unavailableReason).toBe('targeted_dispatch_unavailable');
       expect(entry?.inputs.map(field => field.name)).toEqual(actionFields[id]);
     }
     const management = available.find(item => item.id === 'manage_sidebar');
+    expect(management?.currentlyAvailable).toBe(false);
+    expect(management?.unavailableReason).toBe('targeted_dispatch_unavailable');
+    expect(available.find(item => item.id === 'inspect_diagram')?.unavailableReason).toBe('bridge_action_unavailable');
     expect(management?.permission).toBe('user_confirmation');
     expect(management?.inputSchema).toEqual(MANAGE_SIDEBAR_INPUT_SCHEMA);
     expect(management?.inputs[0]?.enumValues).toEqual(SIDEBAR_OPERATIONS);

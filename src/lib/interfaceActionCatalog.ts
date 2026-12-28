@@ -9,6 +9,7 @@
  */
 
 import type { RailViewId } from '../types/workbench';
+import bridge from './cueMeshSurface.json';
 import { actionFields, ASSISTANT_ACTIONS, isAssistantAction, libraryKinds, type AssistantAction } from './assistantActions';
 import { MANAGE_SIDEBAR_INPUT_SCHEMA, SIDEBAR_OPERATIONS } from './personalSidebar/contract';
 
@@ -61,7 +62,7 @@ export interface InterfaceActionDefinition {
   id: string;
   surface: InterfaceActionSurface;
   kind: InterfaceActionKind;
-  /** Whether the assistant may invoke this action directly via Surface Bridge. */
+  /** Desktop implements a handler. Invocation also requires currentlyAvailable. */
   callable: boolean;
   availability: InterfaceActionAvailability;
   permission: InterfaceActionPermission;
@@ -161,7 +162,7 @@ export const INTERFACE_ACTION_CATALOG: readonly InterfaceActionDefinition[] = [
     availability: 'available',
     permission: 'surface_bridge',
     inputs: [
-      { name: 'filePath', type: 'string', required: true, description: 'Workspace-readable file path.' },
+      { name: 'file_path', type: 'string', required: true, description: 'Workspace-readable file path.' },
       { name: 'title', type: 'string', required: false, description: 'Optional tab title.' },
     ],
     returns: 'Opened file tab state.',
@@ -189,7 +190,7 @@ export const INTERFACE_ACTION_CATALOG: readonly InterfaceActionDefinition[] = [
     availability: 'available',
     permission: 'surface_bridge',
     inputs: [
-      { name: 'artifactId', type: 'string', required: false, description: 'Optional artifact identifier.' },
+      { name: 'artifact_id', type: 'string', required: false, description: 'Optional artifact identifier.' },
       { name: 'title', type: 'string', required: false, description: 'Optional tab title.' },
     ],
     returns: 'Opened artifact tab state.',
@@ -203,13 +204,8 @@ export const INTERFACE_ACTION_CATALOG: readonly InterfaceActionDefinition[] = [
     availability: 'available',
     permission: 'surface_bridge',
     inputs: [
-      { name: 'session_id', type: 'string', required: true, description: 'Target session identifier (also accepts sessionId).' },
-      { name: 'parent_session_id', type: 'string', required: false, description: 'Parent session identifier.' },
-      { name: 'agent_id', type: 'string', required: false, description: 'Owning agent identifier.' },
-      { name: 'label', type: 'string', required: false, description: 'Display label for the tab.' },
-      { name: 'role', type: 'string', required: false, description: 'Optional specialist role.' },
-      { name: 'model', type: 'string', required: false, description: 'Requested model name.' },
-      { name: 'effort', type: 'string', required: false, description: 'Requested reasoning effort.' },
+      { name: 'session_id', type: 'string', required: true, description: 'Target session identifier.' },
+      { name: 'title', type: 'string', required: false, description: 'Display label for the right pane tab.' },
     ],
     returns: 'Deduplicated subagent session split tab state.',
     summary: 'Open or update a subagent session tab in the right split pane.',
@@ -222,7 +218,7 @@ export const INTERFACE_ACTION_CATALOG: readonly InterfaceActionDefinition[] = [
     availability: 'available',
     permission: 'surface_bridge',
     inputs: [
-      { name: 'view', type: 'enum', required: true, enumValues: [...views, 'collaboration', 'library', 'inbox', 'trackers'], description: 'Target activity rail view identifier.' },
+      { name: 'view', type: 'enum', required: true, enumValues: bridge.views, description: 'Activity rail view. Use files for Library.' },
     ],
     returns: 'Active rail view identifier.',
     summary: 'Navigate the main activity rail to a view.',
@@ -305,7 +301,7 @@ export const INTERFACE_ACTION_CATALOG: readonly InterfaceActionDefinition[] = [
     availability: 'available',
     permission: 'surface_bridge',
     inputs: [
-      { name: 'mode', type: 'string', required: true, description: 'Target workspace interaction mode.' },
+      { name: 'mode', type: 'enum', required: true, enumValues: bridge.modes, description: 'Target mode. Both legacy bot modes select Studio.' },
     ],
     returns: 'Active workspaceMode identifier.',
     summary: 'Switch between supported workspace modes.',
@@ -461,6 +457,13 @@ export function resolveInterfaceActionCatalog(
     }
     if (entry.id === 'manage_sidebar' && !context.sidebarAvailable) {
       return { ...entry, currentlyAvailable: false, unavailableReason: 'profile_unavailable' };
+    }
+    // The linked service publishes the full catalog, but dispatches a fixed subset.
+    // An automation tool with the same name may accept a different scope and schema.
+    if (!bridge.actions.includes(entry.id)) {
+      const scoped = isAssistantAction(entry.id) || entry.id === 'manage_sidebar';
+      return { ...entry, currentlyAvailable: false, unavailableReason:
+        scoped ? 'targeted_dispatch_unavailable' : 'bridge_action_unavailable' };
     }
     if (
       entry.surface === 'right_pane' &&

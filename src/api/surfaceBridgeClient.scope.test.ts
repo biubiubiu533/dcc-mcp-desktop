@@ -39,6 +39,40 @@ afterEach(() => {
 });
 
 describe('surface results', () => {
+  it.each([
+    [{ state: { clientId: 'live' } }, 5],
+    [{ snapshot: { clientId: 'legacy' } }, 5],
+    [{ connected: true }, 5],
+    [{ state: null }, 0],
+  ] as const)('only resets the reconnect position on explicit empty state %j', async (state, position) => {
+    const network = vi.fn()
+      .mockResolvedValueOnce(Response.json({ instance_id: 'first' }))
+      .mockResolvedValueOnce(new Response('data: ' + JSON.stringify({ ...event, seq: 5 }) + '\n\n'))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(Response.json(state))
+      .mockResolvedValueOnce(new Response(new ReadableStream()));
+    vi.stubGlobal('fetch', network);
+    const onConnected = vi.fn();
+    const stop = subscribeClientSurfaceActions(vi.fn(), { onConnected });
+    try {
+      await vi.advanceTimersByTimeAsync(1510);
+      expect(network.mock.calls[4][0]).toBe(url + '/api/v1/client/actions/stream?after=' + position);
+      expect(onConnected).toHaveBeenLastCalledWith({ reconnected: true, instanceReset: position === 0 });
+    } finally {
+      stop();
+    }
+  });
+
+  it('reports an oversized UTF-8 receipt without sending or truncating private results', async () => {
+    const oversized = { ...result, result: { item: '🗂'.repeat(16_384) } };
+    expect(await pushClientSurfaceActionResult(oversized)).toBe(true);
+    expect(JSON.parse(post.mock.calls[0][1].body)).toEqual({
+      actionId: event.id, seq: 1, action: 'get_appearance', ok: false, error: 'result_too_large',
+    });
+    expect(await pushClientSurfaceActionResult({ ...result, result: { item: 'x'.repeat(65_525) } })).toBe(true);
+    expect(JSON.parse(post.mock.calls[1][1].body)).toMatchObject({ ok: true, result: { item: 'x'.repeat(65_525) } });
+  });
+
   it('restarts the cursor after a missing server snapshot and an account switch', async () => {
     const frames = (...events: unknown[]) => new Response(events.map(value =>
       'data: ' + JSON.stringify(value) + '\n\n').join(''));

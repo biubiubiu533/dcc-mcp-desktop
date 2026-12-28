@@ -169,7 +169,10 @@ describe('MainWorkbench interface actions', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(360); });
     const client = vi.mocked(pushClientSurfaceState).mock.calls.at(-1)![0];
     expect(client.activeSessionId).toBe('service-session');
-    expect(client.supportedActions).toContain('query_library');
+    expect(client.supportedActions).not.toContain('query_library');
+    expect(client.actionCatalog?.find(entry => entry.id === 'query_library')).toMatchObject({
+      callable: true, currentlyAvailable: false, unavailableReason: 'targeted_dispatch_unavailable',
+    });
     expect(client.supportedActions).not.toContain('manage_sidebar');
     const [dispatch, options] = vi.mocked(subscribeClientSurfaceActions).mock.calls[0];
     const response = vi.mocked(pushClientSurfaceActionResult);
@@ -313,6 +316,35 @@ describe('MainWorkbench interface actions', () => {
       });
     });
     expect(useWorkbenchStore.getState().theme).toBe('dark');
+  });
+
+  it('waits for the committed layout after an async stream message and accepts an omitted toggle', async () => {
+    useWorkbenchStore.setState({
+      cuemeshOnline: true, railView: 'home', sidebarCollapsed: false, rightPaneCollapsed: false,
+      rightTabs: [{ id: 'review', fav: 'R', favBg: '#222', title: 'Review', kind: 'report', markdown: '# Test' }],
+      activeRightTabId: 'review', bootstrapEcosystem: vi.fn(), refreshNeedsYouCount: vi.fn(async () => {}),
+    });
+    act(() => { view = create(createElement(MainWorkbench)); });
+    const dispatch = vi.mocked(subscribeClientSurfaceActions).mock.calls[0][0];
+    const send = async (seq: number, action: string, params: Record<string, unknown>) => {
+      await act(async () => {
+        await Promise.resolve();
+        dispatch({ seq, id: 'event-' + seq, action, createdAt: new Date().toISOString(), params });
+        await Promise.resolve();
+      });
+      return vi.mocked(pushClientSurfaceActionResult).mock.calls.find(([item]) => item.seq === seq)?.[0];
+    };
+    expect(await send(1, 'collapse_side_panels', { left: true, right: true })).toMatchObject({
+      ok: true, result: { leftCollapsed: true, rightCollapsed: true, partialFailure: false },
+    });
+    // CueMesh represents a toggle without a requested open state as a null field.
+    expect(await send(2, 'toggle_right_pane', { open: null })).toMatchObject({
+      ok: true, result: { rightCollapsed: false },
+    });
+    expect(await send(3, 'toggle_right_pane', { open: 'false' })).toMatchObject({
+      ok: false, error: 'invalid_params',
+    });
+    expect(readWorkbenchPanels()?.rightPaneCollapsed).toBe(false);
   });
 
   it('collapses both side panels idempotently without closing tabs or interrupting a live call', async () => {

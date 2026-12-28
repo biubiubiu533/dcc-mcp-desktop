@@ -2,7 +2,7 @@
 
 ## Targeted client action
 
-The [versioned client catalog](../src/lib/interfaceActionCatalog.ts) registers `manage_sidebar` for the active desktop client. Its implementation uses [manageSidebar.ts](../src/api/manageSidebar.ts). The client requires an authenticated request addressed to this window and session. Live assistant use also depends on CueMesh supporting targeted action dispatch and correlated replies.
+The [versioned client catalog](../src/lib/interfaceActionCatalog.ts) registers `manage_sidebar` for the active desktop client. Its implementation uses [manageSidebar.ts](../src/api/manageSidebar.ts). The client requires an authenticated request addressed to this window and session. The [linked CueMesh service](assistant-collaboration-library.md#pinned-cuemesh-dependency) supports correlated receipts for core actions but cannot direct this request to a particular window. Desktop therefore publishes the operation schema with `currentlyAvailable: false` and omits it from `supportedActions` until the bridge supports targeted dispatch.
 
 | Export | Use |
 | --- | --- |

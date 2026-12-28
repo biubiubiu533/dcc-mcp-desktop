@@ -20,7 +20,9 @@ export async function verifyPanels(action: string, params: Record<string, unknow
   const patch: Partial<WorkbenchPanels> = {};
   const collapse = action === 'collapse_side_panels';
   const allowed = collapse ? ['left', 'right'] : ['open'];
-  if (Object.keys(params).some(key => !allowed.includes(key) || typeof params[key] !== 'boolean')) {
+  const valid = (key: string) => allowed.includes(key) &&
+    (typeof params[key] === 'boolean' || (key === 'open' && params.open === null));
+  if (!Object.keys(params).every(valid)) {
     return { ok: false, error: 'invalid_params' };
   }
   if (collapse) {
