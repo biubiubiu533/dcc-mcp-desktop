@@ -39,6 +39,51 @@ afterEach(() => {
 });
 
 describe('surface results', () => {
+  it.each(['idle', 'late', 'invalid'] as const)('releases the %s body even when fetch ignores abort', async scenario => {
+    const cancel = vi.fn(async () => { throw new Error('Transport already closed'); });
+    const body = new ReadableStream<Uint8Array>({ cancel });
+    const response = new Response(body, {
+      headers: { 'x-cuemesh-surface': scenario === 'invalid' ? 'malformed' : 'abcd'.repeat(8) },
+    });
+    let resolveStream!: (value: Response) => void;
+    const pending = new Promise<Response>(resolve => { resolveStream = resolve; });
+    const network = vi.fn()
+      .mockResolvedValueOnce(Response.json({ instance_id: 'qa' }))
+      .mockReturnValueOnce(pending);
+    vi.stubGlobal('fetch', network);
+    const onBinding = vi.fn();
+    const receive = vi.fn();
+    const stop = subscribeClientSurfaceActions(receive, { clientId: 'client-1', onBinding });
+    try {
+      await vi.advanceTimersByTimeAsync(5);
+      expect(network).toHaveBeenCalledTimes(2);
+      if (scenario === 'late') stop();
+      resolveStream(response);
+      await vi.advanceTimersByTimeAsync(5);
+      if (scenario === 'idle') {
+        expect(body.locked).toBe(true);
+        expect(onBinding).toHaveBeenCalledOnce();
+      } else {
+        expect(onBinding).not.toHaveBeenCalled();
+      }
+      stop();
+      stop();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(body.locked).toBe(false);
+      expect(network).toHaveBeenCalledTimes(2);
+      expect(receive).not.toHaveBeenCalled();
+      if (scenario === 'idle') {
+        expect(onBinding).toHaveBeenLastCalledWith(null);
+        expect(onBinding).toHaveBeenCalledTimes(2);
+        expect(await pushClientSurfaceActionResult(result, onBinding.mock.calls[0][0])).toBe(false);
+        expect(post).not.toHaveBeenCalled();
+      }
+    } finally {
+      stop();
+    }
+  });
+
   it('binds private state and replies to the exact stream without exposing the proof in a snapshot', async () => {
     const key = '0a12'.repeat(8);
     const onBinding = vi.fn();

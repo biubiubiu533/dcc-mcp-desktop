@@ -126,6 +126,40 @@ afterEach(() => {
 });
 
 describe('MainWorkbench interface actions', () => {
+  it('publishes only tab positions and kinds across session changes', async () => {
+    const tabs = [
+      { id: 'tab-file-private-id', kind: 'code' as const, title: 'private-code', fav: '', favBg: '',
+        filePath: '/private-project/file.ts' },
+      { id: 'private-media-id', kind: 'media' as const, title: 'private-media', fav: '', favBg: '',
+        url: '/artifacts/private-shot.png', artifactId: 'private-artifact' },
+    ];
+    const sessions: WorkbenchThread[] = ['first', 'second'].map(id => ({
+      id, cuemeshSessionId: id, agentId: 'lead', title: id, running: false, eventCursor: 0,
+      updatedAt: new Date().toISOString(), historyLoaded: true, turns: [],
+    }));
+    useWorkbenchStore.setState({
+      rightTabs: tabs, activeRightTabId: tabs[0].id, threads: sessions, activeThreadId: sessions[0].id,
+      leadAgentId: 'lead', activeAgentId: 'lead', cuemeshOnline: true, bootstrapPhase: 'ready',
+      liveRosterRevision: cuemeshClient.getConnectionRevision(),
+      bootstrapEcosystem: vi.fn(), refreshNeedsYouCount: vi.fn(async () => {}),
+    });
+    act(() => { view = create(createElement(MainWorkbench)); });
+    for (const [i, session] of sessions.entries()) {
+      const ordered = i ? [...tabs].reverse() : tabs;
+      act(() => { useWorkbenchStore.setState({ activeThreadId: session.id, rightTabs: ordered }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(360); });
+      const snapshot = vi.mocked(pushClientSurfaceState).mock.calls.at(-1)![0];
+      expect(snapshot.activeSessionId).toBe(session.id);
+      expect(snapshot.openTabs).toEqual(ordered.map(({ kind }, index) => ({
+        id: 'slot-' + (index + 1), kind, title: kind,
+      })));
+      expect(useWorkbenchStore.getState().rightTabs).toEqual(ordered);
+    }
+    for (const [payload] of vi.mocked(pushClientSurfaceState).mock.calls) {
+      expect(JSON.stringify(payload.openTabs)).not.toContain('private');
+    }
+  });
+
   it('distinguishes a dispatched tab from a rendered diagram and does not acknowledge invalid destinations', async () => {
     const openBrowserTab = vi.fn();
     const openFileInRightPane = vi.fn(async () => {});
