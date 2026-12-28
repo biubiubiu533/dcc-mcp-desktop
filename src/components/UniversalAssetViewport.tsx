@@ -25,6 +25,7 @@ import type * as THREE from 'three';
 import type { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { DirectoryPreviewEntry, LoadedWorkspaceFile } from '../types/workbench';
 import { resolveHtmlPreviewBinding } from '../lib/htmlPreviewSandbox';
+import { LocalHtmlPreview } from './LocalHtmlPreview';
 import { SourceFilePreview, sourceExtensions } from './viewport/SourceFilePreview';
 
 interface ModelStats {
@@ -934,6 +935,7 @@ export function UniversalAssetViewport({
   file,
   studioOrigin,
   agentName = 'DCC Buddy',
+  isolatedHtml = false,
   onOpenFile,
   onAskAgentToGenerate,
   onCaptureToChat,
@@ -941,11 +943,23 @@ export function UniversalAssetViewport({
   file: LoadedWorkspaceFile;
   studioOrigin: string;
   agentName?: string;
+  /** Resource Space imports are untrusted, including same-origin HTML and srcdoc. */
+  isolatedHtml?: boolean;
   onOpenFile: (path: string, title?: string) => void;
   onAskAgentToGenerate: (prompt: string) => void;
   onCaptureToChat?: (dataUrl: string, label: string) => void;
 }) {
-  const [htmlSourceMode, setHtmlSourceMode] = useState(false);
+  const [htmlSourceFile, setHtmlSourceFile] = useState<LoadedWorkspaceFile>();
+  const htmlBinding = file.mediaKind === 'html' ? resolveHtmlPreviewBinding(file) : undefined;
+  if (htmlBinding?.mode === 'blocked' && (file.exists !== false || htmlBinding.reason !== 'empty')) {
+    return (
+      <LocalHtmlPreview
+        key={JSON.stringify([studioOrigin, isolatedHtml, file.path, file.name, file.updatedAt, file.sizeBytes])}
+        file={file}
+        reason={htmlBinding.reason}
+      />
+    );
+  }
 
   // 1. Not-Yet-Exported / Planned File Inspector (Zero HTTP 400!)
   if (file.exists === false) {
@@ -1113,8 +1127,8 @@ export function UniversalAssetViewport({
   }
 
   // 5. HTML Live Sandbox + Source Dual Viewer (`krita_showcase.html`, interactive HTML reports)
-  if (file.mediaKind === 'html') {
-    const htmlBinding = resolveHtmlPreviewBinding(file);
+  if (htmlBinding && htmlBinding.mode !== 'blocked') {
+    const htmlSourceMode = htmlSourceFile === file;
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)]">
         <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3.5 text-[12px]">
@@ -1124,7 +1138,7 @@ export function UniversalAssetViewport({
             </span>
             <span
               data-testid="html-sandbox-badge"
-              title="HTML 预览运行在独立不透明源沙箱中（仅允许脚本交互，禁止访问桌面端存储与 IPC）"
+              title={isolatedHtml ? '只读沙箱 · 脚本已停用' : 'HTML 预览运行在独立不透明源沙箱中（仅允许脚本交互，禁止访问桌面端存储与 IPC）'}
               className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[10px] font-medium text-[var(--dcc-secondary)]"
             >
               <ShieldCheck size={11} className="shrink-0 text-[var(--dcc-success)]" />
@@ -1134,7 +1148,7 @@ export function UniversalAssetViewport({
           <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setHtmlSourceMode((v) => !v)}
+              onClick={() => setHtmlSourceFile(htmlSourceMode ? undefined : file)}
               className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)]"
             >
               {htmlSourceMode ? <Eye size={12} /> : <Code2 size={12} />}
@@ -1146,27 +1160,12 @@ export function UniversalAssetViewport({
           <pre className="flex-1 overflow-auto bg-[var(--dcc-code-block)] p-3.5 font-mono-tabular text-[12px] leading-[1.6] text-[var(--dcc-text)]">
             {file.content}
           </pre>
-        ) : htmlBinding.mode === 'blocked' ? (
-          <div
-            data-testid="html-preview-blocked"
-            className="flex flex-1 flex-col items-center justify-center gap-2 bg-[var(--dcc-canvas)] p-6 text-center text-[12.5px] text-[var(--dcc-secondary)]"
-          >
-            <ShieldCheck size={20} className="text-[var(--dcc-muted)]" />
-            <div className="font-medium text-[var(--dcc-text)]">
-              {htmlBinding.reason === 'unsafe-url'
-                ? '已拦截不安全的 HTML 预览链接'
-                : '当前 HTML 文件内容为空，无法渲染预览'}
-            </div>
-            <div className="text-[11.5px] text-[var(--dcc-muted)]">
-              可切换右上角「查看源码」检查原始文本。
-            </div>
-          </div>
         ) : (
           <iframe
             src={htmlBinding.mode === 'src' ? htmlBinding.src : undefined}
             srcDoc={htmlBinding.mode === 'srcDoc' ? htmlBinding.srcDoc : undefined}
             title={file.name}
-            sandbox={htmlBinding.sandbox}
+            sandbox={isolatedHtml ? '' : htmlBinding.sandbox}
             referrerPolicy={htmlBinding.referrerPolicy}
             className="h-full w-full flex-1 border-0 bg-[var(--dcc-canvas)]"
           />
