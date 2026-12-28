@@ -247,9 +247,10 @@ export async function bindCommandReview(
       (directory && directory !== task.directory)) throw new Error('原会话或工作目录已变化，未发送。');
   // A completed task can receive corrected terminal evidence while a draft is open.
   const evidence = await readTaskEvidence((operation) => link.read(operation), task);
-  const receipt = evidence.commands.find((item) =>
+  const matches = evidence.commands.filter((item) =>
     item.command_id === origin.command_id && item.attempt === origin.attempt);
-  if (!receipt) throw new Error('未找到原命令回执，未发送。');
+  if (matches.length !== 1) throw new Error('无法唯一确认原命令回执，未发送。');
+  const [receipt] = matches;
   const verified = reviewRequest(review.scope, task, receipt, origin.action).origin;
   if (verified.outcome !== origin.outcome || verified.exit_code !== origin.exit_code ||
       verified.sandbox !== origin.sandbox || verified.policy_revision !== origin.policy_revision) {

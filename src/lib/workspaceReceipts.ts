@@ -1,5 +1,5 @@
 import {
-  classifyCommandReceipt, foldCommandReceipts, parseCommandReceipt, parseRunCommandsResponse, redactCommandOutput,
+  classifyCommandReceipt, foldCommandReceipts, parseCommandReceipt, parseRunCommandsResponse, receiptKey, redactCommandOutput,
   type CommandReceipt, type ReceiptCapability, type ToolOutputRef,
 } from './commandReceipts';
 import { finishedTask, identifier, matchesExecution, NODE_PROTOCOL, record, type WorkspaceTask } from './remoteWorkspace';
@@ -137,6 +137,21 @@ function applyNodeEvent(
   }
 }
 
+// Source order cannot settle contradictory terminal results for the same execution.
+function mergeWorkspaceReceipts(receipts: CommandReceipt[]) {
+  const terminals = new Map<string, string>();
+  for (const receipt of receipts) {
+    const result = classifyCommandReceipt(receipt);
+    if (!result.isTerminal) continue;
+    const key = receiptKey(receipt);
+    const outcome = JSON.stringify([receipt.state, result.outcome, receipt.exit_code, receipt.signal]);
+    const previous = terminals.get(key);
+    if (previous !== undefined && previous !== outcome) throw new Error('Conflicting terminal command receipts');
+    terminals.set(key, outcome);
+  }
+  return foldCommandReceipts(receipts);
+}
+
 // Only the provider's typed, native events are eligible for this limited projection.
 // A shell-like tool name, stderr text or a failed parent run is not a command result.
 export function workspaceEvidence(task: WorkspaceTask, events: readonly unknown[], response?: unknown): WorkspaceEvidence {
@@ -227,7 +242,10 @@ export function workspaceEvidence(task: WorkspaceTask, events: readonly unknown[
     });
   }
   if (api) {
-    for (const receipt of api.commands) {
+    // Inspect each validated observation if the API parser already collapsed duplicates.
+    const observations = record(response) && Array.isArray(response.commands) && response.commands.length > api.commands.length
+      ? response.commands.map(parseCommandReceipt) : api.commands;
+    for (const receipt of observations) {
       structured.push(checkedReceipt(receipt, task, api.capability.supports_output_artifact, policies));
     }
   }
@@ -237,7 +255,7 @@ export function workspaceEvidence(task: WorkspaceTask, events: readonly unknown[
     if (structured.length && !progress.verified) throw new Error('No confirmed worker receipt');
     if ((task.uncertain || finishedTask(task)) && progress.state === 'ready') progress.state = 'unconfirmed';
   } else if (!task.node.isLocal && structured.length === 0) throw new Error('No confirmed remote receipt');
-  const commands = foldCommandReceipts(structured);
+  const commands = mergeWorkspaceReceipts(structured);
   const confirmed = new Set(commands.map((row) => JSON.stringify([row.attempt, row.command_id])));
   for (const [key, { receipt }] of native) {
     if (!confirmed.has(key)) {
@@ -321,5 +339,9 @@ export function outputPage(raw: unknown, grant: ToolOutputRef, cursor: OutputCur
         (line === cursor.line && offset <= cursor.offset)) throw new Error('Output cursor did not advance');
     next = { line, offset };
   }
-  return { text: redactCommandOutput(raw.lines.join('\n'), grant.read_token), next };
+  const text = redactCommandOutput(raw.lines.join('\n'), grant.read_token, {
+    cutStart: cursor.offset > 0,
+    cutEnd: (next?.offset ?? 0) > 0,
+  });
+  return { text, next };
 }

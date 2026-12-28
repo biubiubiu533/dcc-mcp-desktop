@@ -78,6 +78,59 @@ describe('workspace transport guards for local runtime sandbox policies', () => 
     }
   });
 
+  it.each([
+    { exit_code: 0 },
+    { exit_code: 9 },
+    { state: 'cancelled', termination_reason: 'cancelled' },
+  ])('rejects contradictory terminal events before binding a retry (%j)', async (change) => {
+    const f = fixture();
+    f.receipt.exit_code = 7;
+    const { task, evidence } = await f.load();
+    const review = reviewRequest(f.link.scope, task, evidence.commands[0], 'retry');
+    Object.assign(f.events[1].data, { command_receipt: { ...f.receipt, ...change } });
+    const context = { kind: 'runtime', app: 'desktop', attrs: { keep: true } };
+    await expect(bindCommandReview(review, f.link, 's', 'agent', context)).rejects.toThrow(/conflicting/i);
+    expect(context.attrs).toEqual({ keep: true });
+  });
+
+  it('checks terminal duplicates before the commands parser folds the response', async () => {
+    const f = fixture();
+    const read = f.link.read;
+    f.link.read = async op => {
+      const result = await read(op);
+      if (op.kind !== 'workspace' || op.op !== 'commands') return result;
+      return { ...result as object, commands: [{ ...f.receipt, exit_code: 0 }, f.receipt] };
+    };
+    await expect(f.load()).rejects.toThrow(/conflicting/i);
+  });
+
+  it('does not choose a review target by array order when two execution bindings match', async () => {
+    const f = fixture();
+    const { task, evidence } = await f.load();
+    const review = reviewRequest(f.link.scope, task, evidence.commands[0], 'retry');
+    f.receipt.execution_node = { kind: 'local', id: task.node.id };
+    Object.assign(f.events[1].data, { command_receipt: {
+      ...f.receipt, execution_node: { kind: 'sandbox', id: f.policy.sandbox },
+    } });
+    const context = { kind: 'runtime', app: 'desktop', attrs: {} };
+    await expect(bindCommandReview(review, f.link, 's', 'agent', context)).rejects.toThrow();
+    expect(context.attrs).toEqual({});
+  });
+
+  it('accepts matching replays and ignores a stale nonterminal observation', async () => {
+    const f = fixture();
+    const { task, evidence } = await f.load();
+    const review = reviewRequest(f.link.scope, task, evidence.commands[0], 'retry');
+    const terminal = f.events[1];
+    f.events.push({ ...terminal, seq: 2 }, { ...terminal, seq: 3, data: {
+      run_id: f.receipt.run_id, attempt: f.receipt.attempt, tool_id: f.receipt.command_id,
+      command_receipt: { ...f.receipt, state: 'running', exit_code: undefined, termination_reason: undefined },
+    } });
+    const context = { kind: 'runtime', app: 'desktop', attrs: {} };
+    await bindCommandReview(review, f.link, 's', 'agent', context);
+    expect(context.attrs).toEqual({ command_review: review.origin });
+  });
+
   it('rejects conflicting effective policies even after a terminal command', async () => {
     const f = fixture();
     f.events.push({ ...f.events[0], seq: 2, data: { ...f.policy, policy_revision: 2 } });

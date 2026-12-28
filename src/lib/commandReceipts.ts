@@ -180,17 +180,73 @@ function asNonNegativeInt(value: unknown): number | undefined {
   return n !== undefined && n >= 0 ? n : undefined;
 }
 
+interface OutputEdges { cutStart?: boolean; cutEnd?: boolean }
+
+// Find the longest suffix of left that is a prefix of right in one pass.
+// NUL cannot occur in the cleaned output. Only the grant-sized edges matter.
+function overlap(left: string, right: string): number {
+  const size = Math.min(left.length, right.length);
+  if (!size) return 0;
+  const edges = right.slice(0, size) + '\0' + left.slice(-size);
+  const prefix = new Uint32Array(edges.length);
+  for (let i = 1; i < edges.length; i++) {
+    let n = prefix[i - 1];
+    while (n && edges[i] !== edges[n]) n = prefix[n - 1];
+    prefix[i] = n + Number(edges[i] === edges[n]);
+  }
+  return prefix[edges.length - 1];
+}
+
+function maskGrant(text: string, grant: string, { cutStart, cutEnd }: OutputEdges): string {
+  if (cutStart && cutEnd && text && grant.includes(text)) return '[redacted]';
+  const head = cutStart ? overlap(grant, text) : 0;
+  const tail = cutEnd ? overlap(text, grant) : 0;
+  if (!head && !tail) return text.replaceAll(grant, '[redacted]');
+  // Keep offsets stable when a complete grant overlaps a possible fragment.
+  const masked = text.replaceAll(grant, match => '\0'.repeat(match.length));
+  return ((head ? '\0' : '') + masked.slice(head, text.length - tail) + (tail ? '\0' : ''))
+    .replace(/\0+/g, '[redacted]');
+}
+
+function maskAssignments(text: string): string {
+  // Match only the key and separator. A missing value cannot backtrack into the separator.
+  const key = /(?:\b|--)[\w.-]{0,64}(?:token|secret|api[-_]?key|password|passwd|authorization|cookie|credential|private[-_]?key)["']?(?:\s*[:=]\s*|\s+)/gi;
+  const parts: string[] = [];
+  let copied = 0;
+  while (key.exec(text)) {
+    const start = key.lastIndex;
+    let end = start;
+    let quote = '';
+    while (end < text.length) {
+      const char = text[end];
+      if (char === '\\' && quote !== "'" && end + 1 < text.length) end++;
+      else if (quote) {
+        if (char === quote) quote = '';
+      } else if (char === '"' || char === "'") quote = char;
+      else if (/[\s,;&}]/.test(char)) break;
+      end++;
+    }
+    if (end === start) continue;
+    parts.push(text.slice(copied, start), '[redacted]');
+    copied = end;
+    key.lastIndex = end;
+  }
+  return parts.join('') + text.slice(copied);
+}
+
 /** Only pass bounded text here. Keep line breaks and redact before clipping or displaying. */
-export function redactCommandOutput(value: string, grant?: string): string {
+export function redactCommandOutput(value: string, grant?: string, edges: OutputEdges = {}): string {
   const safe = value
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g, '')
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
-  const text = grant ? safe.replaceAll(grant, '[redacted]') : safe;
-  return text
+  const text = grant ? maskGrant(safe, grant, edges) : safe;
+  // The closing @ can be beyond the preview. Do not read an unbounded URL to find it.
+  const preview = edges.cutEnd ? text.replace(/(https?:\/\/)[^/\s@]+$/i, '$1[redacted]') : text;
+  const credentials = preview
     .replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[redacted]@')
-    .replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+/=-]+/gi, '[redacted]')
-    .replace(/((?:\b|--)[\w.-]{0,64}(?:token|secret|api[-_]?key|password|passwd|authorization|cookie|credential|private[-_]?key)["']?\s*(?:[:=]\s*|\s+))(?:"(?:[^"\\]|\\.)*(?:"|$)|'[^']*(?:'|$)|[^\s,;&}]+)/gi, '$1[redacted]')
+    .replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+/=-]+/gi, '[redacted]');
+  return maskAssignments(credentials)
     .replace(/\b(?:sk-[\w-]{8,}|gh[pousr]_[\w-]{8,}|github_pat_[\w-]{8,})\b/g, '[redacted]')
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[redacted]');
 }
@@ -200,7 +256,7 @@ export function commandSummary(value: unknown, artifact: unknown): { text: strin
   // The provider preview can repeat the read grant in its truncation notice.
   const token = isRecord(artifact) ? asNonEmptyString(artifact.read_token) : undefined;
   const preview = value.slice(0, COMMAND_SUMMARY_MAX_CHARS + 512);
-  const text = redactCommandOutput(preview, token);
+  const text = redactCommandOutput(preview, token, { cutEnd: preview.length < value.length });
   return {
     text: text.slice(0, COMMAND_SUMMARY_MAX_CHARS),
     truncated: value.length > preview.length || text.length > COMMAND_SUMMARY_MAX_CHARS,
