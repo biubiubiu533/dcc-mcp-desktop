@@ -2039,6 +2039,7 @@ function applyApprovalEventsToMap(
   };
 
   for (const ev of events) {
+    if (ev.data.session_id && ev.data.session_id !== sessionId) continue;
     toolContext.remember(ev);
     if (ev.event_type === 'prompt.approval.requested') {
       const approvalId = ev.data.approval_id?.trim();
@@ -2053,6 +2054,7 @@ function applyApprovalEventsToMap(
       const description = resolveApprovalDescription({
         title: ev.data.title,
         detail: ev.data.detail,
+        sessionId,
         callId: ev.data.call_id ?? ev.data.tool_call_id,
         events: toolContext.snapshot(),
         runId,
