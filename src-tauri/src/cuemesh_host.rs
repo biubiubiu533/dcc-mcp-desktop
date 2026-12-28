@@ -90,8 +90,11 @@ const TEMPLATE_ANTIGRAVITY: &str =
     include_str!("../../scripts/windows/preview-antigravity.cuemesh.yaml");
 const TEMPLATE_CURSOR: &str = include_str!("../../scripts/windows/preview-cursor.cuemesh.yaml");
 
-#[derive(Debug, Clone)]
+mod live_diagnostics;
+
+#[derive(Clone)]
 struct HostedLoopbackCredentials {
+    live_target: live_diagnostics::Verifier,
     port: u16,
     lan_enabled: bool,
     bearer_token: Option<String>,
@@ -119,6 +122,30 @@ pub(crate) fn hosted_loopback_endpoint() -> Option<(String, bool, bool)> {
         entry.bearer_token.is_some(),
         entry.lan_enabled,
     ))
+}
+
+/// Probe the same adapter used for a bound turn before negotiating audio.
+/// Other listeners own their own gateway and must not touch local instances.
+#[tauri::command]
+pub(crate) async fn verify_live_call_target(
+    origin: String,
+    target: live_diagnostics::Target,
+) -> Result<(), &'static str> {
+    let current = || {
+        let guard = creds_slot().lock().ok()?;
+        let entry = guard.as_ref()?;
+        (origin == format!("http://127.0.0.1:{}", entry.port)).then(|| entry.live_target.clone())
+    };
+    let Some(verify) = current() else {
+        return Ok(());
+    };
+    let result = tokio::time::timeout(Duration::from_secs(8), verify(target))
+        .await
+        .map_err(|_| "timeout")?;
+    if !current().is_some_and(|active| Arc::ptr_eq(&active, &verify)) {
+        return Err("runtime_changed");
+    }
+    result
 }
 
 /// Returns the internal Bearer token ONLY when `base_url` targets the exact
@@ -596,6 +623,7 @@ impl<R: Runtime> CueMeshHostManager<R> {
             .map_err(|error| format!("Cannot publish the CueMesh endpoint: {error}"))?;
 
         publish_hosted_credentials(Some(HostedLoopbackCredentials {
+            live_target: live_diagnostics::verifier(&app_state),
             port: actual_port,
             lan_enabled,
             bearer_token: token.clone(),

@@ -70,8 +70,10 @@ import {
 } from '../../stores/useWorkbenchStore';
 import type { ChatFontPreset as ChatFontPresetId, ChatSkinId } from '../../types/workbench';
 import type { TFunction } from 'i18next';
+import { liveCallControls, liveChatOptions } from './liveCallControls';
 import { LiveCallBar, LiveCallSummaryCard } from './LiveCallBar';
 import { ProjectContextBar } from './ProjectContextBar';
+import { useComposerOverflow } from './useComposerOverflow';
 import { AutoSpaceContextPill } from '../../components/chat/AutoSpaceContextPill';
 import {
   ExternalSourceIcon,
@@ -234,6 +236,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   bottomDock?: boolean;
 } = {}) {
   const { t } = useTranslation();
+  const workbench = useWorkbenchStore();
+  const liveCall = useLiveCallStore();
+  const liveControls = liveCallControls(workbench, liveCall);
   const {
     workspaceMode,
     layoutOverrides,
@@ -321,7 +326,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     activeAgentId,
     dispatchCodingTaskFromPersonal,
     showToast,
-  } = useWorkbenchStore();
+  } = workbench;
 
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [plusSubView, setPlusSubView] = useState<'root' | 'dcc'>('root');
@@ -351,6 +356,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   }, [activeThreadId, activeAgentId, workspaceMode, minimal]);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement | null>(null);
+  const overflow = useComposerOverflow();
   const [modelSearchQuery, setModelSearchQuery] = useState('');
   const [queueCollapsed, setQueueCollapsed] = useState(false);
   const [acIndex, setAcIndex] = useState(0);
@@ -398,7 +404,6 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     activeSessionId: liveActiveSessionId,
     activeEnvironmentLabel: liveEnvironmentLabel,
     voiceModel: liveVoiceModel,
-    activeModelLabel: liveActiveModelLabel,
     heard: liveHeard,
     caption: liveCaption,
     progressLabel: liveProgressLabel,
@@ -408,13 +413,12 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     elapsedSec: liveElapsedSec,
     lastHangupSummary,
     toggleCall: toggleStoreLiveCall,
-    syncRunOptions: syncLiveRunOptions,
     toggleMute: toggleLiveMute,
     toggleSpeakerMute: toggleLiveSpeakerMute,
     toggleExpanded: toggleLiveExpanded,
     cycleRingtone: cycleLiveRingtone,
     dismissHangupSummary,
-  } = useLiveCallStore();
+  } = liveCall;
 
   const effectiveLayout = useMemo(
     () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),
@@ -472,12 +476,12 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
 
   // Dismiss compact overflow menu on outside pointerdown or Escape key
   useEffect(() => {
-    if (!moreOpen) return;
+    if (!moreOpen || modelPopoverOpen || effortPopoverOpen || skinPopoverOpen) return;
     const onPointerDown = (ev: MouseEvent) => {
       if (!(ev.target as Element)?.closest('.dcc-composer-more, .dcc-composer-extra')) setMoreOpen(false);
     };
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
+      if (ev.key === 'Escape' && !ev.isComposing && ev.keyCode !== 229 && !ev.defaultPrevented) {
         moreRef.current?.focus();
         setMoreOpen(false);
       }
@@ -488,7 +492,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [moreOpen]);
+  }, [moreOpen, modelPopoverOpen, effortPopoverOpen, skinPopoverOpen]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -1277,13 +1281,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
       }
       await toggleStoreLiveCall({
         binding,
-        sessionId,
+        ...liveChatOptions(sessionId),
         agentId: activeThread?.agentId ?? leadAgentId ?? null,
         context: `Workspace mode: ${workspaceMode}`,
-        model: modelCatalog.currentModel,
-        modelLabel: currentModelObj?.label ?? modelCatalog.currentModel,
-        effort: modelCatalog.currentEffort,
-        permissionMode,
         channelNotOpenMessage: t('liveCall.channelNotOpen'),
       });
     } catch (error) {
@@ -1293,54 +1293,19 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     }
   }, [
     activeThread,
-    currentModelObj?.label,
     showToast,
     leadAgentId,
     livePhase,
-    modelCatalog.currentEffort,
-    modelCatalog.currentModel,
-    permissionMode,
     t,
     toggleStoreLiveCall,
     workspaceMode,
   ]);
 
-  // Hot-swap execution brain model, effort, and permission mode during an active call
-  // ONLY when the user explicitly changes them in the composer footer (never on phase
-  // transitions alone, so saved Voice & Execution settings stay intact on call start).
-  const prevComposerRunOptsRef = useRef({
-    model: modelCatalog.currentModel,
-    effort: modelCatalog.currentEffort,
-    permissionMode,
-  });
-  useEffect(() => {
-    const prev = prevComposerRunOptsRef.current;
-    const changed =
-      prev.model !== modelCatalog.currentModel ||
-      prev.effort !== modelCatalog.currentEffort ||
-      prev.permissionMode !== permissionMode;
-    prevComposerRunOptsRef.current = {
-      model: modelCatalog.currentModel,
-      effort: modelCatalog.currentEffort,
-      permissionMode,
-    };
-    if (!changed || !isLiveCallActive(livePhase)) return;
-    void syncLiveRunOptions({
-      sessionId: activeThread?.cuemeshSessionId,
-      model: modelCatalog.currentModel,
-      modelLabel: currentModelObj?.label ?? modelCatalog.currentModel,
-      effort: modelCatalog.currentEffort,
-      permissionMode,
-    });
-  }, [
-    activeThread?.cuemeshSessionId,
-    currentModelObj?.label,
-    livePhase,
-    modelCatalog.currentEffort,
-    modelCatalog.currentModel,
-    permissionMode,
-    syncLiveRunOptions,
-  ]);
+  const chooseModel = liveControls.ownsChat ? liveControls.props.onSelectModel : selectModelOption;
+  const modelDisabled = (value: string) => liveControls.ownsChat && (
+    !!liveControls.props.modelUnavailable || !!liveCall.pendingModel ||
+    !!liveControls.props.choices.find(choice => choice.value === value)?.disabled
+  );
 
   // Ctrl/⌘+Shift+M mutes, Ctrl/⌘+Shift+H hangs up — the same bindings
   // OpenMausBot uses, so the gesture carries over between tools.
@@ -1351,11 +1316,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
       if (!action) return;
       event.preventDefault();
       if (action === 'mute') toggleLiveMute();
-      else void toggleLiveCall();
+      else void useLiveCallStore.getState().hangUp();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [embedded, livePhase, toggleLiveCall, toggleLiveMute]);
+  }, [embedded, livePhase, toggleLiveMute]);
 
   const activeBackend =
     runtimeIdForAgent(activeThread?.agentId || activeAgentId) ??
@@ -1676,10 +1641,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           expanded={liveExpanded}
           provider={liveProvider}
           voiceModelLabel={liveVoiceModel}
-          brainModelLabel={
-            liveActiveModelLabel ||
-            (modelCatalog.currentModel !== 'default' ? currentModelObj?.label ?? modelCatalog.currentModel : null)
-          }
+          {...liveControls.props}
           environmentLabel={liveEnvironmentLabel}
           pendingApprovalCount={(() => {
             const targetSession = liveActiveSessionId || activeThread?.cuemeshSessionId || '';
@@ -1712,7 +1674,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           onToggleSpeakerMute={toggleLiveSpeakerMute}
           onToggleExpanded={toggleLiveExpanded}
           onCycleRingtone={cycleLiveRingtone}
-          onHangUp={() => void toggleLiveCall()}
+          onHangUp={() => void liveCall.hangUp()}
           onOpenWebLink={(url, label) => openBrowserTab(url, label)}
         />
 
@@ -2351,6 +2313,13 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
             style={{ fontWeight: 'var(--dcc-chat-weight, 400)' }}
             className={`${showFriendlyComposerLink ? 'sr-only' : ''} max-h-[180px] min-h-[26px] w-full resize-none overflow-y-hidden border-0 bg-transparent px-0 py-0.5 text-[14px] leading-[1.6] text-[var(--dcc-text)] outline-none ring-0 placeholder:text-[var(--dcc-muted)] focus:border-0 focus:outline-none focus:ring-0`}
           />
+          {voiceListening && (
+            <div role="status" data-testid="composer-dictation-listening"
+              className="flex min-w-0 items-center gap-2 px-3 py-1 text-xs leading-4 text-[var(--dcc-text)]">
+              <Mic aria-hidden="true" size={14} className="shrink-0 text-[var(--dcc-connected)]" />
+              <span className="min-w-0 truncate">{t('liveCall.phaseLive')}</span>
+            </div>
+          )}
           {dictation.error && !voiceListening && (
             <p role="status" className="mt-1 text-[11px] leading-[1.45] text-[var(--dcc-failed)]">
               {dictation.error}。可在设置 → 语音中选择 Web Speech 或配置本地语音运行时。
@@ -2384,7 +2353,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           />
 
           <div data-dcc-slot="toolbar" className="dcc-composer-toolbar mt-2 flex min-w-0 items-center justify-between gap-1.5 select-none">
-            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-visible">
+            <div className="dcc-composer-leading flex min-w-0 flex-1 items-center gap-1 overflow-visible">
               <div className="relative shrink-0">
                 <button
                   ref={plusBtnRef}
@@ -2853,6 +2822,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                 </AnchoredPopover>
               </div>
 
+              {overflow.place('model', <>
               {/* 1. Decoupled runtime and model pill. Runtime selection always creates a clean session draft. */}
               <div className="relative min-w-[44px] shrink overflow-hidden">
                 <button
@@ -2864,7 +2834,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                     setEffortPopoverOpen(false);
                     setSkinPopoverOpen(false);
                   }}
-                  title="切换主对话运行时与模型"
+                  aria-busy={liveControls.ownsChat && !!liveCall.pendingModel}
+                  title={liveControls.ownsChat && liveCall.pendingModelLabel
+                    ? t('liveCall.model.pending', { model: liveCall.pendingModelLabel }) : '切换主对话运行时与模型'}
                   className={`inline-flex h-[30px] max-w-full min-w-0 items-center gap-1.5 rounded-full border px-2.5 text-[12px] transition-all active:scale-[0.98] ${
                     modelPopoverOpen
                       ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
@@ -2885,7 +2857,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                     size={13.5}
                   />
                   <span className="dcc-toolbar-model-label min-w-0 max-w-[136px] truncate font-medium">
-                    {resolvedCurrentModelLabel}
+                    {(liveControls.ownsChat && liveControls.props.brainModelLabel) || resolvedCurrentModelLabel}
                   </span>
                   <ChevronDown size={11.5} className="shrink-0 opacity-70" />
                 </button>
@@ -3130,8 +3102,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                               <button
                                 key={m.value}
                                 type="button"
+                                disabled={modelDisabled(m.value)}
                                 onClick={() => {
-                                  void selectModelOption(m.value);
+                                  void chooseModel(m.value);
                                   setModelPopoverOpen(false);
                                 }}
                                 className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left ${
@@ -3172,8 +3145,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                               <button
                                 key={m.value}
                                 type="button"
+                                disabled={modelDisabled(m.value)}
                                 onClick={() => {
-                                  void selectModelOption(m.value);
+                                  void chooseModel(m.value);
                                   setModelPopoverOpen(false);
                                 }}
                                 className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left ${
@@ -3336,6 +3310,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                 </AnchoredPopover>
               </div>
 
+              </>)}
+              {overflow.place('preferences', <>
               {/* 2b. Unified Cross-Runtime Execution Strategy Pill (auto -> plan -> persistent)
                   Unifies vendor-specific terminology (Claude Code Plan Mode, Codex Persistent / Continuous Run, CueMesh Autonomy) */}
               {(() => {
@@ -3511,6 +3487,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                     </div>
                 </AnchoredPopover>
               </div>
+              </>)}
             </div>
 
             <div className="dcc-composer-actions flex shrink-0 items-center gap-1">
@@ -3526,7 +3503,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                 }}>
                 <MoreHorizontal size={16} />
               </button>
-              <div className="dcc-composer-extra flex items-center gap-1" data-open={moreOpen || undefined}>
+              <div ref={overflow.extra} className="dcc-composer-extra flex items-center gap-1" data-open={moreOpen || undefined}>
                 {effectiveLayout.showComposerContextGauge && (
                   <ContextBudgetPopover
                     sessionId={activeThread?.cuemeshSessionId ?? null}
@@ -3579,6 +3556,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
 
                 <button
                   type="button"
+                  aria-pressed={voiceListening}
+                  aria-label={t('composer.micTooltip')}
+                  disabled={isLiveCallActive(livePhase)}
                   onClick={() => void dictation.toggle()}
                   onKeyDown={(event) => {
                     if (event.key === 'Escape' && dictation.cancel()) event.preventDefault();
@@ -3602,6 +3582,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                     delegates every spoken utterance into the active thread. */}
                 <button
                   type="button"
+                  disabled={voiceListening && !isLiveCallActive(livePhase)}
                   onClick={() => void toggleLiveCall()}
                   className={`relative grid h-[30px] w-[30px] place-items-center rounded-full transition-all active:scale-[0.95] ${
                     livePhase === 'connecting'

@@ -6,14 +6,20 @@
 import { create } from 'zustand';
 import {
   CueMeshLiveError,
+  LIVE_CALL_CLEANUP_TIMEOUT_MS,
+  LiveStartRecovery,
   deleteCueMeshLiveSession,
   getCueMeshLiveConfig,
+  getCueMeshLiveSession,
+  isLiveConnectionCurrent,
   interruptCueMeshLiveSession,
   postCueMeshLiveUtterance,
   startCueMeshLiveSession,
   subscribeCueMeshLiveEvents,
   updateCueMeshLiveSession,
+  withLiveDeadline,
   type CueMeshLiveEvent,
+  type CueMeshLiveOptionsReceipt,
   type CueMeshLiveInterruptResponse,
   type CueMeshLiveUtteranceResponse,
   type LiveCallConnection,
@@ -42,6 +48,11 @@ import {
   resolveRingtoneSource,
   type RingbackStyle,
 } from '@dcc-mcp/live-call/ringback';
+import {
+  createLiveOptionSync, emptyLiveOptions, sameLiveTarget,
+  type LiveCallRunOptionsSync, type LiveOptionState,
+} from './liveCallOptions';
+export type { LiveCallRunOptionsSync } from './liveCallOptions';
 import { describeLiveCallError } from '@dcc-mcp/live-call';
 import { isLiveCallActive, type LiveCallPhase, type LiveDccTarget } from '@dcc-mcp/live-call/types';
 import type { CallBinding } from '../lib/liveCallBinding';
@@ -62,7 +73,8 @@ const browserVoiceDeps: VoiceDeps = {
  */
 export interface LiveCallTransportHooks {
   voiceDeps?: VoiceDeps;
-  getLiveConfig?: typeof getCueMeshLiveConfig;
+  getLiveConfig?: () => Promise<Awaited<ReturnType<typeof getCueMeshLiveConfig>> | null>;
+  getLiveSession?: typeof getCueMeshLiveSession;
   startLiveSession?: typeof startCueMeshLiveSession;
   updateLiveSession?: typeof updateCueMeshLiveSession;
   interruptLiveSession?: typeof interruptCueMeshLiveSession;
@@ -84,6 +96,7 @@ function resolveVoiceDeps(): VoiceDeps {
 function resolveLiveClient() {
   return {
     getConfig: transportHooks?.getLiveConfig ?? getCueMeshLiveConfig,
+    getSession: transportHooks?.getLiveSession ?? getCueMeshLiveSession,
     startSession: transportHooks?.startLiveSession ?? startCueMeshLiveSession,
     updateSession: transportHooks?.updateLiveSession ?? updateCueMeshLiveSession,
     interruptSession: transportHooks?.interruptLiveSession ?? interruptCueMeshLiveSession,
@@ -106,39 +119,36 @@ function readCustomRingtone() {
   return resolveRingtoneSource(window.localStorage.getItem('dcc.ringtone'));
 }
 
-interface LiveRunOptionSnapshot {
-  model: string | null;
-  modelLabel: string | null;
-  effort: string | null;
-  permissionMode: string | null;
+type DisconnectReason =
+  | 'transport' | 'channel' | 'expired' | 'remote' | 'replaced' | 'denied'
+  | 'runtimeChanged' | 'media' | 'target' | 'diagnostics' | 'timeout' | 'start';
+
+interface DialAttempt {
+  controller: AbortController;
+  options: StartCallOptions;
+  previous: RetryContext | null;
+  recovery: LiveStartRecovery;
+  timeout?: ReturnType<typeof setTimeout>;
+  lossTimer?: ReturnType<typeof setTimeout>;
+  channelTimer?: ReturnType<typeof setTimeout>;
+  settings?: ReturnType<typeof createLiveOptionSync>;
+  agentId?: string;
+  connected: boolean;
 }
 
-const EMPTY_RUN_OPTIONS: LiveRunOptionSnapshot = {
-  model: null,
-  modelLabel: null,
-  effort: null,
-  permissionMode: null,
-};
-
-function sameRunOptions(a: LiveRunOptionSnapshot, b: LiveRunOptionSnapshot): boolean {
-  return (
-    a.model === b.model &&
-    a.modelLabel === b.modelLabel &&
-    a.effort === b.effort &&
-    a.permissionMode === b.permissionMode
-  );
+interface RetryContext {
+  options: StartCallOptions;
+  recovery: LiveStartRecovery;
+  connection?: LiveCallConnection | string;
+  callId: string | null;
+  cleanup: Promise<boolean>;
 }
 
-// Persistent non-React handles so unmounting HybridComposer across layout modes
-// never interrupts WebRTC audio, SSE streaming, or the elapsed call timer.
+// Identity is local to a dial, including the time before getUserMedia resolves.
+// A server call ID can be reused by a replacement service.
+let attempt: DialAttempt | null = null;
+let retry: RetryContext | null = null;
 let activeDial: VoiceDial | null = null;
-// Guards the whole dial/hang-up toggle. `activeDial` is only assigned after the
-// async dial resolves, so checking it alone lets two UI entries (header button
-// and composer button) each open a call that contends for the same handle.
-let callToggleInFlight = false;
-// Invalidates a pending start when hang-up cancels it, and stale environment
-// PATCH acknowledgments when a newer sync supersedes them.
-let callStartToken = 0;
 let sessionSyncToken = 0;
 // Highest sync token whose PATCH acknowledgement was actually committed. An
 // older success stays authoritative when a newer PATCH fails, while a stale
@@ -151,11 +161,6 @@ let activeEventsStop: (() => void) | null = null;
 let elapsedTimer: number | null = null;
 let ringback: Ringback | null = null;
 let persistentAudio: HTMLAudioElement | null = null;
-let desiredRunOptions: LiveRunOptionSnapshot = { ...EMPTY_RUN_OPTIONS };
-let acknowledgedRunOptions: LiveRunOptionSnapshot = { ...EMPTY_RUN_OPTIONS };
-let desiredOptionsRevision = 0;
-let confirmedOptionsRevision = 0;
-let optionsSyncInFlight = false;
 let captionBuffer = '';
 
 function ensureAudioElement(): HTMLAudioElement | null {
@@ -175,28 +180,138 @@ function stopElapsedTimer() {
   }
 }
 
-function stopLiveEvents() {
-  activeTurns = null;
-  activeEventsStop?.();
-  activeEventsStop = null;
-}
-
-function releaseCallMedia() {
+function releaseCallMedia(hangup = false) {
+  const old = attempt;
+  attempt = null;
   activeConnection = undefined;
-  stopLiveEvents();
-  stopElapsedTimer();
-  activeDial?.close();
+  activeCallId = null;
+  activeTurns = null;
+  const unsubscribe = activeEventsStop;
+  activeEventsStop = null;
+  const dial = activeDial;
   activeDial = null;
+  clearTimeout(old?.timeout);
+  clearTimeout(old?.lossTimer);
+  clearTimeout(old?.channelTimer);
+  stopElapsedTimer();
+  sessionSyncToken = confirmedSessionSyncToken = 0;
+  captionBuffer = '';
+  // Invalidate all callbacks before closing a channel that can synchronously
+  // signal its own closure. A failed unsubscribe cannot retain the microphone.
+  if (hangup) dial?.sendEvent(closeCallEvent());
+  old?.controller.abort();
+  dial?.close();
+  try { unsubscribe?.(); } catch { /* Stream already detached. */ }
   ringback?.stop();
   if (persistentAudio) {
+    persistentAudio.pause?.();
     persistentAudio.srcObject = null;
-    persistentAudio.muted = false;
+    persistentAudio = null;
   }
+}
+
+async function cleanupRemote(callId: string, connection?: LiveCallConnection | string) {
+  try {
+    await withLiveDeadline(resolveLiveClient().deleteSession(callId, connection), LIVE_CALL_CLEANUP_TIMEOUT_MS);
+    logTelemetry({ category: 'live-call', action: 'live.cleanup', ok: true });
+    return true;
+  } catch (error) {
+    logTelemetry({
+      category: 'live-call', action: 'live.cleanup', ok: false,
+      meta: { outcome: error instanceof CueMeshLiveError && error.code === 'timeout' ? 'timeout' : 'failed' },
+    });
+    return false;
+  }
+}
+
+function closeReason(reason: unknown): DisconnectReason {
+  if (typeof reason !== 'string') return 'remote';
+  if (/expir|time.?limit/i.test(reason)) return 'expired';
+  if (/replac/i.test(reason)) return 'replaced';
+  if (/transport|network|disconnected/i.test(reason)) return 'transport';
+  if (/unauthori[sz]ed|denied|forbidden/i.test(reason)) return 'denied';
+  return 'remote';
+}
+
+function serviceFailure(cause: unknown): DisconnectReason | undefined {
+  if (!(cause instanceof CueMeshLiveError)) return;
+  if (cause.code === 'runtime_changed') return 'runtimeChanged';
+  if (cause.code.startsWith('dcc_target') || cause.code === 'instance_unavailable') return 'target';
+  if (cause.code === 'dcc_live_unsupported' || cause.code === 'unknown-slug') return 'diagnostics';
+  if (cause.status === 410 || (cause.status === 404 && cause.code === 'not_found')) return 'expired';
+  if (cause.status === 401 || cause.status === 403) return 'denied';
+  if (cause.code === 'runtime_unreachable') return 'transport';
+  if (cause.code === 'timeout') return 'timeout';
+}
+
+function disconnect(reason: DisconnectReason, remoteClosed = false, message?: string) {
+  if (!attempt) return;
+  const state = useLiveCallStore.getState();
+  const callId = activeCallId;
+  const { options, connected, agentId, previous, recovery } = attempt;
+  const connection = activeConnection ?? recovery.connection;
+  const sessionId = state.activeSessionId ?? options.sessionId;
+  const saved: StartCallOptions = {
+    ...options, sessionId, agentId: agentId ?? options.agentId,
+    ...(callId && {
+      model: state.activeModel, modelLabel: state.activeModelLabel,
+      effort: state.activeEffort, permissionMode: state.activePermissionMode,
+      voice: state.voice, voiceModel: state.voiceModel,
+    }),
+  };
+  releaseCallMedia();
+  logTelemetry({
+    category: 'live-call', action: connected ? 'live.disconnect' : 'live.connect', ok: false,
+    meta: { reason, remoteClosed },
+  });
+  const cleanup = callId && !remoteClosed ? cleanupRemote(callId, connection) : Promise.resolve(true);
+  if (!callId || remoteClosed) {
+    logTelemetry({ category: 'live-call', action: 'live.cleanup', ok: true, meta: { outcome: 'local' } });
+  }
+  // A failed redial owns no new call. Keep the last receipt and its original
+  // cleanup result separate from the media we just released.
+  retry = !callId && previous
+    ? { ...previous, connection: previous.connection ?? connection }
+    : { options: saved, connection, callId, cleanup, recovery };
+  useLiveCallStore.setState({
+    ...idleCall,
+    phase: remoteClosed ? 'ended' : 'error',
+    caption: message || i18n.t(`liveCall.disconnect.${reason}`),
+    retrySessionId: sessionId || null,
+  });
+}
+
+function terminalFailure(cause: unknown) {
+  const reason = serviceFailure(cause);
+  if (reason !== 'expired' && reason !== 'runtimeChanged' && reason !== 'target') return false;
+  disconnect(reason, reason !== 'target');
+  return true;
+}
+
+function installOptionSync(owner: DialAttempt, callId: string, sessionId: string, receipt?: CueMeshLiveOptionsReceipt) {
+  const connection = activeConnection;
+  const target = owner.options.binding?.dccTarget;
+  const current = () => attempt === owner && activeCallId === callId &&
+    useLiveCallStore.getState().activeSessionId === sessionId;
+  const settings: ReturnType<typeof createLiveOptionSync> = createLiveOptionSync({
+    callId, sessionId, target, agentId: owner.agentId, signal: owner.controller.signal,
+    modelRevision: receipt?.modelRevision,
+    current: () => current() && owner.settings === settings,
+    state: useLiveCallStore.getState,
+    publish: useLiveCallStore.setState,
+    patch: ({ model, effort, permissionMode, expectedModelRevision }) =>
+      resolveLiveClient().updateSession(callId, { model, effort, permissionMode, expectedModelRevision }, connection),
+    read: () => resolveLiveClient().getSession(callId, connection),
+    terminal: terminalFailure,
+  }, receipt?.revision);
+  owner.settings = settings;
 }
 
 function startElapsedTimer() {
   if (elapsedTimer !== null || typeof window === 'undefined') return;
+  const owner = attempt;
   elapsedTimer = window.setInterval(() => {
+    if (attempt !== owner) return;
     useLiveCallStore.setState((s) =>
       s.phase === 'live' || s.phase === 'thinking' ? { elapsedSec: s.elapsedSec + 1 } : s,
     );
@@ -216,14 +331,6 @@ export interface StartCallOptions {
   effort?: string | null;
   permissionMode?: string | null;
   channelNotOpenMessage?: string;
-}
-
-export interface LiveCallRunOptionsSync {
-  sessionId?: string | null;
-  model?: string | null;
-  modelLabel?: string | null;
-  effort?: string | null;
-  permissionMode?: string | null;
 }
 
 export interface LiveCallEnvironmentSync {
@@ -276,7 +383,11 @@ function interruptFailure(cause: unknown): LiveInterruptStatus {
   return 'unconfirmed';
 }
 
-interface LiveCallStoreState {
+interface LiveCallStoreState extends LiveOptionState {
+  activeAgentId: string | null;
+  retrySessionId: string | null;
+  retryCall: (options?: LiveCallRunOptionsSync) => Promise<void>;
+  dismissDisconnect: () => void;
   phase: LiveCallPhase;
   interruptStatus: LiveInterruptStatus;
   playbackReady: boolean;
@@ -294,10 +405,6 @@ interface LiveCallStoreState {
   provider: string | null;
   voice: string | null;
   voiceModel: string | null;
-  activeModel: string | null;
-  activeModelLabel: string | null;
-  activeEffort: string | null;
-  activePermissionMode: string | null;
   heard: string;
   caption: string;
   progressLabel: string;
@@ -630,24 +737,34 @@ function submitUtterance(text: string, utteranceId: string) {
   const callId = activeCallId;
   const turns = activeTurns;
   if (!text || !callId || !turns) return;
+  if (attempt?.options.binding?.targetAvailable?.() === false) {
+    disconnect('target');
+    return;
+  }
   const isCurrent = turns.beginUtterance();
+  const enteredThinking = useLiveCallStore.getState().phase === 'live';
   appendUserTranscriptTurn(text);
   useLiveCallStore.setState((s) => ({
     phase: s.phase === 'live' ? 'thinking' : s.phase,
   }));
-  const targetOpts = desiredRunOptions;
+  // An explicit override here would rewrite the server's run model, racing
+  // another client's selection and even undoing changes made by voice.
   void resolveLiveClient().postUtterance(callId, {
     text,
     utteranceId,
     final: true,
-    model: targetOpts.model,
-    effort: targetOpts.effort,
-    permissionMode: targetOpts.permissionMode,
   }, turns.connection).then((ack) => {
-    // Spoken stop is already handled by CueMesh. A second interrupt could hit the next turn.
-    if (isCurrent()) turns.spokenStop(ack);
-  }).catch(() => {
     if (!isCurrent()) return;
+    // A model control does not create a task and will never send a terminal reply.
+    if (ack.accepted && ack.control === 'model' && !ack.runId && enteredThinking) {
+      const state = useLiveCallStore.getState();
+      if (state.phase === 'thinking' && !state.progressLabel) useLiveCallStore.setState({ phase: 'live' });
+      return;
+    }
+    // Spoken stop is already handled by CueMesh. A second interrupt could hit the next turn.
+    turns.spokenStop(ack);
+  }).catch((cause) => {
+    if (!isCurrent() || terminalFailure(cause)) return;
     // A lost POST response does not end the call. A replayed event can still confirm it.
     useLiveCallStore.setState((state) => ({
       phase: state.progressLabel ? state.phase : 'live',
@@ -656,10 +773,13 @@ function submitUtterance(text: string, utteranceId: string) {
   });
 }
 
-export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
-  phase: 'idle',
-  interruptStatus: 'ready',
+const idleCall = {
+  ...emptyLiveOptions,
+  phase: 'idle' as const,
+  interruptStatus: 'ready' as const,
+  activeAgentId: null,
   activeSessionId: null,
+  retrySessionId: null,
   activeDccTarget: null,
   activeEnvironmentLabel: null,
   activeProjectDir: null,
@@ -673,125 +793,32 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   provider: null,
   voice: null,
   voiceModel: null,
-  activeModel: null,
-  activeModelLabel: null,
-  activeEffort: null,
-  activePermissionMode: null,
   heard: '',
   caption: '',
   progressLabel: '',
   transcriptTurns: [],
   lastHangupSummary: null,
   audioStream: null,
-  ringbackStyle: readSavedRingback(),
   elapsedSec: 0,
+};
+
+export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
+  ...idleCall,
+  ringbackStyle: readSavedRingback(),
 
   syncRunOptions: async (options) => {
-    const current = get();
-    if (current.activeDccTarget && (!current.activeSessionId || current.activeSessionId !== options.sessionId)) return;
-    const nextModel =
-      options.model && options.model.trim() && options.model.trim().toLowerCase() !== 'default'
-        ? options.model.trim()
-        : null;
-    const nextLabel = options.modelLabel?.trim() || nextModel;
-    const nextEffort = options.effort?.trim() || null;
-    const nextPerm = options.permissionMode?.trim() || null;
-    const nextOpts: LiveRunOptionSnapshot = {
-      model: nextModel,
-      modelLabel: nextLabel,
-      effort: nextEffort,
-      permissionMode: nextPerm,
-    };
-    if (
-      sameRunOptions(desiredRunOptions, nextOpts) &&
-      confirmedOptionsRevision === desiredOptionsRevision
-    ) {
-      return;
-    }
-    desiredRunOptions = nextOpts;
-    desiredOptionsRevision += 1;
-
-    if (!activeCallId) {
-      acknowledgedRunOptions = nextOpts;
-      confirmedOptionsRevision = desiredOptionsRevision;
-      set({
-        activeModel: nextModel,
-        activeModelLabel: nextLabel,
-        activeEffort: nextEffort,
-        activePermissionMode: nextPerm,
-      });
-      return;
-    }
-
-    if (optionsSyncInFlight) return;
-    optionsSyncInFlight = true;
-    try {
-      while (activeCallId && confirmedOptionsRevision < desiredOptionsRevision) {
-        const targetRev = desiredOptionsRevision;
-        const targetOpts = { ...desiredRunOptions };
-        const callId = activeCallId;
-        try {
-          const ack = await resolveLiveClient().updateSession(callId, {
-            model: targetOpts.model ?? 'default',
-            effort: targetOpts.effort,
-            permissionMode: targetOpts.permissionMode,
-          }, activeConnection);
-          if (activeCallId !== callId) break;
-          confirmedOptionsRevision = Math.max(confirmedOptionsRevision, targetRev);
-          const resolvedModel =
-            ack && typeof ack.model === 'string' && ack.model.trim() ? ack.model.trim() : targetOpts.model;
-          const resolvedEffort =
-            ack && typeof ack.effort === 'string' && ack.effort.trim() ? ack.effort.trim() : targetOpts.effort;
-          const resolvedPerm =
-            ack && typeof ack.permissionMode === 'string' && ack.permissionMode.trim()
-              ? ack.permissionMode.trim()
-              : targetOpts.permissionMode;
-          const confirmed: LiveRunOptionSnapshot = {
-            model: resolvedModel,
-            modelLabel:
-              targetOpts.modelLabel && resolvedModel === targetOpts.model
-                ? targetOpts.modelLabel
-                : resolvedModel,
-            effort: resolvedEffort,
-            permissionMode: resolvedPerm,
-          };
-          acknowledgedRunOptions = confirmed;
-          if (targetRev === desiredOptionsRevision) {
-            set({
-              activeModel: confirmed.model,
-              activeModelLabel: confirmed.modelLabel,
-              activeEffort: confirmed.effort,
-              activePermissionMode: confirmed.permissionMode,
-            });
-          }
-        } catch (cause) {
-          if (activeCallId !== callId) break;
-          // Restore call bar display to the last server-confirmed options and surface the error,
-          // while leaving `confirmedOptionsRevision < desiredOptionsRevision` so retrying works.
-          set({
-            activeModel: acknowledgedRunOptions.model,
-            activeModelLabel: acknowledgedRunOptions.modelLabel,
-            activeEffort: acknowledgedRunOptions.effort,
-            activePermissionMode: acknowledgedRunOptions.permissionMode,
-            caption: describeLiveCallError(cause),
-          });
-          break;
-        }
-      }
-    } finally {
-      optionsSyncInFlight = false;
-    }
+    await attempt?.settings?.sync(options);
   },
 
   syncEnvironmentContext: async (env) => {
     const prev = get();
     // A bound call stays on its admitted conversation across view and DCC changes.
-    if (prev.activeDccTarget) return;
+    if (prev.activeDccTarget || !isLiveCallActive(prev.phase)) return;
     const callId = activeCallId;
     const turns = activeTurns;
     // A sidebar selection while dialing, or a draft without an admitted
     // session, cannot supply the identity of an existing call.
-    if (!callId && callToggleInFlight) return;
+    if (!callId && attempt) return;
     const requested = env.sessionId?.trim();
     const target = requested && !isDraftThreadId(requested) ? requested : null;
     if (callId && env.sessionId !== undefined && !target) return;
@@ -812,8 +839,22 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
 
     if (!changed && !env.context) return;
 
-    const commit = () => {
+    const commit = (receipt?: CueMeshLiveOptionsReceipt) => {
+      const switched = prev.activeSessionId !== nextSessionId;
+      if (switched && attempt && callId && nextSessionId) {
+        attempt.agentId = receipt?.agentId;
+        installOptionSync(attempt, callId, nextSessionId, receipt);
+      }
       set({
+        ...(switched && {
+          ...emptyLiveOptions,
+          activeAgentId: receipt?.agentId ?? null,
+          liveModelRevision: receipt?.modelRevision ?? null,
+          activeModel: receipt?.model ?? null,
+          activeModelLabel: receipt?.model ?? null,
+          activeEffort: receipt?.effort ?? null,
+          activePermissionMode: receipt?.permissionMode ?? null,
+        }),
         activeSessionId: nextSessionId,
         activeEnvironmentLabel: nextLabel,
         activeProjectDir: nextProjectDir,
@@ -823,14 +864,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       logTelemetry({
         category: 'live-call',
         action: 'live.environment.switched',
-        meta: {
-          callId,
-          sessionId: nextSessionId,
-          environmentLabel: nextLabel,
-          projectDir: nextProjectDir,
-          dccApp: nextDccApp,
-          railView: nextRailView,
-        },
+        meta: { switched },
       });
     };
     if (!callId) return commit();
@@ -847,10 +881,10 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     ].filter(Boolean);
 
     try {
-      const ack = await resolveLiveClient().updateSession(callId, {
+      const ack = await withLiveDeadline(resolveLiveClient().updateSession(callId, {
         sessionId: nextSessionId,
         context: contextParts.join(' · ') || undefined,
-      }, turns.connection);
+      }, turns.connection), 8000, attempt?.controller.signal);
       if (!isCurrent()) return;
       // Options-only servers return HTTP 200 and the original session.
       // Only a matching receipt may advance the confirmed revision.
@@ -858,19 +892,16 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         throw new CueMeshLiveError('session_unconfirmed', 'Voice session change was not confirmed.', 0);
       }
       confirmedSessionSyncToken = token;
-      commit();
+      commit(ack);
     } catch (cause) {
-      if (!isCurrent()) return;
+      if (!isCurrent() || terminalFailure(cause)) return;
       // Non-fatal: older CueMesh backends may not accept sessionId/context on PATCH.
       // Keep the last confirmed identity; a later environment change retries.
       logTelemetry({
         category: 'live-call',
         level: 'warn',
         action: 'live.environment.sync_fallback',
-        meta: {
-          callId,
-          error: cause instanceof Error ? cause.message : String(cause),
-        },
+        meta: { status: cause instanceof CueMeshLiveError ? cause.status : 0 },
       });
     }
   },
@@ -881,10 +912,13 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   },
 
   hangUp: async () => {
-    // Invalidate any in-flight start. Resources that arrive after cancellation
-    // are closed by toggleCall's cancellation checks instead of opening a call
-    // the user already asked to stop.
-    callStartToken += 1;
+    retry?.recovery.discard();
+    attempt?.recovery.discard();
+    retry = null;
+    if (!isLiveCallActive(get().phase)) {
+      if (get().phase !== 'idle') set(idleCall);
+      return;
+    }
     const beforeHangup = get();
     const userTurns = beforeHangup.transcriptTurns.filter((turn) => turn.role === 'user');
     const assistantTurns = beforeHangup.transcriptTurns.filter((turn) => turn.role === 'assistant');
@@ -906,101 +940,87 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     logTelemetry({
       category: 'live-call',
       action: 'live.hangup',
-      meta: { callId: activeCallId, elapsedSec: get().elapsedSec },
+      meta: { elapsedSec: get().elapsedSec },
     });
-    activeDial?.sendEvent(closeCallEvent());
     const connection = activeConnection;
-    releaseCallMedia();
     const callId = activeCallId;
-    activeCallId = null;
-    desiredRunOptions = { ...EMPTY_RUN_OPTIONS };
-    acknowledgedRunOptions = { ...EMPTY_RUN_OPTIONS };
-    desiredOptionsRevision = 0;
-    confirmedOptionsRevision = 0;
-    optionsSyncInFlight = false;
-    sessionSyncToken = 0;
-    confirmedSessionSyncToken = 0;
+    releaseCallMedia(true);
     playUiSound('call-end');
-    captionBuffer = '';
-    set({
-      phase: 'idle',
-      interruptStatus: 'ready',
-      activeSessionId: null,
-      activeDccTarget: null,
-      activeEnvironmentLabel: null,
-      activeProjectDir: null,
-      activeDccApp: null,
-      activeRailView: null,
-      muted: false,
-      speakerMuted: false,
-      expanded: false,
-      provider: null,
-      voice: null,
-      voiceModel: null,
-      heard: '',
-      caption: '',
-      progressLabel: '',
-      transcriptTurns: [],
-      lastHangupSummary: hangupSummary,
-      audioStream: null,
-      elapsedSec: 0,
-    });
-    if (callId) {
-      await resolveLiveClient().deleteSession(callId, connection);
+    set({ ...idleCall, lastHangupSummary: hangupSummary });
+    if (callId) await cleanupRemote(callId, connection);
+  },
+
+  dismissDisconnect: () => {
+    if (!retry || attempt) return;
+    retry.recovery.discard();
+    retry = null;
+    set(idleCall);
+  },
+
+  retryCall: async (options) => {
+    if (!retry || attempt) return;
+    const saved = retry.options;
+    if (options && options.sessionId !== saved.sessionId) return;
+    if (saved.binding && !saved.binding.stillCurrent(saved.sessionId)) {
+      set({ caption: i18n.t('chat.dccTargetUnavailable') });
+      return;
     }
+    await get().toggleCall({ ...saved, ...options });
   },
 
   dismissHangupSummary: () => set({ lastHangupSummary: null }),
 
   toggleCall: async (options = {}) => {
-    const binding = options.binding;
-    if (binding && (callToggleInFlight || activeDial || isLiveCallActive(get().phase))) return;
+    if (attempt || isLiveCallActive(get().phase)) return;
+    const { binding } = options;
+    const dccTarget = binding?.dccTarget && { ...binding.dccTarget };
+    const previous = retry && retry.options.sessionId === options.sessionId ? retry : null;
+    const sameConnection = !previous || isLiveConnectionCurrent(previous.connection);
+    if (previous && (!sameConnection ||
+        (previous.recovery.connection && (previous.options.agentId ?? null) !== (options.agentId ?? null)) ||
+        !sameLiveTarget(previous.options.binding?.dccTarget, dccTarget) ||
+        previous.options.binding?.stillCurrent(options.sessionId) === false)) {
+      set({ caption: i18n.t(!sameConnection
+        ? 'liveCall.disconnect.runtimeChanged' : 'chat.dccTargetUnavailable') });
+      return;
+    }
     if (binding && !binding.stillCurrent(options.sessionId)) {
       throw new Error(i18n.t('chat.dccTargetUnavailable'));
     }
-    const dccTarget = binding?.dccTarget && { ...binding.dccTarget };
-    // Hang-up must never be blocked by an in-flight start: the user must be
-    // able to stop a call that is still dialing. Check `activeDial` first, then
-    // serialize only duplicate starts while the dial is still pending.
-    if (activeDial) {
-      try {
-        await get().hangUp();
-      } finally {
-        callToggleInFlight = false;
-      }
-      return;
-    }
-    // Both the header and the composer entry call this action, and `activeDial`
-    // stays null until the async dial resolves, so a per-component busy flag
-    // cannot stop the other entry from opening a second contending call.
-    if (callToggleInFlight) return;
-    callToggleInFlight = true;
-    const startToken = callStartToken;
-    const cancelled = () => startToken !== callStartToken;
-
+    if (!previous) retry?.recovery.discard();
+    const owner: DialAttempt = {
+      controller: new AbortController(),
+      recovery: previous?.recovery ?? new LiveStartRecovery(),
+      options: { ...options, binding: binding && { ...binding, dccTarget } },
+      previous,
+      connected: false,
+    };
+    attempt = owner;
+    retry = null;
+    const { signal } = owner.controller;
+    const cancelled = () => attempt !== owner;
+    const fail = (reason: DisconnectReason, remoteClosed = false, message?: string) => {
+      if (!cancelled()) disconnect(reason, remoteClosed, message);
+    };
     const customTone = readCustomRingtone();
     const style = get().ringbackStyle;
     const input = createLiveInput();
-    captionBuffer = '';
-    stopElapsedTimer();
-    set({
-      phase: 'connecting',
-      provider: null,
-      playback: initialPlayback,
-      playbackReady: false,
-      activeSessionId: null,
-      activeDccTarget: dccTarget ?? null,
-      activeEnvironmentLabel: null,
-      activeProjectDir: null,
-      activeDccApp: null,
-      activeRailView: null,
-      interruptStatus: 'ready',
-      heard: '',
-      caption: '',
-      transcriptTurns: [],
-      lastHangupSummary: null,
-      elapsedSec: 0,
-    });
+    set({ ...idleCall, phase: 'connecting', activeDccTarget: dccTarget ?? null });
+    logTelemetry({ category: 'live-call', action: previous ? 'live.retry' : 'live.dial' });
+
+    const connected = () => {
+      if (cancelled()) return;
+      clearTimeout(owner.lossTimer);
+      owner.lossTimer = undefined;
+      if (owner.connected || !activeCallId) return;
+      owner.connected = true;
+      clearTimeout(owner.timeout);
+      ringback?.stop();
+      startElapsedTimer();
+      playUiSound('call-connect');
+      logTelemetry({ category: 'live-call', action: 'live.connect', ok: true, meta: { retry: !!previous } });
+      if (get().phase === 'connecting') set({ phase: 'live' });
+    };
 
     try {
       ringback ??= new Ringback(browserRingbackDeps());
@@ -1011,7 +1031,12 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     }
 
     try {
-      const dialed = await dialVoiceCall(resolveVoiceDeps(), {
+      if (cancelled()) return;
+      const dialed = await withLiveDeadline(dialVoiceCall(resolveVoiceDeps(), {
+        signal,
+        onMediaEnded: () => fail('media'),
+        onEventsChannelClosed: () => fail('channel'),
+        onEventsChannelOpen: () => clearTimeout(owner.channelTimer),
         onRemoteTrack: (track) => {
           if (cancelled()) return;
           const el = ensureAudioElement();
@@ -1022,11 +1047,12 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           el.muted = get().speakerMuted || get().playback.skipped;
           void el.play().then(() => {
             if (!cancelled() && el.srcObject === stream) set({ playbackReady: true });
-          }).catch(() => undefined);
+          }).catch(() => {
+            if (el.srcObject === stream) fail('media');
+          });
         },
         onRealtimeEvent: (event) => {
-          if (cancelled() || (activeCallId && !activeTurns)) return;
-          console.debug('[live-call] frame', event);
+          if (cancelled()) return;
           if (get().provider === 'openai') {
             const previous = get().playback;
             const playback = updatePlayback(previous, event);
@@ -1051,39 +1077,23 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
             appendAssistantTranscriptDelta(mapped.delta);
             return;
           }
-          if (mapped.kind === 'closed') {
-            stopLiveEvents();
-            ringback?.stop();
-            stopElapsedTimer();
-            set({ phase: 'ended', interruptStatus: 'ready' });
-            return;
-          }
-          if (mapped.kind === 'error') {
-            stopLiveEvents();
-            ringback?.stop();
-            stopElapsedTimer();
-            set({ phase: 'error', interruptStatus: 'ready', caption: mapped.message });
-          }
+          if (mapped.kind === 'closed') fail(closeReason(mapped.reason));
+          if (mapped.kind === 'error') fail(closeReason(mapped.message), false, mapped.message);
         },
         onConnectionState: (state) => {
-          if (cancelled() || (activeCallId && !activeTurns)) return;
+          if (cancelled()) return;
           if (state === 'connected') {
-            ringback?.stop();
-            startElapsedTimer();
-            set({ phase: 'live' });
-          } else if (state === 'failed') {
-            stopLiveEvents();
-            ringback?.stop();
-            stopElapsedTimer();
-            set({ phase: 'error', interruptStatus: 'ready' });
-          } else if (state === 'closed') {
-            stopLiveEvents();
-            ringback?.stop();
-            stopElapsedTimer();
-            set({ phase: 'ended', interruptStatus: 'ready' });
+            clearTimeout(owner.lossTimer);
+            owner.lossTimer = undefined;
+            if (activeEventsStop) connected();
+          } else if (state === 'disconnected') {
+            // ICE may recover on its own after a short network change.
+            owner.lossTimer ??= setTimeout(() => fail('transport'), 4000);
+          } else if (state === 'failed' || state === 'closed') {
+            fail('transport');
           }
         },
-      });
+      }), 30_000, signal);
 
       if (cancelled()) {
         // Hang-up arrived while dialing: close the mic/peer that arrived late.
@@ -1092,33 +1102,70 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       }
 
       activeDial = dialed;
+      dialed.setMuted(get().muted);
       set({ audioStream: dialed.stream as unknown as MediaStream });
 
-      const liveCfg = await resolveLiveClient().getConfig().catch(() => null);
-      if (cancelled()) {
-        dialed.close();
-        return;
-      }
+      const liveCfg = await withLiveDeadline(resolveLiveClient().getConfig(), 3000, signal).catch(cause => {
+        // An offline retry must not displace an unresolved offer. Older servers may lack config.
+        if (!owner.recovery.connection || (cause instanceof CueMeshLiveError &&
+            [404, 405, 501].includes(cause.status))) return null;
+        throw cause instanceof CueMeshLiveError ? cause
+          : new CueMeshLiveError('runtime_unreachable', 'Voice service is unavailable.', 0);
+      });
+      if (cancelled()) return;
       const requestedModel =
         options.model && options.model.trim() && options.model.trim().toLowerCase() !== 'default'
           ? options.model.trim()
           : null;
-      const effectiveModel = (dccTarget && requestedModel) || liveCfg?.execution_model?.trim() || requestedModel;
+      const effectiveModel = requestedModel || liveCfg?.execution_model?.trim() || null;
       const requestedLabel =
         effectiveModel && effectiveModel === requestedModel
           ? options.modelLabel?.trim() || effectiveModel
           : effectiveModel;
-      const effectiveEffort = liveCfg?.execution_effort?.trim() || options.effort?.trim() || null;
+      const effectiveEffort = options.effort?.trim() || liveCfg?.execution_effort?.trim() || null;
       const requestedPerm = options.permissionMode?.trim() || null;
       const effectiveVoice = options.voice?.trim() || liveCfg?.voice?.trim() || null;
       const effectiveVoiceModel = options.voiceModel?.trim() || liveCfg?.voice_model?.trim() || null;
 
       const safeSessionId = isDraftThreadId(options.sessionId) ? null : (options.sessionId ?? null);
-      if (binding && !binding.stillCurrent(safeSessionId)) {
-        throw new Error(i18n.t('chat.dccTargetUnavailable'));
+      let previousCallId: string | undefined;
+      if (previous?.callId && !(await previous.cleanup)) {
+        if (cancelled()) return;
+        // Reconfirm the receipt before asking the client to retire this ID.
+        try {
+          const old = await withLiveDeadline(
+            resolveLiveClient().getSession(previous.callId, previous.connection), 3000, signal,
+          );
+          const owned = !!safeSessionId && old.callId === previous.callId && old.sessionId === safeSessionId &&
+            sameLiveTarget(dccTarget, old.dccTarget) && old.agentId === previous.options.agentId;
+          if (!owned) previous.callId = null;
+          else if (old.agentId === options.agentId) previousCallId = old.callId;
+        } catch (cause) {
+          // Preserve the receipt across transport errors, but never reuse a
+          // missing call ID or one that returned a contradictory identity.
+          if (serviceFailure(cause) === 'expired' ||
+              (cause instanceof CueMeshLiveError && cause.code === 'session_unconfirmed')) {
+            previous.callId = null;
+          }
+        }
       }
-      const started = await resolveLiveClient().startSession({
+      if (cancelled()) return;
+      if (binding && !binding.stillCurrent(safeSessionId)) {
+        fail('target');
+        return;
+      }
+      if (previous && !isLiveConnectionCurrent(previous.connection)) {
+        fail('runtimeChanged', true);
+        return;
+      }
+      logTelemetry({ category: 'live-call', action: previous ? 'live.retry.dispatch' : 'live.dial.dispatch',
+        meta: { bound: !!dccTarget, scopedCleanup: !!previousCallId } });
+      const start = resolveLiveClient().startSession({
         sdp: dialed.offerSdp,
+        signal,
+        recovery: owner.recovery,
+        stillCurrent: () => !cancelled() && binding?.stillCurrent(safeSessionId) !== false &&
+          sameLiveTarget(dccTarget, binding?.dccTarget) && (!dccTarget || binding?.targetAvailable?.() !== false),
         ...(dccTarget && { dccTarget }),
         sessionId: safeSessionId,
         agentId: options.agentId ?? null,
@@ -1127,77 +1174,63 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         provider: 'auto',
         source: 'desktop',
         context: options.context ?? null,
-        replaceExisting: !binding,
+        replaceExisting: !!previousCallId,
+        previousCallId,
         model: effectiveModel,
         effort: effectiveEffort,
         permissionMode: requestedPerm,
       });
 
-      if (cancelled()) {
-        // A backend session was created after cancellation; release it so it
-        // does not linger. Hang-up already cleared local state.
-        if (started?.callId) void resolveLiveClient().deleteSession(started.callId, started.connection ?? started.origin);
-        dialed.close();
+      // The native HTTP bridge may finish long after cancellation. Dispose
+      // its owned receipt without letting it touch a subsequent dial.
+      const started = await withLiveDeadline(start.then((receipt) => {
+        if (!receipt.callId || !receipt.sessionId || (safeSessionId && receipt.sessionId !== safeSessionId) ||
+            (options.agentId && receipt.agentId && options.agentId !== receipt.agentId)) {
+          throw new CueMeshLiveError('session_unconfirmed', 'The voice conversation was not confirmed.', 0);
+        }
+        const connection = receipt.connection ?? receipt.origin;
+        if (cancelled()) {
+          if (receipt.callId !== activeCallId && sameLiveTarget(dccTarget, receipt.dccTarget) &&
+              (!options.agentId || receipt.agentId === options.agentId)) void cleanupRemote(receipt.callId, connection);
+        } else {
+          // Take ownership before the next microtask. Hang-up can run between
+          // the receipt callback and the continuation of the bounded wait.
+          activeCallId = receipt.callId;
+          activeConnection = connection;
+          owner.previous = null;
+        }
+        return receipt;
+      }), 45_000, signal);
+      if (cancelled()) return;
+      if (!sameLiveTarget(dccTarget, started.dccTarget) || binding?.stillCurrent(safeSessionId) === false) {
+        fail('target');
         return;
       }
-
-      if (binding && !binding.stillCurrent(safeSessionId)) {
-        if (started.callId && started.sessionId === safeSessionId) {
-          void resolveLiveClient().deleteSession(started.callId, started.connection ?? started.origin);
-        }
-        throw new Error(i18n.t('chat.dccTargetUnavailable'));
-      }
-      activeCallId = started.callId;
-      activeConnection = started.connection ?? started.origin;
+      owner.agentId = started.agentId ?? options.agentId ?? undefined;
       const turns = createLiveTurns(started.callId, activeConnection);
       activeTurns = turns;
-      const resolvedModel = started.model ?? effectiveModel;
-      const resolvedLabel =
-        requestedLabel && resolvedModel === effectiveModel ? requestedLabel : resolvedModel;
-      const resolvedEffort = started.effort ?? effectiveEffort;
-      const initialOpts: LiveRunOptionSnapshot = {
-        model: resolvedModel,
-        modelLabel: resolvedLabel,
-        effort: resolvedEffort,
-        permissionMode: requestedPerm,
-      };
-      desiredRunOptions = initialOpts;
-      acknowledgedRunOptions = initialOpts;
-      desiredOptionsRevision = 0;
-      confirmedOptionsRevision = 0;
-      optionsSyncInFlight = false;
+      const resolvedModel = started.model === undefined ? effectiveModel : started.model;
+      const resolvedLabel = resolvedModel === effectiveModel ? requestedLabel : resolvedModel;
+      installOptionSync(owner, started.callId, started.sessionId, started);
       set({
         provider: started.provider,
-        playback: initialPlayback,
         voice: started.voice ?? null,
         voiceModel: started.voiceModel ?? null,
-        activeSessionId: started.sessionId || options.sessionId || null,
+        activeAgentId: owner.agentId ?? null,
+        activeSessionId: started.sessionId,
+        liveModelRevision: started.modelRevision ?? null,
         activeModel: resolvedModel,
         activeModelLabel: resolvedLabel,
-        activeEffort: resolvedEffort,
-        activePermissionMode: requestedPerm,
-        progressLabel: '',
-      });
-      console.info('[live-call] connected', {
-        callId: started.callId,
-        sessionId: started.sessionId,
-        agentId: started.agentId,
-        provider: started.provider,
-        voice: started.voice,
-        voiceModel: started.voiceModel,
-        model: resolvedModel,
-        contextReceipt: started.contextReceipt,
+        activeEffort: started.effort ?? effectiveEffort,
+        activePermissionMode: started.permissionMode ?? requestedPerm,
       });
 
-      await dialed.applyAnswer(started.sdp);
-      if (cancelled()) {
-        dialed.close();
+      await withLiveDeadline(dialed.applyAnswer(started.sdp), 15_000, signal);
+      if (cancelled()) return;
+      if (binding?.stillCurrent(safeSessionId) === false) {
+        fail('target');
         return;
       }
-      ringback?.stop();
-      startElapsedTimer();
-      playUiSound('call-connect');
-      set({ phase: 'live' });
 
       const pushOpenAiRealtimeUpdate = (text: string, speakNow: boolean) => {
         if (started.provider !== 'openai' || !activeDial || !text.trim()) return;
@@ -1211,19 +1244,33 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         }
       };
 
-      const endFromService = () => {
-        // The service already closed the call. Release local resources without a second DELETE.
-        callStartToken++;
-        releaseCallMedia();
-        activeCallId = null;
-        set({
-          phase: 'ended', interruptStatus: 'ready', audioStream: null, muted: false, speakerMuted: false,
-          activeSessionId: null, activeDccTarget: null, activeModel: null, activeModelLabel: null, progressLabel: '',
-        });
-      };
-
-      activeEventsStop = resolveLiveClient().subscribeEvents(started.callId, (ev) => {
-        if (activeTurns !== turns || !turns.accept(ev)) return;
+      const stop = resolveLiveClient().subscribeEvents(started.callId, (ev) => {
+        if (cancelled() || activeTurns !== turns ||
+            (ev.data.callId != null && ev.data.callId !== started.callId) ||
+            (ev.data.sessionId != null && ev.data.sessionId !== get().activeSessionId)) return;
+        if (ev.event === 'live.closed') {
+          fail(closeReason(ev.data.reason), true);
+          return;
+        }
+        if (ev.data.dccTarget != null && !sameLiveTarget(dccTarget, ev.data.dccTarget)) {
+          fail('target');
+          return;
+        }
+        if (ev.event === 'live.options.updated' || ev.event === 'live.options.rejected' || ev.event === 'live.run.model') {
+          owner.settings?.event(ev);
+          return;
+        }
+        if (dccTarget && ev.event === 'live.transcript.done' && binding?.targetAvailable?.() === false) {
+          fail('target');
+          return;
+        }
+        if (ev.event === 'live.transcript.rejected') {
+          if (ev.data.code === 'dcc_target_changed' || ev.data.code === 'instance_unavailable') fail('target');
+          else if (ev.data.code === 'not_found') fail('expired', true);
+          else set({ phase: 'live', caption: i18n.t('liveCall.utteranceFailed'), progressLabel: '' });
+          return;
+        }
+        if (!turns.accept(ev)) return;
         if (ev.event === 'live.transcript.done') {
           input.receipt(ev.data);
         } else if (ev.event === 'live.run.progress') {
@@ -1253,7 +1300,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
             window.dispatchEvent(
               new CustomEvent('dcc:live-approval-requested', {
                 detail: {
-                  sessionId: started.sessionId || options.sessionId || null,
+                  sessionId: get().activeSessionId,
                   approval: ev.data,
                 },
               }),
@@ -1272,7 +1319,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
               window.dispatchEvent(
                 new CustomEvent('dcc:live-approval-resolved', {
                   detail: {
-                    sessionId: started.sessionId || options.sessionId || null,
+                    sessionId: get().activeSessionId,
                     approvalId,
                     decision,
                   },
@@ -1302,6 +1349,10 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
               set({ caption: text.slice(-240) });
               finalizeAssistantTranscriptTurn(text);
             } else if (failed) {
+              if (dccTarget && /unknown-slug|dcc_diagnostics__get_instance_info/i.test(text)) {
+                fail('diagnostics');
+                return;
+              }
               const classified = classifyTurnFailure(text);
               const friendly = `${classified.defaultTitle}: ${classified.rawDetail.slice(0, 140)}`;
               captionBuffer = friendly.slice(-240);
@@ -1320,75 +1371,41 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           if (typeof window !== 'undefined') {
             window.dispatchEvent(
               new CustomEvent('dcc:live-reply-done', {
-                detail: { sessionId: started.sessionId || options.sessionId || null },
+                detail: { sessionId: get().activeSessionId },
               }),
             );
           }
-        } else if (ev.event === 'live.options.updated') {
-          const nextModel = typeof ev.data.model === 'string' && ev.data.model.trim() ? ev.data.model.trim() : null;
-          const nextEffort = typeof ev.data.effort === 'string' && ev.data.effort.trim() ? ev.data.effort.trim() : null;
-          const hasPendingLocalSelection = confirmedOptionsRevision < desiredOptionsRevision;
-          const matchesDesired =
-            desiredRunOptions.model === nextModel && desiredRunOptions.effort === nextEffort;
-          // Ignore stale server acknowledgments from an earlier PATCH when a newer local selection is in flight.
-          if (hasPendingLocalSelection && !matchesDesired) {
-            return;
-          }
-          const resolvedLabel =
-            desiredRunOptions.model === nextModel && desiredRunOptions.modelLabel
-              ? desiredRunOptions.modelLabel
-              : nextModel;
-          const updatedAck: LiveRunOptionSnapshot = {
-            model: nextModel,
-            modelLabel: resolvedLabel,
-            effort: nextEffort,
-            permissionMode: desiredRunOptions.permissionMode,
-          };
-          acknowledgedRunOptions = updatedAck;
-          if (!hasPendingLocalSelection) {
-            desiredRunOptions = updatedAck;
-          }
-          set({
-            activeModel: updatedAck.model,
-            activeModelLabel: updatedAck.modelLabel,
-            activeEffort: updatedAck.effort,
-          });
-        } else if (ev.event === 'live.closed') {
-          endFromService();
         }
       }, {
         origin: started.origin,
         connection: started.connection,
+        onResume: () => {
+          if (!cancelled()) void owner.settings?.refresh();
+        },
         onError: (cause) => {
-          if (activeTurns !== turns) return;
-          if (cause instanceof CueMeshLiveError &&
-              (cause.status === 404 || cause.status === 410 || cause.code === 'runtime_changed')) {
-            endFromService();
-          } else {
-            set({ caption: i18n.t('liveCall.channelNotOpen') });
-          }
+          if (cancelled() || terminalFailure(cause)) return;
+          if (cause instanceof CueMeshLiveError && cause.status === 404) fail('expired', true);
+          else fail(serviceFailure(cause) ?? 'transport');
         },
       });
-
-      if (typeof window !== 'undefined' && options.channelNotOpenMessage) {
-        const msg = options.channelNotOpenMessage;
-        window.setTimeout(() => {
-          if (!activeDial || activeDial.eventsChannelState() === 'open') return;
-          set({ caption: `${msg} (${activeDial.eventsChannelState()})` });
-        }, 6000);
+      if (cancelled()) {
+        stop();
+        return;
+      }
+      activeEventsStop = stop;
+      const state = dialed.connectionState();
+      if (state === 'connected' || state === null) connected();
+      else if (state === 'failed' || state === 'closed') fail('transport');
+      else owner.timeout = setTimeout(() => fail('timeout'), 15_000);
+      if (!cancelled() && dialed.eventsChannelState() !== 'open') {
+        owner.channelTimer = setTimeout(() => {
+          if (dialed.eventsChannelState() !== 'open') fail('channel', false, options.channelNotOpenMessage);
+        }, 15_000);
       }
     } catch (error) {
-      releaseCallMedia();
-      activeCallId = null;
-      set({
-        audioStream: null,
-        provider: null,
-        activeDccTarget: null,
-        phase: 'error',
-        caption: describeLiveCallError(error),
-      });
-    } finally {
-      callToggleInFlight = false;
+      if (cancelled()) return;
+      const reason = serviceFailure(error);
+      fail(reason ?? 'start', false, reason ? undefined : describeLiveCallError(error));
     }
   },
 

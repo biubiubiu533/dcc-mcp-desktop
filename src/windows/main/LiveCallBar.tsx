@@ -24,6 +24,7 @@ import {
 } from '@dcc-mcp/live-call/types';
 import type { RingbackStyle } from '@dcc-mcp/live-call/ringback';
 import type { LiveCallHangupSummary, LiveCallTranscriptTurn, LiveInterruptStatus } from '../../stores/useLiveCallStore';
+import type { ModelFeedback } from '../../stores/liveCallOptions';
 import { RichMarkdown } from '../../components/RichMarkdown';
 import './LiveCallBar.css';
 
@@ -39,6 +40,16 @@ export interface LiveCallBarProps {
   provider: string | null;
   voiceModelLabel?: string | null;
   brainModelLabel?: string | null;
+  modelValue?: string;
+  modelUnavailable?: 'conversation' | 'busy' | 'unavailable' | null;
+  choices?: { value: string; label: string; disabled: boolean }[];
+  onSelectModel?: (model: string) => void;
+  pendingModelLabel?: string | null;
+  modelFeedback?: ModelFeedback | null;
+  retryElsewhere?: boolean;
+  retryDisabled?: boolean;
+  onRetry?: () => void;
+  onDismiss?: () => void;
   environmentLabel?: string | null;
   floating?: boolean;
   pendingApprovalCount?: number;
@@ -141,7 +152,7 @@ const LiveVoiceWave = memo(function LiveVoiceWave({
   const [bars, setBars] = useState<[number, number, number, number, number]>([4, 6, 8, 6, 4]);
 
   useEffect(() => {
-    if (!isLiveCallActive(phase)) {
+    if (!isLiveCallActive(phase) || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
       setBars([4, 4, 4, 4, 4]);
       return undefined;
     }
@@ -162,6 +173,7 @@ const LiveVoiceWave = memo(function LiveVoiceWave({
         source.connect(analyser);
         freqData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
       } catch {
+        void ctx?.close().catch(() => undefined);
         ctx = null;
         analyser = null;
       }
@@ -235,6 +247,16 @@ export const LiveCallBar = memo(function LiveCallBar({
   provider,
   voiceModelLabel,
   brainModelLabel,
+  modelValue = 'default',
+  modelUnavailable,
+  choices = [],
+  onSelectModel,
+  pendingModelLabel,
+  modelFeedback,
+  retryElsewhere,
+  retryDisabled,
+  onRetry,
+  onDismiss,
   environmentLabel,
   floating = false,
   pendingApprovalCount = 0,
@@ -257,6 +279,7 @@ export const LiveCallBar = memo(function LiveCallBar({
 }: LiveCallBarProps) {
   const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const modelStatusId = useId();
   const interruptHintId = useId();
   const interruptStatusId = useId();
 
@@ -459,25 +482,57 @@ export const LiveCallBar = memo(function LiveCallBar({
         </>
       )}
 
+      {!active && onRetry && (
+        <div className="flex min-w-0 items-center gap-2 border-t border-[var(--dcc-divider)] px-3 py-2">
+          <span role="alert" className="min-w-0 flex-1 break-words text-xs leading-4 text-[var(--dcc-text)]">
+            {caption || t(PHASE_I18N_KEY[phase])}
+          </span>
+          <button
+            type="button" data-testid="live-call-retry" disabled={retryDisabled} onClick={onRetry}
+            className="h-8 shrink-0 whitespace-nowrap rounded-lg border border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] px-3 text-xs text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+          >
+            {t(retryElsewhere ? 'liveCall.returnToCall' : 'liveCall.retry')}
+          </button>
+          {onDismiss && (
+            <button type="button" onClick={onDismiss} aria-label={t('liveCall.dismiss')}
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)]">
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Wrapped Metadata Strip (Model / Voice Transport / Environment / Approvals — never overlaps Row 1 controls) */}
       {active &&
-        (brainModelLabel || environmentLabel || voiceModelLabel || provider || pendingApprovalCount > 0) && (
+        (connected || brainModelLabel || environmentLabel || voiceModelLabel || provider || pendingApprovalCount > 0) && (
           <div
             data-testid="live-call-meta-strip"
             className="flex flex-wrap items-center gap-1.5 border-t border-[var(--dcc-divider)]/50 px-3 py-1 text-[10.5px]"
           >
-            {brainModelLabel && (
-              <span
-                data-testid="live-call-brain-model"
-                title={t('liveCall.brainModelTooltip', {
-                  model: brainModelLabel,
-                  provider: (provider || 'realtime').toUpperCase(),
-                  defaultValue: `Execution brain model: ${brainModelLabel} · Realtime voice transport: ${(provider || 'realtime').toUpperCase()}`,
-                })}
-                className="max-w-[180px] truncate rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-[1px] text-[10px] font-medium text-[var(--dcc-text)]"
-              >
-                {brainModelLabel}
-              </span>
+            {connected && (
+              <label className="inline-flex min-w-0 max-w-full items-center gap-2 text-xs">
+                <span className="shrink-0 whitespace-nowrap text-[var(--dcc-secondary)]">{t('liveCall.executionModel')}</span>
+                <select
+                  aria-label={t('liveCall.executionModel')}
+                  aria-describedby={modelStatusId}
+                  aria-busy={!!pendingModelLabel}
+                  data-testid="live-call-brain-model"
+                  value={modelValue}
+                  title={brainModelLabel || t('liveCall.defaultModel')}
+                  disabled={!onSelectModel || !!modelUnavailable || !!pendingModelLabel}
+                  onChange={event => onSelectModel?.(event.currentTarget.value)}
+                  className="h-8 min-w-0 max-w-[200px] flex-1 truncate rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 font-medium text-[var(--dcc-text)]"
+                >
+                  {!choices.some(choice => choice.value === modelValue) && (
+                    <option value={modelValue} disabled>{brainModelLabel || t('liveCall.defaultModel')}</option>
+                  )}
+                  {choices.map(choice => (
+                    <option key={choice.value} value={choice.value} disabled={choice.disabled}>
+                      {choice.disabled ? `${choice.label} · ${t('liveCall.model.incompatible')}` : choice.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
             )}
             {(voiceModelLabel || provider) && (
               <span
@@ -521,6 +576,15 @@ export const LiveCallBar = memo(function LiveCallBar({
             )}
           </div>
         )}
+
+      {connected && (
+        <div id={modelStatusId} role="status" aria-atomic="true" data-testid="live-call-model-status"
+          className="break-words px-3 pb-2 text-xs leading-4 text-[var(--dcc-secondary)] empty:pb-0">
+          {modelFeedback ? t(`liveCall.model.${modelFeedback}`) : pendingModelLabel
+            ? t('liveCall.model.pending', { model: pendingModelLabel })
+            : modelUnavailable && t(`liveCall.model.${modelUnavailable}`)}
+        </div>
+      )}
 
       {/* Live Streaming Text Output Drawer (auto-opened when speaker is muted or expanded) */}
       {showTextDrawer && (
@@ -586,7 +650,7 @@ export const LiveCallBar = memo(function LiveCallBar({
       )}
 
       {/* Subtle inline 1-line subtitle when compact (speaker ON, collapsed) or error detail */}
-      {!showTextDrawer && (heard || caption) && (
+      {!showTextDrawer && (active || !onRetry) && (heard || caption) && (
         <div className="border-t border-[var(--dcc-divider)]/70 px-3 py-1.5 text-[11.5px]">
           {heard && !isError ? (
             <div className="truncate text-[11px] text-[var(--dcc-muted)]">

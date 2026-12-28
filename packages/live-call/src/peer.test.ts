@@ -247,6 +247,67 @@ describe('dialVoiceCall', () => {
     expect(connection.close).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['createPeerConnection', 'createDataChannel', 'createOffer', 'setLocalDescription'] as const)(
+    'releases captured audio when %s throws before a dial exists', async (operation) => {
+      const track = fakeTrack();
+      const connection = new FakePeerConnection();
+      const deps = depsFor(connection, fakeStream([track]));
+      const fail = () => { throw new Error('negotiation failed'); };
+      if (operation === 'createPeerConnection') deps.createPeerConnection = fail;
+      else vi.spyOn(connection, operation).mockImplementation(fail);
+      await expect(dialVoiceCall(deps)).rejects.toThrow('negotiation failed');
+      expect(track.stop).toHaveBeenCalledOnce();
+      if (operation !== 'createPeerConnection') expect(connection.close).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('stops the track during a stalled offer and ignores duplicate cleanup', async () => {
+    const controller = new AbortController();
+    const connection = new FakePeerConnection();
+    const track = fakeTrack();
+    let resolve!: (value: { sdp: string; type: string }) => void;
+    connection.createOffer.mockReturnValue(new Promise(done => { resolve = done; }));
+    const pending = dialVoiceCall(depsFor(connection, fakeStream([track])), { signal: controller.signal });
+    await Promise.resolve();
+    controller.abort();
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(connection.close).toHaveBeenCalledOnce();
+    resolve({ type: 'offer', sdp: 'late' });
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(connection.setLocalDescription).not.toHaveBeenCalled();
+    expect(track.stop).toHaveBeenCalledOnce();
+  });
+
+  it('distinguishes transient loss and retires copied handlers before closing every track', async () => {
+    const connection = new FakePeerConnection();
+    const old = fakeTrack(), remote = fakeTrack();
+    old.stop.mockImplementation(() => { throw new Error('device gone'); });
+    const onConnectionState = vi.fn(), onRealtimeEvent = vi.fn(), onEventsChannelClosed = vi.fn();
+    const onMediaEnded = vi.fn();
+    const addEventListener = vi.fn();
+    Object.assign(old, { addEventListener });
+    const dial = await dialVoiceCall(depsFor(connection, fakeStream([old])), {
+      onConnectionState, onRealtimeEvent, onEventsChannelClosed, onMediaEnded,
+    });
+    addEventListener.mock.calls[0][1]();
+    expect(onMediaEnded).toHaveBeenCalledOnce();
+    connection.ontrack?.({ track: remote });
+    connection.setConnectionState('disconnected');
+    expect(dial.connectionState()).toBe('disconnected');
+    expect(onConnectionState).toHaveBeenCalledExactlyOnceWith('disconnected');
+    const channel: DataChannelLike = connection.channel!;
+    const message = channel.onmessage!, closed = channel.onclose!;
+    closed();
+    dial.close();
+    dial.close();
+    closed();
+    message({ data: '{"type":"session.closed"}' });
+    expect(onEventsChannelClosed).toHaveBeenCalledOnce();
+    expect(onRealtimeEvent).not.toHaveBeenCalled();
+    expect(remote.stop).toHaveBeenCalledOnce();
+    expect(connection.close).toHaveBeenCalledOnce();
+  });
+
   it('rejects an empty offer instead of starting a call without media', async () => {
     const connection = new FakePeerConnection();
     connection.createOffer = vi.fn(async () => ({ type: 'offer', sdp: '' }));

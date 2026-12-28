@@ -46,6 +46,16 @@ describe('voice call destinations', () => {
     expect(binding.stillCurrent('ses_one')).toBe(false);
   });
 
+  it('rejects invalid registered UUID and out-of-range PID without attempting a dial', () => {
+    const state = fixture();
+    state.activeDccBinding = undefined;
+    state.instances[1].id = state.activeBoundDccId = 'invalid';
+    expect(captureCallBinding(() => state)).toBeNull();
+    state.instances[1].id = state.activeBoundDccId = A;
+    state.instances[1].hostPid = 0x1_0000_0000;
+    expect(captureCallBinding(() => state)).toBeNull();
+  });
+
   it.each(['stale', 'duplicate', 'replaced', 'restarted', 'sidecar', 'missing'])(
     'denies a %s target before a dial and during preparation', (failure) => {
       const state = fixture();
@@ -57,6 +67,7 @@ describe('voice call destinations', () => {
       if (failure === 'sidecar') state.instances[1].hostPid = undefined;
       if (failure === 'missing') state.instances.splice(1);
       expect(binding.stillCurrent('ses_one')).toBe(false);
+      expect(binding.targetAvailable?.()).toBe(false);
       expect(captureCallBinding(() => state)).toBeNull();
     },
   );
@@ -66,6 +77,7 @@ describe('voice call destinations', () => {
     const old = captureCallBinding(() => state)!;
     state.pendingDccRefs = [B];
     expect(old.stillCurrent('ses_one')).toBe(false);
+    expect(old.targetAvailable?.()).toBe(true);
     expect(captureCallBinding(() => state)?.dccTarget?.instanceId).toBe(B);
   });
 });

@@ -812,6 +812,37 @@
     "ecosystemRestartHint": "Files updated. Restart the affected components and verify their running versions."
   },
   "liveCall": {
+    "retry": "Retry call",
+    "returnToCall": "Return to chat",
+    "dismiss": "Dismiss",
+    "executionModel": "Execution model",
+    "defaultModel": "Agent default",
+    "disconnect": {
+      "transport": "The voice connection was lost. Check the network and retry.",
+      "channel": "The voice channel closed. Retry the call.",
+      "expired": "The voice session expired. Retry to continue in this chat.",
+      "remote": "The service ended the call.",
+      "replaced": "Another call took over this chat.",
+      "denied": "Voice access was denied. Check your sign-in and permissions.",
+      "runtimeChanged": "The voice service or account changed. Return to the original connection to retry.",
+      "media": "Audio stopped. Check your microphone and speakers, then retry.",
+      "target": "The selected DCC instance changed. Select the original instance and retry.",
+      "diagnostics": "This gateway cannot verify the selected instance. Update CueMesh or enable instance diagnostics, then retry.",
+      "timeout": "The call took too long to connect. Check your connection and retry.",
+      "start": "The call could not start. Check your audio settings and retry."
+    },
+    "model": {
+      "pending": "Switching to {{model}}…",
+      "checking": "Checking which model is active…",
+      "conversation": "Return to the call’s chat to change the model.",
+      "busy": "Wait for the current change to finish.",
+      "unavailable": "No compatible models are available. Check this chat’s runtime.",
+      "incompatible": "Incompatible with this runtime",
+      "rejected": "The model was not changed. Choose a supported model and retry.",
+      "denied": "Model change denied. Check your permissions and retry.",
+      "unconfirmed": "Could not confirm the model. Reconnect before continuing.",
+      "unsupported": "Update CueMesh to switch models during a call."
+    },
     "phaseIdle": "Live call",
     "phaseConnecting": "Connecting…",
     "phaseLive": "Listening…",

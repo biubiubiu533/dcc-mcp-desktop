@@ -175,8 +175,15 @@
   }
 }
 
-/* The toolbar's content box can be narrow even on a wide split desktop.
-   Keep the model and effort targets in place when folding secondary actions. */
+/* The split pane can shrink before the observer moves these controls into
+   More. Reserve the leading slot for Add during that transition. */
+@container (width < 300px) {
+  .dcc-composer-leading > :not(:first-child) {
+    display: none;
+  }
+}
+
+/* The toolbar's content box can be narrow even on a wide split desktop. */
 @container (max-width: 544px) {
   .dcc-composer-actions {
     position: relative;
@@ -189,6 +196,9 @@
   }
   .dcc-composer-actions .dcc-composer-extra {
     display: none;
+    width: max-content;
+    max-width: min(340px, 100cqi, calc(100vw - 24px));
+    flex-wrap: wrap;
     position: absolute;
     z-index: 40;
     bottom: calc(100% + 8px);
@@ -201,6 +211,9 @@
   }
   .dcc-composer-actions .dcc-composer-extra[data-open] {
     display: flex;
+  }
+  .dcc-composer-actions .dcc-composer-extra :is([data-testid="composer-skin-btn"], [data-testid="unified-execution-mode-toggle"]) {
+    display: inline-flex;
   }
   .dcc-composer-actions :is(.dcc-steer, .dcc-send) {
     width: 30px;

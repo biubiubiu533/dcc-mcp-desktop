@@ -130,6 +130,50 @@ describe('ordinary composer dictation', () => {
     expect(state().composerText).toBe('manual correction');
   });
 
+  it('releases listening and drops a late final when the route changes without a thread change', async () => {
+    await toggle();
+    const attempt = recognition();
+    expect(mic().props['aria-pressed']).toBe(true);
+    const status = view.root.findByProps({ 'data-testid': 'composer-dictation-listening' });
+    expect(status.props.role).toBe('status');
+    expect(view.root.findByProps({ title: i18n.t('liveCall.startHint') }).props.disabled).toBe(true);
+    act(() => attempt.onPartial('temporary'));
+    expect(state().voiceListening).toBe(true);
+    expect(input().props.value).toBe('temporary');
+    act(() => useWorkbenchStore.setState({ railView: 'plugins' }));
+    expect(attempt.signal?.aborted).toBe(true);
+    expect(mic().props['aria-pressed']).toBe(false);
+    expect(view.root.findAllByProps({ 'data-testid': 'composer-dictation-listening' })).toHaveLength(0);
+    expect(state().voiceListening).toBe(false);
+    act(() => attempt.onFinal('late'));
+    expect(input().props.value).toBe('');
+    expect(state().composerVoiceMeta).toBeNull();
+  });
+
+  it('shows current bridge failures and ignores stale status or start rejections', async () => {
+    let reject!: (error: Error) => void;
+    start.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+    await toggle();
+    const old = recognition();
+    await toggle();
+    await toggle();
+    await act(async () => {
+      old.onStatus?.('unavailable old bridge');
+      reject(new Error('abandoned start'));
+    });
+    expect(state().voiceListening).toBe(true);
+    expect(JSON.stringify(view.toJSON())).not.toContain('unavailable old bridge');
+    act(() => {
+      recognition().onStatus?.('unavailable current bridge');
+      recognition().onFinal('');
+    });
+    expect(JSON.stringify(view.toJSON())).toContain('unavailable current bridge');
+    start.mockRejectedValueOnce(new Error('start failed'));
+    await toggle();
+    expect(state().voiceListening).toBe(false);
+    expect(state().composerVoiceMeta).toBeNull();
+  });
+
   it('never populates another composer after unmount', async () => {
     await toggle();
     const old = recognition();
