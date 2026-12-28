@@ -6,6 +6,7 @@ import type { SessionImage } from '../lib/conversationMedia';
 import type { PublishedImage } from '../vendor/conversation/images';
 import { assertEventCursor, eventPageLimit } from '../lib/cueMeshCursor';
 import { resolveApprovalDescription, type ApprovalToolContext } from '../lib/approvalDescription';
+import { isGatewayApprovalTitle } from '../lib/gatewayApproval';
 import i18n from '../i18n';
 import { assertRunOwner, belongsToRun, withLiveExecution, type LiveRunOptions, type ToolEventData } from '../lib/assistantExecution';
 import {
@@ -261,6 +262,7 @@ export interface CueMeshPendingApproval {
   expires_at?: string;
   options: CueMeshApprovalOption[];
   call_id?: string;
+  unidentified_gateway?: boolean;
 }
 
 export interface CueMeshRunRecord {
@@ -1485,10 +1487,11 @@ export class CueMeshClient {
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/approvals`,
     );
     const approvals = Array.isArray(data?.approvals) ? data.approvals : [];
-    return approvals.map((approval) => {
+    return approvals.filter(approval => !approval.session_id || approval.session_id === sessionId).map((approval) => {
       const description = resolveApprovalDescription({
         title: approval.title,
         detail: approval.detail,
+        sessionId,
         callId: approval.call_id,
         events: toolContext?.snapshot(),
         runId: approval.run_id,
@@ -1498,6 +1501,7 @@ export class CueMeshClient {
         ...approval,
         title: description.title,
         detail: description.detail,
+        ...(!description.identified && isGatewayApprovalTitle(approval.title) ? { unidentified_gateway: true } : {}),
       };
     });
   }
