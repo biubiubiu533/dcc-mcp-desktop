@@ -142,7 +142,7 @@ export function OrchestrationSettingsPage() {
               <span
                 className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
                   installed
-                    ? 'border-[var(--dcc-connected)]/35 bg-[var(--dcc-connected)]/10 text-[var(--dcc-connected)]'
+                    ? 'border-[var(--dcc-connected)]/35 bg-[var(--dcc-connected)]/10 text-[var(--dcc-text)]'
                     : 'border-[var(--dcc-warning)]/35 bg-[var(--dcc-warning)]/10 text-[var(--dcc-text)]'
                 }`}
               >
@@ -243,7 +243,10 @@ export function OrchestrationSettingsPage() {
                 >
                   <span
                     className="grid h-4 w-4 shrink-0 place-items-center rounded-[4px] font-mono-tabular text-[9.5px] font-semibold"
-                    style={{ backgroundColor: `${platform.accentColor}20`, color: 'var(--dcc-text)' }}
+                    style={{
+                      backgroundColor: `${platform.accentColor}20`,
+                      color: 'var(--dcc-text)',
+                    }}
                   >
                     {platform.short}
                   </span>

@@ -121,7 +121,6 @@ html.dcc-theme-switching *::after {
   flex-shrink: 0;
   white-space: nowrap;
 }
-
 /* Inherit the matching foreground and background from the same Desktop palette. */
 html[data-theme] .av-agent-wt-btn[data-primary="true"],
 html[data-theme] .av-agent-onb-btn[data-primary="true"] {
@@ -146,7 +145,6 @@ html[data-theme] .av-agent-deliv-popover {
     margin-inline: auto;
   }
 }
-
 * {
   box-sizing: border-box;
 }
@@ -1235,6 +1233,14 @@ button:focus-visible {
 
 .dcc-buddy-eq-bar {
   animation: dcc-buddy-eq 0.75s ease-in-out infinite;
+}
+
+@media (forced-colors: active) {
+  .av-agent-dots .av-agent-dot {
+    background: CanvasText;
+    forced-color-adjust: none;
+    animation: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

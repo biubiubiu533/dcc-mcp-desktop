@@ -140,6 +140,15 @@ function publishCompanion(reset = false) {
   void emitBuddyEvent({ type: 'assistant_changed', appearance, revision: companionRevision }).catch(() => undefined);
 }
 
+function subscribeToViewport(notify: () => void) {
+  window.addEventListener('resize', notify);
+  return () => window.removeEventListener('resize', notify);
+}
+
+function viewportSnapshot() {
+  return typeof window === 'undefined' ? 1440 : window.innerWidth;
+}
+
 export default function MainWorkbench() {
   const { t } = useTranslation();
   const workbench = useWorkbenchStore();
@@ -291,9 +300,8 @@ export default function MainWorkbench() {
     setRailView('home');
   }, [setAgentProfileOpen, setRailView]);
 
-  const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 1440,
-  );
+  // A navigation render can precede the resize event during a dock transition.
+  const viewportWidth = useSyncExternalStore(subscribeToViewport, viewportSnapshot, viewportSnapshot);
 
   const platformCaps = useMemo(
     () => detectPlatformCapabilities(viewportWidth),
@@ -1001,12 +1009,6 @@ export default function MainWorkbench() {
     };
   }, []);
 
-  useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-
   // Periodic visibility-aware DCC discovery so newly launched or closed hosts
   // (e.g. Houdini, Maya, Blender, Unreal, SpeedTree) reflect live without manual refresh,
   // while keeping 60s custom gateway registration leases alive on a slower cadence when hidden.
@@ -1335,7 +1337,7 @@ export default function MainWorkbench() {
       };
     });
     return () => registerAppContractReader(null);
-  }, []);
+  }, [isMobileHttpLayout, surfaceRightCollapsed]);
 
   const compactRailFallbackPx =
     !host.isEmbeddedDcc && sidebarCollapsed && !showIconRail && !isFullWidthCanvasView && railView !== 'settings' && railView !== 'plugins'
@@ -1626,10 +1628,11 @@ export default function MainWorkbench() {
                 type="button"
                 onClick={toggleSidebar}
                 title="展开侧边栏 (Ctrl+B)"
-                className="absolute left-3 top-3 z-20 inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[12px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                aria-label="展开侧边栏"
+                className="mx-1.5 mt-3 inline-flex h-8 shrink-0 items-center gap-1.5 self-start whitespace-nowrap rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[12px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
               >
                 <PanelLeft size={13.5} />
-                <span>导航</span>
+                <span className="hidden md:inline">导航</span>
               </button>
             )}
           </>
