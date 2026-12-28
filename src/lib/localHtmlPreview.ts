@@ -1,4 +1,7 @@
 import type { DefaultTreeAdapterTypes } from 'parse5';
+import { reportPresentation } from './reportPresentation';
+
+export type LocalHtmlDocument = string | ((width: number) => string);
 
 export const MAX_LOCAL_HTML_BYTES = 2 * 1024 * 1024;
 
@@ -63,7 +66,7 @@ function staticCss(value: string): boolean {
 }
 
 /** Parse without a browsing context, then serialize only passive HTML. No live DOM ever sees the input. */
-export async function inertHtmlDocument(source: string): Promise<string | undefined> {
+export async function prepareLocalHtml(source: string): Promise<LocalHtmlDocument | undefined> {
   if (source.length > MAX_LOCAL_HTML_BYTES) throw new Error('size');
   let remaining = maxNodes;
   for (let i = source.indexOf('<'); i >= 0; i = source.indexOf('<', i + 1)) {
@@ -101,6 +104,15 @@ export async function inertHtmlDocument(source: string): Promise<string | undefi
   }
   sanitize(root, 0);
   if (!readable) return;
+  // srcdoc inherits the embedder's CSP. An inline style in the document is
+  // not evidence that the browser applied it, even if our own policy permits it.
+  const presentation = reportPresentation(root);
+  if (presentation) return presentation;
   head.childNodes.unshift(...parseFragment(prologue).childNodes);
   return '<!doctype html>' + serializeOuter(root);
+}
+
+export async function inertHtmlDocument(source: string): Promise<string | undefined> {
+  const page = await prepareLocalHtml(source);
+  return typeof page === 'function' ? page(640) : page;
 }

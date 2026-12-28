@@ -1,15 +1,15 @@
-import { useCallback, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Code2, Eye, FileCode2, FolderOpen, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import { workspaceHtmlReader, type HtmlReader } from '../api/workspaceHtmlPreview';
 import { HTML_PREVIEW_REFERRER_POLICY } from '../lib/htmlPreviewSandbox';
-import { hasInlineHtml, inertHtmlDocument, readInlineHtml, readLocalHtml } from '../lib/localHtmlPreview';
+import { hasInlineHtml, prepareLocalHtml, readInlineHtml, readLocalHtml, type LocalHtmlDocument } from '../lib/localHtmlPreview';
 import type { LoadedWorkspaceFile } from '../types/workbench';
 
 type Input = { file: File } | { data: string } | { workspace: HtmlReader };
 type Preview =
   | { phase: 'loading'; input: Input }
   | { phase: 'failed'; input: Input; message: string }
-  | { phase: 'ready'; input: Input; source: string; document?: string; showSource: boolean };
+  | { phase: 'ready'; input: Input; source: string; document?: LocalHtmlDocument; showSource: boolean };
 
 const action = 'inline-flex min-h-8 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 text-[12px] font-medium text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dcc-link)] [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]';
 const primary = 'inline-flex min-h-9 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md bg-[var(--dcc-ink-btn)] px-3 text-[13px] font-semibold text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90 active:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dcc-link)] [@media(pointer:coarse)]:min-h-[44px]';
@@ -22,6 +22,27 @@ function readError(error: unknown) {
     case 'content': return '未找到可读取的 HTML 内容，请检查文件或选择其他文件。';
     default: return '读取失败。请检查文件是否可用，并确认它使用 UTF-8 编码。';
   }
+}
+
+function ReportFrame({ name, page }: { name: string; page: LocalHtmlDocument }) {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [width, setWidth] = useState(640);
+  useLayoutEffect(() => {
+    const element = frame.current;
+    if (!element || typeof page !== 'function') return;
+    // Measure only the outer box. Neither side can access the other's document.
+    const resize = () => {
+      if (element.clientWidth > 0) setWidth(element.clientWidth);
+    };
+    resize();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(resize);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [page]);
+  const srcDoc = useMemo(() => typeof page === 'function' ? page(width) : page, [page, width]);
+  return <iframe ref={frame} title={name} sandbox="" referrerPolicy={HTML_PREVIEW_REFERRER_POLICY}
+    srcDoc={srcDoc} className="min-h-0 w-full flex-1 border-0 bg-[var(--dcc-canvas)]" />;
 }
 
 /** A local selection belongs to this pane only. Never store it on the workspace file or tab. */
@@ -49,7 +70,7 @@ export function LocalHtmlPreview({ file, studioOrigin, reason }: {
       const source = 'workspace' in input ? await input.workspace.read(signal)
         : 'file' in input ? await readLocalHtml(input.file) : readInlineHtml(input.data);
       if (signal.aborted) return;
-      const document = await inertHtmlDocument(source);
+      const document = await prepareLocalHtml(source);
       if (signal.aborted) return;
       if ('workspace' in input && !input.workspace.current()) {
         setPreview(undefined);
@@ -116,8 +137,7 @@ export function LocalHtmlPreview({ file, studioOrigin, reason }: {
             {preview.source}
           </pre>
         ) : (
-          <iframe title={name} sandbox="" referrerPolicy={HTML_PREVIEW_REFERRER_POLICY}
-            srcDoc={preview.document} className="min-h-0 w-full flex-1 border-0 bg-[var(--dcc-canvas)]" />
+          preview.document && <ReportFrame name={name} page={preview.document} />
         )}
       </> : (
         <div data-testid="html-preview-blocked" className="dcc-scroll-thin flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-6">

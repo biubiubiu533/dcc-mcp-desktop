@@ -132,6 +132,46 @@ describe('explicit HTML recovery in the asset pane', () => {
       expectInert();
     });
 
+  it('keeps the styled report in a unique sandbox and restores the exact source on demand', async () => {
+    const sample = '<!doctype html><meta charset="utf-8"><style>body{font:16px system-ui;padding:32px;color:#293741}h1{font-size:28px}article{border-top:2px solid #43938c;padding:15px 0}</style><h1>DCC Buddy · 本地预览</h1><article>灯光检查 · 12 个镜头</article><article>相机轨迹 · 288 帧</article>';
+    const outer = { clientWidth: 720 };
+    let resized!: () => void;
+    const disconnect = vi.fn();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(update: () => void) { resized = update; }
+      observe = vi.fn();
+      disconnect = disconnect;
+    });
+    act(() => {
+      view = create(pane(), { createNodeMock: node => node.type === 'iframe' ? outer : null });
+    });
+    const file = new File([sample], 'unsafe-preview-probe.html');
+    const slice = vi.spyOn(file, 'slice');
+    await choose(file);
+    const frame = () => frames()[0].props;
+    expect(frame()).toMatchObject({ sandbox: '', referrerPolicy: 'no-referrer' });
+    expect(frame().src).toBeUndefined();
+    expect(frame().allow).toBeUndefined();
+    expect(frame().srcDoc).toContain("style-src 'none'");
+    expect(frame().srcDoc).toContain('width="640" height="2" fill="#43938c"');
+    expect(frame().srcDoc).toContain('font-size="28"');
+    expect(frame().srcDoc).not.toMatch(/<style|<script|<img|<iframe|<form|<foreignObject| style=| nonce=/i);
+    expect(view.root.findAllByType('style')).toHaveLength(0);
+    expect(view.root.findAllByType('article')).toHaveLength(0);
+    expect(view.root.findAllByType('text')).toHaveLength(0);
+    act(() => { outer.clientWidth = 300; resized(); });
+    expect(frame().srcDoc).toContain('width="220" height="2" fill="#43938c"');
+    expect(slice).toHaveBeenCalledOnce();
+    await click('html-preview-source');
+    expect(disconnect).toHaveBeenCalled();
+    expect(frames()).toHaveLength(0);
+    expect(view.root.findByType('pre').props.children).toBe(sample);
+    await click('html-preview-source');
+    expect(frame().sandbox).toBe('');
+    expect(frame().srcDoc).toContain('font-size="28"');
+    expect(slice).toHaveBeenCalledOnce();
+  });
+
   it('resets a recovered file when the original report becomes available', async () => {
     mount();
     await choose(new File([page], 'report.html'));
