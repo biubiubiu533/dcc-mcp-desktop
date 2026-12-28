@@ -541,6 +541,7 @@ export default function MainWorkbench() {
       setMobileTab('artifacts');
     };
     const retries = new Set<ReturnType<typeof setTimeout>>();
+    const MAX_RESULT_RETRIES = 3;
     const deliver = (
       payload: ClientSurfaceActionResultPayload,
       source: SurfaceActionSource | undefined,
@@ -548,14 +549,36 @@ export default function MainWorkbench() {
       attempt = 0,
     ) => {
       if (!current()) return;
-      void pushClientSurfaceActionResult(payload, source).catch(() => false).then(ok => {
-        if (ok || attempt >= 3 || !current()) return;
-        const timer = setTimeout(() => {
-          retries.delete(timer);
-          deliver(payload, source, current, attempt + 1);
-        }, 500 * 2 ** attempt);
-        retries.add(timer);
-      });
+      void pushClientSurfaceActionResult(payload, source)
+        .then((ok) => {
+          if (ok || !current()) return;
+          if (attempt >= MAX_RESULT_RETRIES) {
+            console.warn(
+              `[surface-bridge] Failed to deliver action result for "${payload.action}" (${payload.actionId}, seq=${payload.seq}) after ${MAX_RESULT_RETRIES + 1} attempts.`,
+            );
+            return;
+          }
+          const timer = setTimeout(() => {
+            retries.delete(timer);
+            deliver(payload, source, current, attempt + 1);
+          }, 500 * 2 ** attempt);
+          retries.add(timer);
+        })
+        .catch((err) => {
+          if (!current()) return;
+          if (attempt >= MAX_RESULT_RETRIES) {
+            console.warn(
+              `[surface-bridge] Action result delivery threw for "${payload.action}" (${payload.actionId}, seq=${payload.seq}) after ${MAX_RESULT_RETRIES + 1} attempts:`,
+              err,
+            );
+            return;
+          }
+          const timer = setTimeout(() => {
+            retries.delete(timer);
+            deliver(payload, source, current, attempt + 1);
+          }, 500 * 2 ** attempt);
+          retries.add(timer);
+        });
     };
     const stop = subscribeClientSurfaceActions(
       (ev, source) => {
