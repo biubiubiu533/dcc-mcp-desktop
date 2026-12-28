@@ -1192,12 +1192,7 @@ pub async fn cuemesh_workbench_fetch(
                 .iter()
                 .any(|(key, value)| key.eq_ignore_ascii_case("x-dcc-html-preview") && value == "1")
     });
-    if html_preview::handles(
-        &parsed_url,
-        &base_origin,
-        &req_method,
-        explicit_html_preview,
-    ) {
+    if html_preview::handles(&parsed_url, &req_method, explicit_html_preview) {
         if req_method != reqwest::Method::GET
             || body.is_some()
             || headers.as_ref().is_some_and(|values| {

@@ -300,6 +300,7 @@ export function reportPresentation(root: Element): ((width: number) => string) |
   const body = children.find(child => child.tagName === 'body');
   const head = children.find(child => child.tagName === 'head');
   if (!body || !head || body.childNodes.length > 1024) return;
+  if (attribute(root, 'dir').trim() || attribute(root, 'lang').trim() || attribute(root, 'style').trim()) return;
   if (attribute(body, 'dir').trim() || attribute(body, 'lang').trim()) return;
   const styles: Element[] = head.childNodes.filter((child): child is Element =>
     'tagName' in child && child.tagName === 'style');
@@ -323,7 +324,7 @@ export function reportPresentation(root: Element): ((width: number) => string) |
   const rules = readRules(styles);
   if (!rules || (!rules.length && !styled)) return;
   const base = styleFor(body, rules);
-  if ((base.unsupportedBackground && base.color !== 'CanvasText') || base.preformatted) return;
+  if (base.preformatted) return;
   const items: Block[] = [];
   for (const node of content) {
     const box = styleFor(node, rules, base);
@@ -334,5 +335,6 @@ export function reportPresentation(root: Element): ((width: number) => string) |
       box,
     });
   }
+  if (base.unsupportedBackground && items.some(item => item.box.color !== 'CanvasText')) return;
   return width => draw(base, items, width);
 }

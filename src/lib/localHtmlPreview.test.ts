@@ -129,5 +129,6 @@ describe('bounded explicit HTML input', () => {
     expect(() => readInlineHtml('data:text/html;base64,!!')).toThrow();
     expect(() => readInlineHtml('data:text/html,' + 'x'.repeat(MAX_LOCAL_HTML_BYTES * 3 + 1))).toThrow('size');
     expect(() => readInlineHtml('data:text/html,<p>' + 'x'.repeat(MAX_LOCAL_HTML_BYTES))).toThrow('size');
+    expect(() => readInlineHtml('data:text/html,<p>' + '界'.repeat(2_000_000) + '</p>')).toThrow('size');
   });
 });

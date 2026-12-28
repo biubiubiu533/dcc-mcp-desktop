@@ -44,24 +44,46 @@ export async function readLocalHtml(file: File): Promise<string> {
   return readUtf8(new Uint8Array(bytes));
 }
 
-function decodeDataUrlBytes(raw: string): Uint8Array {
-  const bytes: number[] = [];
-  for (let i = 0; i < raw.length; i++) {
-    if (raw[i] === '%' && /^[0-9a-f]{2}$/i.test(raw.slice(i + 1, i + 3))) {
-      bytes.push(Number.parseInt(raw.slice(i + 1, i + 3), 16));
-      i += 2;
-      continue;
+const textEncoder = new TextEncoder();
+
+function decodeDataUrlBytes(raw: string, maxBytes: number): Uint8Array {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let literalStart = 0;
+  const push = (chunk: Uint8Array) => {
+    if (chunk.byteLength === 0) return;
+    total += chunk.byteLength;
+    if (total > maxBytes) throw new Error('size');
+    chunks.push(chunk);
+  };
+  const flushLiteral = (end: number) => {
+    if (end > literalStart) {
+      const slice = raw.slice(literalStart, end);
+      // Fast reject before allocating UTF-8 bytes for very large literal runs.
+      if (slice.length > maxBytes - total) throw new Error('size');
+      push(textEncoder.encode(slice));
     }
-    const code = raw.codePointAt(0 + i)!;
-    if (code < 0x80) {
-      bytes.push(code);
+  };
+  for (let i = 0; i < raw.length; ) {
+    const pct = raw.indexOf('%', i);
+    if (pct < 0) break;
+    if (pct + 2 < raw.length && /^[0-9a-f]{2}$/i.test(raw.slice(pct + 1, pct + 3))) {
+      flushLiteral(pct);
+      push(Uint8Array.of(Number.parseInt(raw.slice(pct + 1, pct + 3), 16)));
+      i = pct + 3;
+      literalStart = i;
     } else {
-      const end = code > 0xffff ? i + 2 : i + 1;
-      for (const byte of new TextEncoder().encode(raw.slice(i, end))) bytes.push(byte);
-      i = end - 1;
+      i = pct + 1;
     }
   }
-  return Uint8Array.from(bytes);
+  flushLiteral(raw.length);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 export function readInlineHtml(value: string): string {
@@ -69,11 +91,13 @@ export function readInlineHtml(value: string): string {
   if (!header) throw new Error('content');
   const raw = value.slice(header[0].length);
   if (raw.length > MAX_LOCAL_HTML_BYTES * 3) throw new Error('size');
-  const decodedBytes = decodeDataUrlBytes(raw);
-  const bytes = header[1]
+  const isBase64 = Boolean(header[1]);
+  const maxDecoded = isBase64 ? 4 * Math.ceil(MAX_LOCAL_HTML_BYTES / 3) : MAX_LOCAL_HTML_BYTES;
+  const decodedBytes = decodeDataUrlBytes(raw, maxDecoded);
+  const bytes = isBase64
     ? (() => {
         const payload = new TextDecoder('utf-8', { fatal: true }).decode(decodedBytes);
-        if (payload.length > 4 * Math.ceil(MAX_LOCAL_HTML_BYTES / 3)) throw new Error('size');
+        if (payload.length > maxDecoded) throw new Error('size');
         return Uint8Array.from(atob(payload), char => char.charCodeAt(0));
       })()
     : decodedBytes;

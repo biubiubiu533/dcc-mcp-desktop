@@ -9,12 +9,7 @@ const SOURCE: &str = "/api/v1/files/html-source";
 const MAX_SOURCE: usize = 2 * 1024 * 1024;
 const UNAVAILABLE: &str = "HTML preview unavailable";
 
-pub(super) fn handles(
-    url: &Url,
-    origin: &str,
-    method: &reqwest::Method,
-    explicit_preview: bool,
-) -> bool {
+pub(super) fn handles(url: &Url, method: &reqwest::Method, explicit_preview: bool) -> bool {
     url.path() == SOURCE
         || (explicit_preview
             && method == reqwest::Method::GET
@@ -22,16 +17,22 @@ pub(super) fn handles(
             && url.query_pairs().any(|(name, value)| {
                 let path = value.to_ascii_lowercase();
                 name == "path" && (path.ends_with(".html") || path.ends_with(".htm"))
-            })
-            && is_current(origin))
+            }))
 }
 
 fn is_current(origin: &str) -> bool {
     hosted_loopback_endpoint().is_some_and(|(base, token, lan)| !token && !lan && base == origin)
 }
 
+fn normalized_origin(origin: &str) -> Result<String, &'static str> {
+    Url::parse(origin)
+        .map(|url| url.origin().ascii_serialization())
+        .map_err(|_| UNAVAILABLE)
+}
+
 pub(super) async fn fetch(url: Url, origin: &str) -> Result<WorkbenchLoopbackHttpResponse, String> {
-    if !is_current(origin) || url.origin().ascii_serialization() != origin {
+    let expected = normalized_origin(origin)?;
+    if !is_current(origin) || url.origin().ascii_serialization() != expected {
         return Err(UNAVAILABLE.into());
     }
     let source = url.path() == SOURCE;
@@ -172,11 +173,23 @@ mod tests {
     async fn refuses_a_source_for_an_unregistered_endpoint() {
         let origin = "http://127.0.0.1:1";
         let url = Url::parse(&format!("{origin}{SOURCE}?path=report.htm")).unwrap();
-        assert!(handles(&url, origin, &reqwest::Method::GET, false));
+        assert!(handles(&url, &reqwest::Method::GET, false));
         let metadata =
             Url::parse(&format!("{origin}/api/workspace/file?path=report.html")).unwrap();
-        assert!(!handles(&metadata, origin, &reqwest::Method::GET, false));
-        assert!(!handles(&metadata, origin, &reqwest::Method::PUT, true));
+        assert!(!handles(&metadata, &reqwest::Method::GET, false));
+        assert!(handles(&metadata, &reqwest::Method::GET, true));
+        assert!(!handles(&metadata, &reqwest::Method::PUT, true));
+        assert_eq!(fetch(metadata, origin).await.unwrap_err(), UNAVAILABLE);
         assert_eq!(fetch(url, origin).await.unwrap_err(), UNAVAILABLE);
+    }
+
+    #[test]
+    fn normalizes_default_port_origin() {
+        let default_port =
+            Url::parse("http://127.0.0.1:80/api/workspace/file?path=report.html").unwrap();
+        assert_eq!(
+            default_port.origin().ascii_serialization(),
+            normalized_origin("http://127.0.0.1:80").unwrap()
+        );
     }
 }

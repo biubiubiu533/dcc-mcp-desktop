@@ -159,6 +159,18 @@ describe('local report presentation without inline CSS', () => {
     const pre = read((await inertHtmlDocument('<p style="white-space:pre">Frame 1\nFrame 2</p>'))!);
     expect(pre.tags).not.toContain('svg');
     expect(pre.tags).toContain('p');
+
+    const rootRtl = read((await inertHtmlDocument('<html dir="rtl"><body style="margin:0"><p>مرحبا</p></body></html>'))!);
+    expect(rootRtl.tags).not.toContain('svg');
+    expect(rootRtl.all('html')[0].dir).toBe('rtl');
+
+    const rootPre = read((await inertHtmlDocument('<html style="white-space:pre"><body style="margin:0"><p>Frame 1\nFrame 2</p></body></html>'))!);
+    expect(rootPre.tags).not.toContain('svg');
+    expect(rootPre.tags).toContain('p');
+
+    const descendantLightOnUnsupportedBg = read((await inertHtmlDocument('<body style="background:hsl(0,0%,0%)"><p style="color:#fff">READ ME</p></body>'))!);
+    expect(descendantLightOnUnsupportedBg.tags).not.toContain('svg');
+    expect(descendantLightOnUnsupportedBg.tags).toContain('p');
   });
 
   it('keeps grapheme clusters together and expands narrow SVG viewports to avoid clipping', async () => {
