@@ -4,7 +4,7 @@ import { AgentActivityList } from '@auroraview/agent-ui';
 import { AgentSourcesCard, AgentStreamingCard } from '@auroraview/agent-ui/streaming-cards';
 import { AlertCircle, Check, FilePenLine, MessageSquareText, Pause, Search, ShieldQuestion, Sparkles, TerminalSquare } from 'lucide-react';
 import {
-  activitySources, activityStatus, publicActivities, visibleActivitySteps,
+  activitySources, activityStatus, publicActivities, publicActivityText, visibleActivitySteps,
 } from '../../lib/chatActivity';
 import type { PersonaState } from '../../vendor/conversation/Persona';
 import type { ReasoningDisplayMode } from '../../types/ecosystem';
@@ -19,6 +19,8 @@ interface Props {
   activity?: PersonaState;
   interrupted?: boolean;
   pendingLabel?: string;
+  /** Last public progress summary retained across tool promotions and quiet gaps. */
+  lastProgressSummary?: string;
   displayMode?: ReasoningDisplayMode;
   onOpenWebLink?: (url: string, label?: string) => void;
 }
@@ -30,7 +32,7 @@ export const ActivityTraceDisclosure = memo(function ActivityTraceDisclosure(pro
 
 function TurnActivity({
   steps, streaming, activity = streaming ? 'thinking' : 'idle', interrupted,
-  thoughtDurationSec, runKey, displayMode = 'minimal', pendingLabel, onOpenWebLink,
+  thoughtDurationSec, runKey, displayMode = 'minimal', pendingLabel, lastProgressSummary, onOpenWebLink,
 }: Props) {
   const { t } = useTranslation();
   const [manualExpanded, setManualExpanded] = useState<boolean>();
@@ -55,6 +57,9 @@ function TurnActivity({
   const expand = t('chat.activity.expand');
   const collapse = t('chat.activity.collapse');
   const paused = activity === 'waiting' ? t('personaStatus.waiting') : t('chat.activity.interrupted');
+  const publicSummary = streaming && displayMode !== 'steps_only' && lastProgressSummary
+    ? publicActivityText(lastProgressSummary)
+    : '';
 
   return <div data-testid="activity-trace-disclosure" data-streaming={active} className="min-w-0">
     <AgentStreamingCard title={title}
@@ -80,5 +85,13 @@ function TurnActivity({
           openSource: t('chat.activity.openSource') }}
         onOpenSource={onOpenWebLink && (source => onOpenWebLink(source.url!, source.title))} />}
     </AgentStreamingCard>
+    {publicSummary && (
+      <p
+        data-testid="last-progress-summary"
+        className="mt-1 px-1 text-[12px] leading-relaxed text-[var(--dcc-secondary)] line-clamp-2"
+      >
+        {publicSummary}
+      </p>
+    )}
   </div>;
 }
