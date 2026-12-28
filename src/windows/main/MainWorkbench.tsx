@@ -524,6 +524,9 @@ export default function MainWorkbench() {
             return;
           }
           if (attempt >= MAX_RESULT_RETRIES) {
+            console.warn(
+              `[surface-bridge] Failed to deliver action result for "${payload.action}" (${payload.actionId}, seq=${payload.seq}) after ${MAX_RESULT_RETRIES + 1} attempts.`,
+            );
             return;
           }
           const delayMs = 500 * Math.pow(2, attempt);
@@ -533,11 +536,15 @@ export default function MainWorkbench() {
           }, delayMs);
           pendingRetryTimers.add(timer);
         })
-        .catch(() => {
+        .catch((err) => {
           if (epoch !== actionEpochRef.current || !useWorkbenchStore.getState().cuemeshOnline) {
             return;
           }
           if (attempt >= MAX_RESULT_RETRIES) {
+            console.warn(
+              `[surface-bridge] Action result delivery threw for "${payload.action}" (${payload.actionId}, seq=${payload.seq}) after ${MAX_RESULT_RETRIES + 1} attempts:`,
+              err,
+            );
             return;
           }
           const delayMs = 500 * Math.pow(2, attempt);
