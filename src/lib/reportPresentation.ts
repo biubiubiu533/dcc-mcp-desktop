@@ -322,7 +322,7 @@ export function reportPresentation(root: Element): ((width: number) => string) |
   }
   if (!content.length || (!styled && !styles.length)) return;
   const rules = readRules(styles);
-  if (!rules || (!rules.length && !styled)) return;
+  if (!rules || (!rules.length && !styled) || rules.some(rule => rule.selector.toLowerCase() === 'html')) return;
   const base = styleFor(body, rules);
   if (base.preformatted) return;
   const items: Block[] = [];

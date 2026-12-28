@@ -168,6 +168,16 @@ describe('local report presentation without inline CSS', () => {
     expect(rootPre.tags).not.toContain('svg');
     expect(rootPre.tags).toContain('p');
 
+    const rootRulePre = read((await inertHtmlDocument('<style>html{white-space:pre}</style><p>Frame 1\nFrame 2</p>'))!);
+    expect(rootRulePre.tags).not.toContain('svg');
+    expect(rootRulePre.tags).toContain('style');
+    expect(rootRulePre.tags).toContain('p');
+
+    const rootRuleRtl = read((await inertHtmlDocument('<style>HTML{direction:rtl}</style><p>مرحبا</p>'))!);
+    expect(rootRuleRtl.tags).not.toContain('svg');
+    expect(rootRuleRtl.tags).toContain('style');
+    expect(rootRuleRtl.tags).toContain('p');
+
     const descendantLightOnUnsupportedBg = read((await inertHtmlDocument('<body style="background:hsl(0,0%,0%)"><p style="color:#fff">READ ME</p></body>'))!);
     expect(descendantLightOnUnsupportedBg.tags).not.toContain('svg');
     expect(descendantLightOnUnsupportedBg.tags).toContain('p');
