@@ -92,6 +92,90 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+test('workspace command review checks the connected service and stages a draft only in the original visible session', async () => {
+  const previous = { window: globalThis.window, localStorage: globalThis.localStorage,
+    __desktopTestInvoke: globalThis.__desktopTestInvoke, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.window = { setTimeout: () => 1, clearTimeout() {}, addEventListener() {}, removeEventListener() {} };
+  globalThis.localStorage = { getItem: () => null, setItem() {} };
+  const operations = [];
+  const run = { id: 'run-1', kind: 'prompt', session_id: 'session-1', agent_id: 'agent', source: 'web', attempts: 2, status: 'failed' };
+  const node = { tenant_id: 'account', node_id: 'studio', instance_id: 'lifetime', status: 'online',
+    is_local: true, capabilities: ['execution_node:local'] };
+  globalThis.__desktopTestInvoke = async (command, args) => {
+    if (command === 'cuemesh_discover') return { base_url: 'http://127.0.0.1:7474', token_required: false };
+    const { request } = args;
+    operations.push(request);
+    const data = ({
+      agents: { agents: [{ id: 'agent', type: 'claude', name: 'Agent', capabilities: { acp: 'supported' } }] },
+      runtimes: { runtimes: [{ agent_id: 'agent', entrypoints: { acp: { available: true } } }] },
+      sessions: { sessions: [{ id: 'session-1', agent_id: 'agent' }, { id: 'session-2', agent_id: 'agent' }] },
+      runs: { runs: [run] }, dcc_instances: { instances: [] }, options: { models: [], efforts: [], tiers: [] },
+      create_run: { ...run, id: 'review-1', status: 'queued' },
+      run: { ...run, id: 'review-1', status: 'completed' },
+      messages: { messages: [{ id: 'm', role: 'user', content: request.session_id }], event_cursor: -1 },
+      events: { session_id: run.session_id, next_after: -1, events: [] },
+      workspace: request.op === 'nodes' ? { ok: true, tenant_id: 'account', nodes: [node] }
+        : request.op === 'commands' ? {
+          run_id: run.id, session_id: run.session_id, task_status: run.status, attempts: 2, event_cursor: 3,
+          capability: { status: 'supported', source: 'native', runtime: 'agent', supports_exit_code: true },
+          commands: [{ schema: 'cuemesh.command_receipt.v1', command_id: 'cmd-1', scope: 'command', run_id: run.id,
+            attempt: 2, execution_node: { kind: 'local' }, runtime: 'agent', state: 'exited', exit_code: 7 }],
+        } : run,
+    })[request.kind];
+    if (!data) throw new Error('Unexpected operation');
+    return { data, revision: null };
+  };
+  let renderer;
+  let workspace;
+  try {
+    const Component = await loadCueMeshComponent();
+    const props = { onManageLocal() {}, onWorkspaceChange: (link) => { workspace = link; } };
+    const view = (visible, chatRequest) => React.createElement(Component, { ...props, visible, chatRequest });
+    await act(async () => { renderer = create(view(true)); });
+    assert.ok(workspace?.scope);
+    assert.equal(operations.filter((op) => op.kind === 'workspace').length, 0);
+    const origin = { action: 'retry', command_id: 'cmd-1', attempt: 2, run_id: 'run-1', session_id: 'session-1',
+      node_id: 'studio', instance_id: 'lifetime', outcome: 'Exit 7', exit_code: 7 };
+    const request = { kind: 'commandReview', scope: workspace.scope, origin, prompt: 'Retry after approval\n' + JSON.stringify(origin), task: {
+      id: run.id, agent: run.agent_id, session: run.session_id, status: run.status, attempts: 2,
+      uncertain: false, node: { tenant: 'account', id: 'studio', instance: 'lifetime', isLocal: true, name: 'Studio',
+        status: 'online', target: { kind: 'local' }, capabilities: ['execution_node:local'], runtimes: ['agent'] },
+    } };
+    await act(async () => { renderer.update(view(false, request)); });
+    assert.equal(operations.filter((op) => op.kind === 'workspace').length, 0);
+    await act(async () => { renderer.update(view(true, request)); await flushTasks(); });
+    const thread = () => renderer.root.findByType('test-thread').props;
+    assert.equal(thread().draft?.prompt, request.prompt);
+    assert.equal(workspace.session, 'session-1');
+    assert.deepEqual(operations.filter((op) => op.kind === 'workspace').map((op) => op.op), ['nodes', 'task']);
+    assert.ok(!operations.some((op) => op.kind === 'create_run'));
+    await act(async () => {
+      await assert.rejects(thread().onSend(request.prompt.replace('cmd-1', 'cmd-2')), isMessageNotSentError);
+    });
+    assert.ok(!operations.some((op) => op.kind === 'create_run'));
+    node.instance_id = 'replaced';
+    await act(async () => { await assert.rejects(thread().onSend(request.prompt), isMessageNotSentError); });
+    assert.ok(!operations.some((op) => op.kind === 'create_run'));
+    node.instance_id = 'lifetime';
+    await act(async () => { await thread().onSend(request.prompt); });
+    const [sent] = operations.filter((op) => op.kind === 'create_run');
+    assert.equal(sent.session_id, 'session-1');
+    assert.deepEqual(sent.context.attrs.command_review, origin);
+    assert.equal(operations.filter((op) => op.kind === 'workspace' && op.op === 'commands' && op.run_id === run.id).length, 1);
+    await act(async () => { renderer.root.findByType('test-sidebar').props.onSession('session-2'); await flushTasks(); });
+    assert.equal(thread().draft, undefined);
+    await act(async () => { renderer.update(view(true, { ...request, scope: 'expired' })); await flushTasks(); });
+    assert.equal(workspace.session, 'session-2');
+    assert.equal(thread().draft, undefined);
+    assert.equal(operations.filter((op) => op.kind === 'create_run').length, 1);
+    assert.ok(!operations.some((op) => ['create_session', 'decide_run_approval'].includes(op.kind)));
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    Object.assign(globalThis, previous);
+  }
+});
+
 test('an active run reconciles its persisted messages by run identity without hiding older identical messages', async () => {
   const previousWindow = globalThis.window;
   const previousStorage = globalThis.localStorage;
