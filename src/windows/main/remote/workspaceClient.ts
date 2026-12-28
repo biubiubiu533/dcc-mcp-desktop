@@ -1,5 +1,5 @@
 import { assertEventCursor, eventPageLimit } from '../../../lib/cueMeshCursor';
-import { redactCommandOutput, type ToolOutputRef } from '../../../lib/commandReceipts';
+import { redactCommandOutput, redactCommandPreview, type ToolOutputRef } from '../../../lib/commandReceipts';
 import {
   canInspectNode, finishedTask, identifier, matchesExecution, parseWorkspaceNodes, record, sameNode, sameRunOwner,
   workspaceRuns, workspaceTask,
@@ -163,6 +163,10 @@ export async function loadOutput(
     read_token: grant.read_token, start_line: cursor.line, char_offset: cursor.offset,
   });
   signal?.throwIfAborted();
+  // A resumed read can arrive with only coordinates. Never infer a safe start from the payload.
+  if (cursor.offset > 0 && !cursor.mask?.value) {
+    return outputPage(raw, grant, { ...cursor, mask: { ...cursor.mask, value: 'line' } });
+  }
   return outputPage(raw, grant, cursor);
 }
 
@@ -188,7 +192,7 @@ export async function taskMessages(link: WorkspaceLink, task: WorkspaceTask, sig
       (binding.origin_node_id != null && binding.origin_node_id !== task.node.id) ||
       (binding.resolved_node_id != null && binding.resolved_node_id !== task.node.id) ||
       (binding.resolved_instance_id != null && binding.resolved_instance_id !== task.node.instance))) continue;
-    messages.set(row.id, { role: row.role, text: sanitizeMessage(redactCommandOutput(row.content.slice(0, 1024))) });
+    messages.set(row.id, { role: row.role, text: sanitizeMessage(redactCommandPreview(row.content)) });
   }
   return [...messages.values()];
 }

@@ -1,6 +1,7 @@
 import {
-  classifyCommandReceipt, foldCommandReceipts, parseCommandReceipt, parseRunCommandsResponse, receiptKey, redactCommandOutput,
-  type CommandReceipt, type ReceiptCapability, type ToolOutputRef,
+  classifyCommandReceipt, foldCommandReceipts, parseCommandReceipt, parseRunCommandsResponse,
+  receiptKey, redactCommandPreview, redactCommandRange,
+  type CommandReceipt, type OutputMask, type ReceiptCapability, type ToolOutputRef,
 } from './commandReceipts';
 import { finishedTask, identifier, matchesExecution, NODE_PROTOCOL, record, type WorkspaceTask } from './remoteWorkspace';
 import { sanitizeMessage } from './telemetryLogger';
@@ -215,8 +216,8 @@ export function workspaceEvidence(task: WorkspaceTask, events: readonly unknown[
         !['prompt.tool.started', 'prompt.tool.updated', 'prompt.tool.completed', 'prompt.tool.failed'].includes(String(event.event_type))) continue;
     const attempt = Number(data.attempt);
     const key = JSON.stringify([attempt, data.tool_id]);
-    const title = typeof data.title === 'string' && data.title.trim()
-      ? sanitizeMessage(redactCommandOutput(data.title.slice(0, 1024))) : undefined;
+    const preview = typeof data.title === 'string' ? redactCommandPreview(data.title) : '';
+    const title = preview.trim() ? sanitizeMessage(preview) : undefined;
     const failed = event.event_type === 'prompt.tool.failed' || data.status === 'failed';
     const done = failed || event.event_type === 'prompt.tool.completed';
     const status = failed ? 'failed' : done ? 'completed' : 'running';
@@ -314,7 +315,7 @@ export function reviewRequest(
   return { kind: 'commandReview', scope, task, origin, prompt: intent + '\n' + JSON.stringify(origin) };
 }
 
-export interface OutputCursor { line: number; offset: number }
+export interface OutputCursor { line: number; offset: number; mask?: OutputMask }
 
 export function outputPage(raw: unknown, grant: ToolOutputRef, cursor: OutputCursor) {
   if (!record(raw) || raw.id !== grant.id || raw.version !== grant.version || raw.file !== grant.file ||
@@ -339,9 +340,10 @@ export function outputPage(raw: unknown, grant: ToolOutputRef, cursor: OutputCur
         (line === cursor.line && offset <= cursor.offset)) throw new Error('Output cursor did not advance');
     next = { line, offset };
   }
-  const text = redactCommandOutput(raw.lines.join('\n'), grant.read_token, {
+  const { text, pending } = redactCommandRange(raw.lines.join('\n'), grant.read_token, {
     cutStart: cursor.offset > 0,
     cutEnd: (next?.offset ?? 0) > 0,
-  });
+  }, cursor.mask);
+  if (next && pending) next.mask = pending;
   return { text, next };
 }

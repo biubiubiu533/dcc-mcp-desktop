@@ -188,14 +188,47 @@ function matchesAcpOptionMutation(mutation: AcpOptionMutation, connection: Conne
 
 const singleReviewNotice = '请先处理当前命令草稿，每次只能审查一条命令。';
 
+const quotedString = /"(?:[^"\\\r\n]|\\.)*"/.source;
+const reviewFields = new RegExp('[{}]|(' + quotedString + ')\\s*:\\s*(' + quotedString + ')?', 'g');
+
+function reviewString(token?: string): string | undefined {
+  if (!token) return;
+  try {
+    return JSON.parse(token);
+  } catch {
+    // An ordinary note may contain non-JSON quoted text.
+    return;
+  }
+}
+
+function hasExtraCommandReview(text: string) {
+  // Recognize fields within one object, even across lines. Never treat pasted JSON as authority.
+  const scopes = [new Set<string>()];
+  for (const [token, rawKey, rawValue] of text.matchAll(reviewFields)) {
+    if (token === '{') scopes.push(new Set());
+    else if (token === '}') {
+      if (scopes.length > 1) scopes.pop();
+    } else {
+      const key = reviewString(rawKey);
+      if (key === 'action') {
+        const action = reviewString(rawValue);
+        if (action !== 'diagnose' && action !== 'retry') continue;
+      } else if (key !== 'command_id' && key !== 'run_id' && key !== 'session_id') continue;
+      const fields = scopes[scopes.length - 1];
+      fields.add(key);
+      if (fields.size === 4) return true;
+    }
+  }
+  return false;
+}
+
 function commandReviewForSend(content: string, staged?: ReviewRequest) {
   if (!staged?.origin) return;
   const identity = JSON.stringify(staged.origin);
   const intent = staged.prompt?.split('\n')[0];
   const included = content.includes(identity);
   // The transport has one command_review slot. Never infer another binding from pasted text.
-  const extra = content.replace(identity, '').split('\n').some(line => line.includes('"command_id"') &&
-    line.includes('"run_id"') && line.includes('"session_id"') && /"action"\s*:\s*"(?:diagnose|retry)"/.test(line));
+  const extra = hasExtraCommandReview(content.replace(identity, ''));
   if (extra || (!included && intent && content.includes(intent))) {
     throw new Error('请只保留原命令的审查信息，或从工作区重新选择命令。');
   }
@@ -368,6 +401,8 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const liveApprovalGeneration = useRef(0);
   const appliedChatRequest = useRef<CueMeshRequest | undefined>(undefined);
   const reviewDraft = useRef<ReviewRequest | undefined>(undefined);
+  // Send flights end at acceptance. A review stays owned until its monitor settles.
+  const submittingReviews = useRef(new Set<ReviewRequest>());
   const viewVisible = useRef(visible);
   viewVisible.current = visible;
   const connectionAttempt = useRef(0);
@@ -1588,6 +1623,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       throw new MessageNotSentError();
     }
     const stagedReview = reviewDraft.current ?? composerDraft?.review;
+    if (stagedReview && submittingReviews.current.has(stagedReview)) throw new MessageNotSentError();
     let review: ReviewRequest | undefined;
     let requestedDccSkill: DccChoice | undefined;
     try {
@@ -1642,6 +1678,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     let createRunStarted = false;
     let uncertainRemembered = false;
     const draft: ComposerDraft = { prompt: content, review };
+    if (stagedReview) submittingReviews.current.add(stagedReview);
     const releaseReview = () => {
       if (reviewDraft.current === stagedReview) reviewDraft.current = undefined;
     };
@@ -1850,6 +1887,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       if (ownMonitor) runControllers.current.delete(ownMonitor);
       if (runMonitor.current === ownMonitor) runMonitor.current = null;
       if (cancellingRun.current === acceptedRunId) cancellingRun.current = undefined;
+      if (stagedReview) submittingReviews.current.delete(stagedReview);
       removeSendFlight(key);
     }
   }
@@ -2446,6 +2484,12 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const visibleQueuedDraft = matchingQueuedDrafts.reduce<QueuedDraft | undefined>((best, draft) =>
     !best || queuedDraftScore(draft) > queuedDraftScore(best) ? draft : best, undefined);
   const composerDraft = visibleQueuedDraft?.draft;
+  const displayedReview = reviewDraft.current ?? composerDraft?.review;
+  function discardReviewDraft() {
+    if (displayedReview && reviewDraft.current === displayedReview && !submittingReviews.current.has(displayedReview)) {
+      reviewDraft.current = undefined;
+    }
+  }
   useEffect(() => {
     if (!visibleQueuedDraft) {
       restoredDraftKey.current = undefined;
@@ -2849,7 +2893,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
             && <StructuredApproval key={`${sessionId}:${runApproval.approval_id}`} ui={runApproval.ui}
               sessionId={sessionId} approval={runApproval} mode="live" pending={approvalPending}
               onDecision={decideApproval} />}</>}
-          draft={composerDraft} onDraftApplied={markDraftApplied}
+          draft={composerDraft} onDraftApplied={markDraftApplied} onDraftCleared={discardReviewDraft}
           agentActionMessageId={(latestAgentProposal && templateIds.length > 0) || handoff ? latestMessage?.id : undefined}
           subagentMessageIds={subagentMessageIds}
           generatedSkillIds={generatedSkills}

@@ -208,47 +208,170 @@ function maskGrant(text: string, grant: string, { cutStart, cutEnd }: OutputEdge
     .replace(/\0+/g, '[redacted]');
 }
 
-function maskAssignments(text: string): string {
+/** Only carry parser state across requests. Never store the previous output or a credential. */
+type ValueMask = 'line' | 'value' | 'private-key' | 'single' | 'double' | 'escaped-double';
+export interface OutputMask {
+  value?: ValueMask;
+  control?: 'esc' | 'osc' | 'osc-escape';
+  footer?: number;
+}
+
+function assignmentEnd(text: string, start: number, open?: ValueMask) {
+  let quote = open === 'single' ? "'" : open === 'double' || open === 'escaped-double' ? '"' : '';
+  let end = start + (open === 'escaped-double' ? 1 : 0);
+  for (; end < text.length; end++) {
+    const char = text[end];
+    if (char === '\\' && quote !== "'") {
+      if (end + 1 < text.length) end++;
+      else if (quote) return { end: text.length, mask: 'escaped-double' as const };
+    } else if (quote) {
+      if (char === quote) quote = '';
+    } else if (char === '"' || char === "'") quote = char;
+    else if (/[\s,;&}]/.test(char)) break;
+  }
+  const mask: ValueMask | undefined = quote === "'" ? 'single' : quote ? 'double' : undefined;
+  return { end, mask };
+}
+
+function maskAssignments(text: string, cutEnd: boolean) {
   // Match only the key and separator. A missing value cannot backtrack into the separator.
   const key = /(?:\b|--)[\w.-]{0,64}(?:token|secret|api[-_]?key|password|passwd|authorization|cookie|credential|private[-_]?key)["']?(?:\s*[:=]\s*|\s+)/gi;
   const parts: string[] = [];
   let copied = 0;
+  let pending: ValueMask | undefined;
   while (key.exec(text)) {
     const start = key.lastIndex;
-    let end = start;
-    let quote = '';
-    while (end < text.length) {
-      const char = text[end];
-      if (char === '\\' && quote !== "'" && end + 1 < text.length) end++;
-      else if (quote) {
-        if (char === quote) quote = '';
-      } else if (char === '"' || char === "'") quote = char;
-      else if (/[\s,;&}]/.test(char)) break;
-      end++;
-    }
+    const { end, mask } = assignmentEnd(text, start);
+    if (end === text.length) pending = mask ?? (cutEnd || start === end ? 'value' : undefined);
     if (end === start) continue;
     parts.push(text.slice(copied, start), '[redacted]');
     copied = end;
     key.lastIndex = end;
   }
-  return parts.join('') + text.slice(copied);
+  return { text: parts.join('') + text.slice(copied), pending };
+}
+
+const keyEnd = /-----END [A-Z ]*PRIVATE KEY-----/;
+const keyBegin = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+
+const endPrefix = '-----END ';
+const endSuffix = 'PRIVATE KEY-----';
+
+// Count the fixed delimiter characters already consumed. Discard any algorithm label.
+function footerProgress(text: string) {
+  const line = text.slice(text.lastIndexOf('\n') + 1);
+  if (endPrefix.startsWith(line)) return line.length;
+  if (!line.startsWith(endPrefix)) return 0;
+  const matched = overlap(line, endSuffix);
+  const label = line.slice(endPrefix.length, line.length - matched);
+  return /^[A-Z ]*$/.test(label) ? endPrefix.length + matched : 0;
+}
+
+function resumeOutput(text: string, pending: ValueMask, cutEnd: boolean) {
+  let end = 0;
+  if (pending === 'private-key') {
+    const close = keyEnd.exec(text);
+    if (!close) return { text: '[redacted]', pending };
+    end = close.index + close[0].length;
+  } else if (pending !== 'line') {
+    const start = pending === 'value' ? text.search(/\S/) : 0;
+    if (start < 0) return { text: '[redacted]', pending };
+    const value = assignmentEnd(text, start, pending);
+    if (value.mask) return { text: '[redacted]', pending: value.mask };
+    end = value.end;
+  }
+  // A suffix can remain part of a quoted shell word. Resume only at a complete row.
+  const newline = text.indexOf('\n', end);
+  if (newline < 0 && cutEnd) return { text: '[redacted]', pending: 'line' as const };
+  return { text: '[redacted]' + (newline < 0 ? '' : text.slice(newline)), pending: undefined };
+}
+
+// OSC may span rows. Recreate only the fixed introducer, never the previous payload.
+function stripTerminalControls(value: string, previous?: OutputMask['control']) {
+  const prefix = previous === 'osc' ? '\x1b]' : previous === 'osc-escape' ? '\x1b]\x1b' : previous ? '\x1b' : '';
+  let pending: OutputMask['control'] = value.endsWith('\x1b') ? 'esc' : undefined;
+  const text = (prefix + value)
+    .replace(/(?:\x1b\]|\x9d)[\s\S]*?(\x07|\x1b\\|\x9c|$)/g, (_, terminator) => {
+      if (!terminator) pending = value.endsWith('\x1b') ? 'osc-escape' : 'osc';
+      return '';
+    })
+    .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*(?:[@-~]|$)/g, '')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '');
+  return { text, pending };
+}
+
+// Preserve ordinary context around an identifiable grant in a standalone range.
+// A carried mask or an unverified workspace read always takes precedence.
+function hasGrantBoundary(text: string, grant: string) {
+  const first = text.split('\n', 1)[0];
+  const head = overlap(grant, first);
+  const at = first.indexOf(grant);
+  const boundary = (index: number) => !first[index] || /\s/.test(first[index]);
+  return (at >= 0 && boundary(at - 1) && boundary(at + grant.length)) || (head > 0 && boundary(head));
+}
+
+/** Redact one bounded range without changing the remote line or character cursor. */
+export function redactCommandRange(value: string, grant?: string, edges: OutputEdges = {}, previous?: OutputMask) {
+  const clean = stripTerminalControls(value, previous?.control);
+  const prefix = edges.cutStart && previous?.value === 'private-key' && previous.footer
+    ? (endPrefix + endSuffix).slice(0, previous.footer) : '';
+  const result = (text: string, mask?: ValueMask) => {
+    const pending: OutputMask = {};
+    if (mask) pending.value = mask;
+    if (clean.pending) pending.control = clean.pending;
+    if (mask === 'private-key' && edges.cutEnd) {
+      const matched = footerProgress(prefix + clean.text);
+      if (matched) pending.footer = matched;
+    }
+    return { text, pending: mask || clean.pending ? pending : undefined };
+  };
+  let pending = previous?.value;
+  if (edges.cutStart && !pending && (!grant || !hasGrantBoundary(clean.text, grant))) pending = 'line';
+  let text = prefix + clean.text;
+  const end = text.search(keyEnd);
+  const begin = text.search(keyBegin);
+  if ((end >= 0 && (begin < 0 || end < begin)) || (edges.cutStart && /^[^\n]*PRIVATE KEY-----/.test(text))) {
+    pending = 'private-key';
+  }
+  if (pending) {
+    const resumed = resumeOutput(text, pending, !!edges.cutEnd);
+    if (resumed.pending) return result(resumed.text, resumed.pending);
+    text = resumed.text;
+  }
+
+  let privateKey = !!edges.cutEnd && /-----BEGIN(?: [A-Z0-9 ]*-{0,4})?$/.test(text);
+  text = text.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:(-----END [A-Z ]*PRIVATE KEY-----)|$)/g,
+    (_, closed) => {
+      if (!closed) privateKey = true;
+      return '[redacted]';
+    });
+  if (grant) text = maskGrant(text, grant, edges);
+  // The closing @ can be beyond the preview. Do not scan beyond the bounded range.
+  const preview = edges.cutEnd ? text
+    .replace(/(https?:\/\/)[^/\s@]+$/i, '$1[redacted]')
+    .replace(/\b(?:sk-|gh[pousr]_|github_pat_)[\w-]*$/g, '[redacted]') : text;
+  const credentials = preview
+    .replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[redacted]@')
+    .replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+/=-]+/gi, '[redacted]');
+  const assignment = maskAssignments(credentials, !!edges.cutEnd);
+  const partial = preview !== text || /\b(?:Bearer|Basic)[ \t]*$/i.test(text);
+  const next = privateKey ? 'private-key' : assignment.pending ?? (partial ? 'line' : undefined);
+  return result(
+    assignment.text.replace(/\b(?:sk-[\w-]{8,}|gh[pousr]_[\w-]{8,}|github_pat_[\w-]{8,})\b/g, '[redacted]'),
+    next,
+  );
 }
 
 /** Only pass bounded text here. Keep line breaks and redact before clipping or displaying. */
 export function redactCommandOutput(value: string, grant?: string, edges: OutputEdges = {}): string {
-  const safe = value
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/g, '')
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
-    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
-  const text = grant ? maskGrant(safe, grant, edges) : safe;
-  // The closing @ can be beyond the preview. Do not read an unbounded URL to find it.
-  const preview = edges.cutEnd ? text.replace(/(https?:\/\/)[^/\s@]+$/i, '$1[redacted]') : text;
-  const credentials = preview
-    .replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[redacted]@')
-    .replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+/=-]+/gi, '[redacted]');
-  return maskAssignments(credentials)
-    .replace(/\b(?:sk-[\w-]{8,}|gh[pousr]_[\w-]{8,}|github_pat_[\w-]{8,})\b/g, '[redacted]')
-    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[redacted]');
+  return redactCommandRange(value, grant, edges).text;
+}
+
+/** Preserve the cut boundary even when the display layer clips the result again. */
+export function redactCommandPreview(value: string): string {
+  const preview = value.slice(0, COMMAND_SUMMARY_MAX_CHARS);
+  return redactCommandOutput(preview, undefined, { cutEnd: preview.length < value.length })
+    .slice(0, COMMAND_SUMMARY_MAX_CHARS);
 }
 
 export function commandSummary(value: unknown, artifact: unknown): { text: string; truncated: boolean } | undefined {
@@ -306,7 +429,7 @@ export function parseReceiptCapability(raw: unknown): ReceiptCapability | null {
   }
   const runtime = asNonEmptyString(raw.runtime) ?? 'unknown';
   const source = asNonEmptyString(raw.source) ?? 'unknown';
-  const reason = redactCommandOutput(asNonEmptyString(raw.reason)?.slice(0, 1024) ?? '');
+  const reason = typeof raw.reason === 'string' ? redactCommandPreview(raw.reason).trim() : '';
   return {
     status: status as ReceiptCapabilityStatus,
     runtime,
