@@ -14,7 +14,7 @@ const status: Record<string, string> = {
   ready: '已就绪', unavailable: '不可用', unhealthy: '检查失败', unknown: '待检查',
 };
 
-function profileForm(agent: Agent): AgentProfile {
+export function profileForm(agent: Pick<Agent, keyof AgentProfile>): AgentProfile {
   return { name: agent.name ?? '', avatar: agent.avatar ?? '', description: agent.description ?? '', instructions: agent.instructions ?? '' };
 }
 
@@ -22,7 +22,7 @@ function sameConnection(left: Connection, right: Connection) {
   return left.baseUrl === right.baseUrl && left.token === right.token;
 }
 
-function ProfileFields({ profile, onChange, required = false }: {
+export function ProfileFields({ profile, onChange, required = false }: {
   profile: AgentProfile; onChange: (profile: AgentProfile) => void; required?: boolean;
 }) {
   const avatar = profile.avatar.trim();

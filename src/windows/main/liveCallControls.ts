@@ -20,7 +20,12 @@ function conversation(chat: Chat) {
   });
   const current = !!agentId && profile?.can_chat !== false &&
     cuemeshClient.isCurrentModelCatalog(catalog, agentId, sessionId);
-  return { agentId, sessionId, profile, backend, current };
+  const runtime = chat.cuemeshRuntimes.find(item => item.agent_id === agentId);
+  const protocol = runtime?.entrypoints?.acp?.protocol;
+  const implicitAcp = catalog.source === 'acp_options' && (protocol
+    ? !['codex-app-server', 'claude-cli'].includes(protocol)
+    : backend !== 'codex' && backend !== 'claude-code');
+  return { agentId, sessionId, profile, backend, current, implicitAcp };
 }
 
 /** Both dial buttons resolve the confirmed catalog after draft materialization. */
@@ -29,6 +34,8 @@ export function liveChatOptions(sessionId: string | null) {
   const scope = conversation(chat);
   const catalog = scope.current && scope.sessionId === sessionId
     ? resolveDispatchCatalog(chat.modelCatalog, scope.profile?.model) : null;
+  // Managed ACP already has a picker. Sending it as a per-turn override can reject the entire dial.
+  if (scope.implicitAcp) return { sessionId, permissionMode: chat.permissionMode, model: null, effort: null };
   if (!catalog || isIncompatibleModelBackendPair(catalog.currentModel, scope.backend)) {
     return { sessionId, permissionMode: chat.permissionMode };
   }
@@ -71,6 +78,8 @@ export function liveCallControls(chat: Chat, call: Call) {
   const scope = conversation(chat);
   const ownsChat = matches(call, scope);
   const execution = acpSession(chat, call, scope);
+  // A named call model is authoritative even before runtime discovery finishes.
+  const inheritsPicker = ownsChat && scope.implicitAcp && call.liveModelRevision != null && !call.activeModel;
   const connected = call.phase === 'live' || call.phase === 'thinking';
   const choices = ownsChat && scope.current ? chat.modelCatalog.models.map(item => ({
     ...item, disabled: isIncompatibleModelBackendPair(item.value, scope.backend),
@@ -78,9 +87,9 @@ export function liveCallControls(chat: Chat, call: Call) {
   let modelUnavailable: 'conversation' | 'busy' | 'unavailable' | null = null;
   if (!ownsChat) modelUnavailable = 'conversation';
   else if (!connected || chat.runtimeChangePending || chat.pendingModelWrite) modelUnavailable = 'busy';
-  else if (!choices.some(choice => !choice.disabled) ||
+  else if (inheritsPicker || !choices.some(choice => !choice.disabled) ||
       (chat.modelCatalog.source === 'acp_options' && !execution?.current())) modelUnavailable = 'unavailable';
-  const modelValue = call.activeModel ?? 'default';
+  const modelValue = call.activeModel ?? (inheritsPicker && scope.current ? chat.modelCatalog.currentModel : 'default');
   const brainModelLabel = choices.find(choice => choice.value === modelValue)?.label ||
     call.activeModelLabel || call.activeModel;
   const retryElsewhere = !!call.retrySessionId && call.retrySessionId !== scope.sessionId;
@@ -122,6 +131,21 @@ export function liveCallControls(chat: Chat, call: Call) {
  */
 export function bindLiveChatModels() {
   let attached: LiveAcpModel | undefined;
+  let projection: {
+    threadId: Chat['activeThreadId'];
+    original: Chat['modelCatalog'];
+    applied: Chat['modelCatalog'];
+  } | undefined;
+
+  function restore() {
+    const previous = projection;
+    projection = undefined;
+    // Never restore over a catalog installed by navigation, rediscovery or another writer.
+    const chat = useWorkbenchStore.getState();
+    if (previous && chat.activeThreadId === previous.threadId && chat.modelCatalog === previous.applied) {
+      useWorkbenchStore.setState({ modelCatalog: previous.original });
+    }
+  }
 
   function project() {
     const call = useLiveCallStore.getState();
@@ -130,7 +154,8 @@ export function bindLiveChatModels() {
     const scope = conversation(chat);
     const catalog = chat.modelCatalog;
     if (!scope.current || !matches(call, scope)) return;
-    if (catalog.source === 'acp_options') {
+    // A revisioned call owns its selection. The saved picker is only a legacy authority.
+    if (catalog.source === 'acp_options' && call.liveModelRevision == null) {
       if (!attached?.current()) {
         attached = acpSession(chat, call, scope);
         if (attached?.current()) void call.syncRunOptions({ sessionId: scope.sessionId, execution: attached });
@@ -144,15 +169,22 @@ export function bindLiveChatModels() {
         !catalog.models.some(item => item.value === call.activeModel) ||
         isIncompatibleModelBackendPair(call.activeModel, scope.backend)) return;
     const next = { ...catalog, currentModel: call.activeModel };
-    if (!call.modelFeedback) cuemeshClient.rememberModelSelection(next, scope.agentId, scope.sessionId);
+    if (call.liveModelRevision != null) {
+      const original = projection?.applied === catalog ? projection.original : catalog;
+      projection = { threadId: chat.activeThreadId, original, applied: next };
+    } else if (!call.modelFeedback) {
+      cuemeshClient.rememberModelSelection(next, scope.agentId, scope.sessionId);
+    }
     useWorkbenchStore.setState({ modelCatalog: next });
   }
 
   const stopCall = useLiveCallStore.subscribe((next, previous) => {
     if (next.activeSessionId !== previous.activeSessionId || next.activeAgentId !== previous.activeAgentId) {
       attached = undefined;
+      restore();
     }
-    if (next.activeModel !== previous.activeModel || next.activeSessionId !== previous.activeSessionId ||
+    if (next.liveModelRevision !== previous.liveModelRevision || next.activeModel !== previous.activeModel ||
+        next.activeSessionId !== previous.activeSessionId ||
         next.pendingModel !== previous.pendingModel || next.modelFeedback !== previous.modelFeedback) project();
   });
   const stopChat = useWorkbenchStore.subscribe((chat, previous) => {
@@ -171,7 +203,8 @@ export function bindLiveChatModels() {
       project();
       return;
     }
-    const modelChanged = catalog.currentModel !== before.currentModel && catalog.currentModel !== call.activeModel;
+    const modelChanged = call.liveModelRevision == null && catalog.currentModel !== before.currentModel &&
+      catalog.currentModel !== call.activeModel;
     const effortChanged = catalog.currentEffort !== before.currentEffort;
     const permissionChanged = chat.permissionMode !== previous.permissionMode;
     if (modelChanged || effortChanged || permissionChanged) {
@@ -187,5 +220,5 @@ export function bindLiveChatModels() {
     project();
   });
   project();
-  return () => { stopChat(); stopCall(); };
+  return () => { stopChat(); stopCall(); restore(); };
 }

@@ -7,6 +7,7 @@ import { create } from 'zustand';
 import {
   CueMeshLiveError,
   LIVE_CALL_CLEANUP_TIMEOUT_MS,
+  LiveStartRecovery,
   deleteCueMeshLiveSession,
   getCueMeshLiveConfig,
   getCueMeshLiveSession,
@@ -126,6 +127,7 @@ interface DialAttempt {
   controller: AbortController;
   options: StartCallOptions;
   previous: RetryContext | null;
+  recovery: LiveStartRecovery;
   timeout?: ReturnType<typeof setTimeout>;
   lossTimer?: ReturnType<typeof setTimeout>;
   channelTimer?: ReturnType<typeof setTimeout>;
@@ -136,6 +138,7 @@ interface DialAttempt {
 
 interface RetryContext {
   options: StartCallOptions;
+  recovery: LiveStartRecovery;
   connection?: LiveCallConnection | string;
   callId: string | null;
   cleanup: Promise<boolean>;
@@ -245,8 +248,8 @@ function disconnect(reason: DisconnectReason, remoteClosed = false, message?: st
   if (!attempt) return;
   const state = useLiveCallStore.getState();
   const callId = activeCallId;
-  const connection = activeConnection;
-  const { options, connected, agentId, previous } = attempt;
+  const { options, connected, agentId, previous, recovery } = attempt;
+  const connection = activeConnection ?? recovery.connection;
   const sessionId = state.activeSessionId ?? options.sessionId;
   const saved: StartCallOptions = {
     ...options, sessionId, agentId: agentId ?? options.agentId,
@@ -267,7 +270,9 @@ function disconnect(reason: DisconnectReason, remoteClosed = false, message?: st
   }
   // A failed redial owns no new call. Keep the last receipt and its original
   // cleanup result separate from the media we just released.
-  retry = !callId && previous ? previous : { options: saved, connection, callId, cleanup };
+  retry = !callId && previous
+    ? { ...previous, connection: previous.connection ?? connection }
+    : { options: saved, connection, callId, cleanup, recovery };
   useLiveCallStore.setState({
     ...idleCall,
     phase: remoteClosed ? 'ended' : 'error',
@@ -283,21 +288,22 @@ function terminalFailure(cause: unknown) {
   return true;
 }
 
-function installOptionSync(owner: DialAttempt, callId: string, sessionId: string, revision?: number) {
+function installOptionSync(owner: DialAttempt, callId: string, sessionId: string, receipt?: CueMeshLiveOptionsReceipt) {
   const connection = activeConnection;
   const target = owner.options.binding?.dccTarget;
   const current = () => attempt === owner && activeCallId === callId &&
     useLiveCallStore.getState().activeSessionId === sessionId;
   const settings: ReturnType<typeof createLiveOptionSync> = createLiveOptionSync({
     callId, sessionId, target, agentId: owner.agentId, signal: owner.controller.signal,
+    modelRevision: receipt?.modelRevision,
     current: () => current() && owner.settings === settings,
     state: useLiveCallStore.getState,
     publish: useLiveCallStore.setState,
-    patch: ({ model, effort, permissionMode }) =>
-      resolveLiveClient().updateSession(callId, { model, effort, permissionMode }, connection),
+    patch: ({ model, effort, permissionMode, expectedModelRevision }) =>
+      resolveLiveClient().updateSession(callId, { model, effort, permissionMode, expectedModelRevision }, connection),
     read: () => resolveLiveClient().getSession(callId, connection),
     terminal: terminalFailure,
-  }, revision);
+  }, receipt?.revision);
   owner.settings = settings;
 }
 
@@ -736,6 +742,7 @@ function submitUtterance(text: string, utteranceId: string) {
     return;
   }
   const isCurrent = turns.beginUtterance();
+  const enteredThinking = useLiveCallStore.getState().phase === 'live';
   appendUserTranscriptTurn(text);
   useLiveCallStore.setState((s) => ({
     phase: s.phase === 'live' ? 'thinking' : s.phase,
@@ -747,8 +754,15 @@ function submitUtterance(text: string, utteranceId: string) {
     utteranceId,
     final: true,
   }, turns.connection).then((ack) => {
+    if (!isCurrent()) return;
+    // A model control does not create a task and will never send a terminal reply.
+    if (ack.accepted && ack.control === 'model' && !ack.runId && enteredThinking) {
+      const state = useLiveCallStore.getState();
+      if (state.phase === 'thinking' && !state.progressLabel) useLiveCallStore.setState({ phase: 'live' });
+      return;
+    }
     // Spoken stop is already handled by CueMesh. A second interrupt could hit the next turn.
-    if (isCurrent()) turns.spokenStop(ack);
+    turns.spokenStop(ack);
   }).catch((cause) => {
     if (!isCurrent() || terminalFailure(cause)) return;
     // A lost POST response does not end the call. A replayed event can still confirm it.
@@ -829,12 +843,13 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       const switched = prev.activeSessionId !== nextSessionId;
       if (switched && attempt && callId && nextSessionId) {
         attempt.agentId = receipt?.agentId;
-        installOptionSync(attempt, callId, nextSessionId, receipt?.revision);
+        installOptionSync(attempt, callId, nextSessionId, receipt);
       }
       set({
         ...(switched && {
           ...emptyLiveOptions,
           activeAgentId: receipt?.agentId ?? null,
+          liveModelRevision: receipt?.modelRevision ?? null,
           activeModel: receipt?.model ?? null,
           activeModelLabel: receipt?.model ?? null,
           activeEffort: receipt?.effort ?? null,
@@ -897,6 +912,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   },
 
   hangUp: async () => {
+    retry?.recovery.discard();
+    attempt?.recovery.discard();
     retry = null;
     if (!isLiveCallActive(get().phase)) {
       if (get().phase !== 'idle') set(idleCall);
@@ -935,6 +952,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
 
   dismissDisconnect: () => {
     if (!retry || attempt) return;
+    retry.recovery.discard();
     retry = null;
     set(idleCall);
   },
@@ -959,6 +977,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     const previous = retry && retry.options.sessionId === options.sessionId ? retry : null;
     const sameConnection = !previous || isLiveConnectionCurrent(previous.connection);
     if (previous && (!sameConnection ||
+        (previous.recovery.connection && (previous.options.agentId ?? null) !== (options.agentId ?? null)) ||
         !sameLiveTarget(previous.options.binding?.dccTarget, dccTarget) ||
         previous.options.binding?.stillCurrent(options.sessionId) === false)) {
       set({ caption: i18n.t(!sameConnection
@@ -968,8 +987,10 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     if (binding && !binding.stillCurrent(options.sessionId)) {
       throw new Error(i18n.t('chat.dccTargetUnavailable'));
     }
+    if (!previous) retry?.recovery.discard();
     const owner: DialAttempt = {
       controller: new AbortController(),
+      recovery: previous?.recovery ?? new LiveStartRecovery(),
       options: { ...options, binding: binding && { ...binding, dccTarget } },
       previous,
       connected: false,
@@ -1084,7 +1105,13 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       dialed.setMuted(get().muted);
       set({ audioStream: dialed.stream as unknown as MediaStream });
 
-      const liveCfg = await withLiveDeadline(resolveLiveClient().getConfig(), 3000, signal).catch(() => null);
+      const liveCfg = await withLiveDeadline(resolveLiveClient().getConfig(), 3000, signal).catch(cause => {
+        // An offline retry must not displace an unresolved offer. Older servers may lack config.
+        if (!owner.recovery.connection || (cause instanceof CueMeshLiveError &&
+            [404, 405, 501].includes(cause.status))) return null;
+        throw cause instanceof CueMeshLiveError ? cause
+          : new CueMeshLiveError('runtime_unreachable', 'Voice service is unavailable.', 0);
+      });
       if (cancelled()) return;
       const requestedModel =
         options.model && options.model.trim() && options.model.trim().toLowerCase() !== 'default'
@@ -1136,6 +1163,9 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       const start = resolveLiveClient().startSession({
         sdp: dialed.offerSdp,
         signal,
+        recovery: owner.recovery,
+        stillCurrent: () => !cancelled() && binding?.stillCurrent(safeSessionId) !== false &&
+          sameLiveTarget(dccTarget, binding?.dccTarget) && (!dccTarget || binding?.targetAvailable?.() !== false),
         ...(dccTarget && { dccTarget }),
         sessionId: safeSessionId,
         agentId: options.agentId ?? null,
@@ -1160,7 +1190,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         }
         const connection = receipt.connection ?? receipt.origin;
         if (cancelled()) {
-          if (receipt.callId !== activeCallId) void cleanupRemote(receipt.callId, connection);
+          if (receipt.callId !== activeCallId && sameLiveTarget(dccTarget, receipt.dccTarget) &&
+              (!options.agentId || receipt.agentId === options.agentId)) void cleanupRemote(receipt.callId, connection);
         } else {
           // Take ownership before the next microtask. Hang-up can run between
           // the receipt callback and the continuation of the bounded wait.
@@ -1180,13 +1211,14 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       activeTurns = turns;
       const resolvedModel = started.model === undefined ? effectiveModel : started.model;
       const resolvedLabel = resolvedModel === effectiveModel ? requestedLabel : resolvedModel;
-      installOptionSync(owner, started.callId, started.sessionId, started.revision);
+      installOptionSync(owner, started.callId, started.sessionId, started);
       set({
         provider: started.provider,
         voice: started.voice ?? null,
         voiceModel: started.voiceModel ?? null,
         activeAgentId: owner.agentId ?? null,
         activeSessionId: started.sessionId,
+        liveModelRevision: started.modelRevision ?? null,
         activeModel: resolvedModel,
         activeModelLabel: resolvedLabel,
         activeEffort: started.effort ?? effectiveEffort,
@@ -1224,7 +1256,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           fail('target');
           return;
         }
-        if (ev.event === 'live.options.updated') {
+        if (ev.event === 'live.options.updated' || ev.event === 'live.options.rejected' || ev.event === 'live.run.model') {
           owner.settings?.event(ev);
           return;
         }

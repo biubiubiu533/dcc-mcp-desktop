@@ -3,13 +3,14 @@ import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { WorkItemsWorkspace } from '@auroraview/agent-ui/work-tracker';
 import { CollaborationSidebar } from './CollaborationSidebar';
+import { useCollaborationNavigation, type CollaborationIntent } from './navigation';
 import '../../../i18n';
 import { WorkTrackersAndInboxView } from '../WorkTrackersAndInboxView';
 
 const controls = vi.hoisted(() => ({
   setRailView: vi.fn(), openSessionTab: vi.fn(), setCustomizeSection: vi.fn(), requestSettingsTab: vi.fn(),
   composerText: 'Existing notes', setComposerText:vi.fn(),
-  showToast: vi.fn(), threads: [], cuemeshAgents: [], leadAgentId: 'lead',
+  showToast: vi.fn(), threads: [], cuemeshAgents: [], leadAgentId: 'lead', liveRosterRevision: 3,
 }));
 const client = vi.hoisted(() => ({
   requestJson: vi.fn(),
@@ -63,6 +64,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => view?.unmount());
+  useCollaborationNavigation.setState({ pending: null, selection: null });
 
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -117,6 +119,70 @@ it('keeps the current view in compact navigation and when restoring the project 
   click('collaboration-toggle-panel');
   expect(find('collaboration-panel')).toHaveLength(1);
   expect(tracker().activeTab).toBe('list');
+});
+
+it('consumes an assistant selection on mount and focuses a review or inbox entry without executing it', async () => {
+  const binding = { tracker_id: 'studio', external_id: 'external-a' };
+  const owned = { ...item, external_bindings: [binding] };
+  client.listIssues.mockResolvedValue({ items: [owned], sources: [source] });
+  client.getIssue.mockResolvedValue({ issue: owned });
+  client.listIssuePrs.mockResolvedValue({
+    items: ['one', 'two'].map((id) => ({ id, issue_id: item.id, project: 'Film' })),
+  });
+  client.getNeedsYouInbox.mockResolvedValue({
+    items: [{ ...binding, kind: 'tracker_attention', title: 'Review task' }],
+  });
+  const context = { source: 'studio', project: 'Film', revision: 3, agentId: 'lead' };
+  const navigate = (target: Partial<CollaborationIntent>) => act(() => {
+    useCollaborationNavigation.setState({ pending: { ...context, tab: 'list', ...target } });
+  });
+  navigate({ issueId: item.id });
+  await mount();
+  expect(tracker().selectedItem?.id).toBe(item.id);
+  expect(tracker().projectFilter).toBe('Film');
+  expect(useCollaborationNavigation.getState().selection).toMatchObject(context);
+  expect(useCollaborationNavigation.getState().pending).toBeNull();
+  navigate({ issueId: item.id, reviewId: 'two', tab: 'prs' });
+  expect(tracker().activeTab).toBe('prs');
+  expect(tracker().selectedItem).toBeNull();
+  expect(tracker().prs.map((row: { id: string }) => row.id)).toEqual(['two']);
+  navigate({ inboxId: 'tracker:studio:external-a', tab: 'needs_you' });
+  expect(tracker().needsYouItems).toMatchObject([{ title: 'Review task' }]);
+  navigate({ issueId: item.id, revision: 1 });
+  expect(tracker().activeTab).toBe('needs_you');
+  expect(client.createIssue).not.toHaveBeenCalled();
+  expect(controls.openSessionTab).not.toHaveBeenCalled();
+});
+
+it('removes an open task if the detail read no longer confirms the active source', async () => {
+  const bound = { ...item, external_bindings: [{ tracker_id: 'studio', external_id: 'external-a' }] };
+  client.listIssues.mockResolvedValue({ items: [bound], sources: [source] });
+  await mount();
+  act(() => view.root.findByType(CollaborationSidebar).props.onSource('studio'));
+  await act(async () => { tracker().onSelectItem(item.id); });
+  expect(client.getIssue).toHaveBeenCalledWith(item.id);
+  expect(tracker().selectedItem).toBeNull();
+  expect(tracker().items).toEqual([]);
+});
+
+it('clears stale rows on a failed refresh', async () => {
+  await mount();
+  expect(tracker().items).toHaveLength(1);
+  client.listIssuePrs.mockRejectedValue(new Error('Disconnected'));
+  await act(async () => {
+    tracker().onRefresh();
+    await vi.advanceTimersByTimeAsync(1);
+  });
+  expect(tracker().items).toEqual([]);
+  expect(view.root.findAllByProps({ role: 'alert' })).toHaveLength(1);
+});
+
+it('withdraws a selected task if the server revokes access after the list read', async () => {
+  await mount();
+  client.getIssue.mockRejectedValue({ status: 403 });
+  await act(async () => { tracker().onSelectItem(item.id); });
+  expect(tracker().selectedItem).toBeNull();
+  expect(tracker().items).toEqual([]);
 });
 
 it('keeps embedded navigation and the existing default list', async () => {

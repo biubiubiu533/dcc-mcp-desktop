@@ -23,6 +23,7 @@ import {
   getCueMeshLiveConfig,
   getCueMeshLiveSession,
   isLiveConnectionCurrent,
+  LiveStartRecovery,
   interruptCueMeshLiveSession,
   patchCueMeshLiveConfig,
   postCueMeshLiveUtterance,
@@ -190,6 +191,69 @@ describe('Live voice config and inline approval API clients', () => {
     mockFetch.mockResolvedValueOnce(jsonResponse({}));
     await getCueMeshLiveConfig();
     expect(mockFetch.mock.calls[1]?.[0]).toBe('http://127.0.0.1:19787/api/v1/live/config');
+  });
+
+  it('pins an ambiguous offer before and after managed listener preparation', async () => {
+    desktopWindow();
+    const recovery = new LiveStartRecovery();
+    const host = (port: number) => ({ online: true, port, loopback_url: 'http://127.0.0.1:' + port });
+    const offer = { sessionId: 'chat', agentId: 'agent', sdp: 'first', recovery };
+    status.mockResolvedValueOnce(host(7474)).mockResolvedValueOnce(host(19787)).mockResolvedValueOnce(host(7474));
+    mockFetch.mockRejectedValueOnce(new Error('lost answer'));
+    await expect(startCueMeshLiveSession(offer)).rejects.toMatchObject({ code: 'runtime_unreachable' });
+    const first = JSON.parse(mockFetch.mock.calls[0][1].body).startProof;
+    expect(/^[0-9a-f]{64}$/.test(first)).toBe(true);
+    expect(JSON.stringify(recovery)).toBe('{}');
+    const retry = { ...offer, sdp: 'second' };
+    await expect(startCueMeshLiveSession(retry)).rejects.toMatchObject({ code: 'runtime_changed' });
+    expect(mockFetch).toHaveBeenCalledOnce();
+    mockFetch.mockResolvedValueOnce(jsonResponse({ callId: 'next', sessionId: 'chat', agentId: 'agent', sdp: 'answer' }));
+    await startCueMeshLiveSession({ ...retry, sdp: 'third' });
+    const last = JSON.parse(mockFetch.mock.lastCall![1].body);
+    expect(last.previousStartProof === first && last.startProof !== first).toBe(true);
+    expect(last.replaceExisting).toBe(false);
+    expect(recovery.connection).toBeUndefined();
+  });
+
+  it('rejects a changed account during DCC verification and never reflects a proof from a conflict', async () => {
+    let account = 'fixture-a';
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {}, location: { search: '' }, localStorage: {
+      getItem: (key: string) => key === 'cuemesh_token' ? account : null,
+    } });
+    const recovery = new LiveStartRecovery();
+    const offer = { sessionId: 'chat', agentId: 'agent', sdp: 'first', recovery,
+      dccTarget: { app: 'fixture', instanceId: 'host', pid: 42 } };
+    status.mockResolvedValue({ online: true, port: 7474, loopback_url: 'http://127.0.0.1:7474' });
+    checkTarget.mockResolvedValueOnce(undefined).mockImplementationOnce(async () => { account = 'fixture-b'; })
+      .mockResolvedValueOnce(undefined);
+    mockFetch.mockRejectedValueOnce(new Error('lost answer'));
+    await expect(startCueMeshLiveSession(offer)).rejects.toMatchObject({ code: 'runtime_unreachable' });
+    await expect(startCueMeshLiveSession({ ...offer, sdp: 'next' })).rejects.toMatchObject({ code: 'runtime_changed' });
+    expect(mockFetch).toHaveBeenCalledOnce();
+    account = 'fixture-a';
+    mockFetch.mockImplementationOnce(async (_url, init) => {
+      const body = JSON.parse(init.body);
+      return jsonResponse({ code: 'call_in_progress', error: body.previousStartProof + ' ' + body.startProof }, 409);
+    });
+    await expect(startCueMeshLiveSession({ ...offer, sdp: 'third' })).rejects.toMatchObject({
+      code: 'call_in_progress', message: 'Voice request failed.', status: 409,
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    recovery.discard();
+  });
+
+  it('strips offer-only fields without hiding a provider termination event', async () => {
+    vi.useFakeTimers();
+    const data = { callId: 'owned', sessionId: 'chat', reason: 'session_expired' };
+    const payload = { ...data, startProof: 'discard', extra: { previousStartProof: 'discard' } };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
+      'id: 1\nevent: live.closed\ndata: ' + JSON.stringify(payload) + '\n\n',
+    )));
+    const receive = vi.fn();
+    const off = subscribeCueMeshLiveEvents('owned', receive);
+    await vi.advanceTimersByTimeAsync(0);
+    off();
+    expect(receive).toHaveBeenCalledExactlyOnceWith({ event: 'live.closed', seq: 1, data: { ...data, extra: {} } });
   });
 
   it('never transfers a verified replacement to a different managed listener', async () => {
@@ -585,6 +649,80 @@ describe('Live voice config and inline approval API clients', () => {
     expect(isLiveConnectionCurrent(connection)).toBe(false);
     await expect(getCueMeshLiveSession('a/b', connection)).rejects.toMatchObject({ code: 'runtime_changed' });
     expect(mockFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('preserves revision zero and projects only the model receipt on authenticated calls', async () => {
+    const origin = 'https://voice.example.invalid';
+    vi.stubGlobal('window', {
+      location: { search: '?cuemesh=' + origin },
+      localStorage: { getItem: (key: string) => key === 'cuemesh_token' ? 'qa-account' : null },
+    });
+    const owner = { callId: 'call', sessionId: 'chat', agentId: 'agent' };
+    const evidence = {
+      callId: owner.callId, sourceCallId: owner.callId, sessionId: owner.sessionId,
+      runId: 'run', model: 'large', modelRevision: 1, reportedModel: 'large', status: 'verified',
+    };
+    const extra = { promptPreview: 'private', utterances: ['private'], recentEvents: ['private'],
+      recovery: { text: 'private' }, token: 'private', authorization: 'private' };
+    const selected = { ...owner, model: 'large', modelRevision: 1 };
+    mockFetch.mockResolvedValueOnce(jsonResponse({ ...owner, ...extra, model: 'small', modelRevision: 0, sdp: 'answer' }))
+      .mockResolvedValueOnce(jsonResponse({ ...selected, ...extra }))
+      .mockResolvedValueOnce(jsonResponse({ ...selected, ...extra, lastSeq: 9,
+        lastModelReceipt: { ...evidence, ...extra, error: 'private' } }));
+    const started = await startCueMeshLiveSession({ sdp: 'offer', sessionId: 'chat', agentId: 'agent' });
+    expect(started.modelRevision).toBe(0);
+    const updated = await updateCueMeshLiveSession('call', { model: 'large', expectedModelRevision: 0 }, started.connection);
+    const read = await getCueMeshLiveSession('call', started.connection);
+    expect(updated).toEqual(selected);
+    expect(read).toEqual({ ...selected, lastSeq: 9, lastModelReceipt: evidence });
+    expect(JSON.stringify([started, updated, read])).not.toMatch(/private|qa-account/);
+    expect(mockFetch.mock.calls.map(([, init]) => init.method)).toEqual(['POST', 'PATCH', 'GET']);
+    expect(JSON.parse(mockFetch.mock.calls[1][1].body)).toEqual({ model: 'large', expectedModelRevision: 0 });
+    for (const [url, init] of mockFetch.mock.calls.slice(1)) {
+      expect(url).toBe(origin + '/api/v1/live/sessions/call');
+      expect(init.redirect).toBe('error');
+      expect(init.headers.Authorization).toBe('Bearer qa-account');
+    }
+  });
+
+  it.each([-1, 0.5, Number.MAX_SAFE_INTEGER + 1])('rejects invalid model revision %s before PATCH', async revision => {
+    await expect(updateCueMeshLiveSession('call', { model: 'large', expectedModelRevision: revision }))
+      .rejects.toMatchObject({ code: 'invalid_model_revision' });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('never treats malformed revisions or foreign run receipts as legacy', async () => {
+    const owner = { callId: 'a', sessionId: 's', model: 'large', modelRevision: 1 };
+    const evidence = {
+      ...owner, sourceCallId: 'a', runId: 'r', reportedModel: 'large', status: 'verified',
+    };
+    for (const override of [
+      { modelRevision: '1' }, { modelRevision: null }, { modelRevision: -1 },
+      { lastModelReceipt: { ...evidence, sessionId: 'other' } },
+      { lastModelReceipt: { ...evidence, modelRevision: 0 } },
+      { lastModelReceipt: { ...evidence, reportedModel: { token: 'private' } } },
+    ]) {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ ...owner, ...override }));
+      await expect(getCueMeshLiveSession('a')).rejects.toMatchObject({ code: 'model_unconfirmed' });
+    }
+  });
+
+  it('strips unrelated fields from runtime evidence on the admitted event stream', async () => {
+    vi.useFakeTimers();
+    const receipt = {
+      callId: 'call', sessionId: 'session', runId: 'run', sourceCallId: 'call', model: 'large',
+      reportedModel: 'small', modelRevision: 2, status: 'mismatch',
+    };
+    const stream = 'id: 1\nevent: live.run.model\ndata: ' +
+      JSON.stringify({ ...receipt, token: 'private', error: 'private', promptPreview: 'private' }) +
+      '\n\nid: 2\nevent: live.closed\ndata: {}\n\n';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(stream)));
+    const receive = vi.fn();
+    const unsubscribe = subscribeCueMeshLiveEvents('call', receive);
+    await vi.advanceTimersByTimeAsync(0);
+    unsubscribe();
+    expect(receive.mock.calls[0][0]).toEqual({ seq: 1, event: 'live.run.model', data: receipt });
+    expect(JSON.stringify(receive.mock.calls)).not.toContain('private');
   });
 
   it('rejects foreign ordinary conversation receipts without hanging up their owner', async () => {

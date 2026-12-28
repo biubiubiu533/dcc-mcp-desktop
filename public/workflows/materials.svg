@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="112" viewBox="0 0 256 112">
+  <title>Three vessel finishes in the same light</title>
+  <defs>
+    <linearGradient id="clay">
+      <stop stop-color="#C16D50"/><stop offset=".3" stop-color="#F6BA91"/><stop offset="1" stop-color="#A85240"/>
+    </linearGradient>
+    <linearGradient id="glaze">
+      <stop stop-color="#16758B"/><stop offset=".28" stop-color="#62C6D2"/><stop offset=".6" stop-color="#16758B"/>
+      <stop offset=".95" stop-color="#10445B"/><stop offset="1" stop-color="#62C6D2"/>
+    </linearGradient>
+    <linearGradient id="metal">
+      <stop stop-color="#465785"/><stop offset=".25" stop-color="#F1F7FC"/><stop offset=".42" stop-color="#B2C4D9"/>
+      <stop offset=".52" stop-color="#49607A"/><stop offset=".77" stop-color="#E6EEF6"/><stop offset="1" stop-color="#49607A"/>
+    </linearGradient>
+    <path id="form" d="M-18 28v-6C-42 3-29-11-15-18q5-4 2-13h26q-3 9 2 13C29-11 42 3 18 22v6q-18 6-36 0"/>
+    <g id="rim">
+      <ellipse cy="-31" rx="13" ry="3.3" fill="#102544" stroke="currentColor" stroke-width="2.5"/>
+      <path d="M-18 22q18 5 36 0" stroke="#102544" stroke-opacity=".4" fill="none"/>
+    </g>
+  </defs>
+  <path fill="#20344D" d="M0 0h256v112H0z"/>
+  <path fill="#314962" d="M0 71q128-16 256 0v41H0z"/>
+  <g fill="#142338">
+    <ellipse cx="56" cy="88" rx="32" ry="5"/><ellipse cx="139" cy="88" rx="32" ry="5"/><ellipse cx="220" cy="88" rx="32" ry="5"/>
+  </g>
+  <g transform="translate(46 56)">
+    <use href="#form" fill="url(#clay)"/><use href="#rim" color="#F6BA91"/>
+    <path d="M-29-1q28 8 58 0M-28 8q28 8 56 0M-25 14q25 7 50 0" fill="none" stroke="#FFF6E5" opacity=".35"/>
+  </g>
+  <g transform="translate(128 56)">
+    <use href="#form" fill="url(#glaze)"/><use href="#rim" color="#62C6D2"/>
+    <path d="M-9-26v5m-6 9q-9 8-6 17" stroke="#FFFEF8" stroke-width="3" fill="none" opacity=".84" stroke-linecap="round"/>
+    <path d="M22-7q9 10 0 20" stroke="#62C6D2" stroke-width="2" fill="none" opacity=".6"/>
+  </g>
+  <g transform="translate(210 56)">
+    <use href="#form" fill="url(#metal)"/><use href="#rim" color="#D5DFEA"/>
+    <path d="M-28-3q24 6 56 0M-29 3q29 8 58 0M-28 8q30 8 56 0" stroke="#FFFAF0" opacity=".5" fill="none"/>
+  </g>
+</svg>

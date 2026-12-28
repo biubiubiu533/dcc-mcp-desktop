@@ -6,7 +6,7 @@
  * DCC Buddy's live DCC scene outliner and workspace files into `systemSlot`.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Crosshair, FileCode2, Layers } from 'lucide-react';
 import {
   AgentDeliverableLibrary,
@@ -14,19 +14,13 @@ import {
   type AgentDeliverableItem,
   type AgentDeliverableLabels,
 } from '@auroraview/agent-ui/deliverables';
-import {
-  listLibraryOutputs,
-  type OutputAssetKind,
-  type OutputAssetRecord,
-} from '../../api/cuemeshNextClient';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
+import { ResourceSpace, type OpenResource } from '../../components/resources/ResourceSpace';
 import { resolvePreviewableMediaUrl } from '../../components/RichMarkdown';
 import { useTranslation } from 'react-i18next';
-import { cuemeshClient } from '../../api/cuemeshClient';
-import { isTauriShell, resolveCueMeshOrigin } from '../../platform/platformAdapter';
-import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore';
-import { canSearchLocal, materialProject, materialThreads, scopedOutputs, sentMaterials, type SentMaterial } from './materialSearch';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { useLibrarySearch } from './library/useLibrarySearch';
+import type { LibraryEntry } from './library/projection';
 
 const ZH_DELIVERABLE_LABELS: Partial<AgentDeliverableLabels> = {
   libraryTitle: '资源库',
@@ -54,30 +48,19 @@ const ZH_DELIVERABLE_LABELS: Partial<AgentDeliverableLabels> = {
   emptyHint: '生成的视频、图片、3D 资产与交互 Space 会自动归档于此。',
 };
 
-function safeIsoDate(raw?: string | number | null): string {
-  if (raw != null && raw !== '') {
-    const d = new Date(raw);
-    if (!Number.isNaN(d.getTime())) return d.toISOString();
-  }
-  return new Date().toISOString();
-}
-
-function toAgentDeliverableItem(record: OutputAssetRecord): AgentDeliverableItem {
-  const resolvedMedia = resolvePreviewableMediaUrl(record.path);
-  const previewUrl =
-    record.preview_url ||
-    (typeof resolvedMedia === 'string' ? resolvedMedia : resolvedMedia?.url || null);
+function toAgentDeliverableItem({ record, timestamp, location, thread }: LibraryEntry): AgentDeliverableItem {
+  const previewUrl = location.type === 'media' ? resolvePreviewableMediaUrl(location.value)?.url : null;
   return {
     id: record.id,
     kind: record.kind,
     title: record.title,
     path: record.path,
-    previewUrl: record.id.startsWith('local_') && !record.path.startsWith('/artifacts/') ? null : previewUrl,
+    previewUrl,
     snippet: record.snippet ?? null,
-    createdAt: record.created_at ?? null,
+    createdAt: timestamp,
     sizeBytes: record.size_bytes ?? null,
     durationMs: record.duration_ms ?? null,
-    sessionId: record.session_id ?? null,
+    sessionId: thread?.cuemeshSessionId ?? null,
     parentSessionId: record.parent_session_id ?? null,
     sessionTitle: record.session_title ?? null,
     messageId: record.message_id ?? null,
@@ -89,237 +72,21 @@ function toAgentDeliverableItem(record: OutputAssetRecord): AgentDeliverableItem
 }
 
 export function LibraryView() {
+  const host = useWorkbenchStore();
   const {
-    instances,
-    workspaceFiles,
-    spacesArtifacts,
-    threads, leadAgentId, cuemeshOnline, bootstrapPhase, liveRosterRevision,
-    sceneOutlinerDcc,
-    sceneOutlinerObjects,
-    selectThread,
-    setRailView,
-    openArtifactTab,
-    openFileInRightPane,
-    attachWorkspaceFile,
-    refreshSpacesArtifacts,
-    refreshSceneOutliner,
-    triggerDccDeepLink,
-    showToast,
-  } = useWorkbenchStore();
-
-  const {t} = useTranslation();
-  const [query, setQuery] = useState('');
-  const [kind, setKind] = useState('all');
-  const [project, setProject] = useState('');
-  const [matches, setMatches] = useState<Awaited<ReturnType<typeof cuemeshClient.searchSessions>>>([]);
-  const [extraOutputs, setExtraOutputs] = useState<OutputAssetRecord[]>([]);
-  const request = useRef(0);
-  const [searchState, setSearchState] = useState<'idle' | 'searching' | 'done' | 'error'>('idle');
-  const ready = cuemeshOnline && bootstrapPhase === 'ready' && liveRosterRevision === cuemeshClient.getConnectionRevision();
-  const roster = useMemo(() => materialThreads(threads, leadAgentId, ready), [threads, leadAgentId, ready]);
-  const projects = useMemo(() => Array.from(new Set(roster.map(materialProject).filter(Boolean))), [roster]);
-  const scope = useMemo(() => project ? roster.filter((th) => materialProject(th) === project) : roster, [roster, project]);
-  const text = query.trim().toLocaleLowerCase();
-  const local = ready && canSearchLocal(cuemeshClient.getBaseUrl(), resolveCueMeshOrigin(), isTauriShell(),
-    typeof window !== 'undefined' ? window.location?.origin : undefined);
-  const clearSearch = useCallback(() => {
-    request.current++;
-    setMatches([]);
-    setExtraOutputs([]);
-    setSearchState('idle');
-  }, []);
-  useEffect(() => {
-    clearSearch();
-    return () => { request.current++; };
-  }, [clearSearch, leadAgentId, ready, liveRosterRevision]);
-  const searchLocal = async () => {
-    if (!text || !local || !scope.length || liveRosterRevision !== cuemeshClient.getConnectionRevision()) return;
-    const serial = ++request.current;
-    const base = cuemeshClient.getBaseUrl();
-    setSearchState('searching');
-    const [sessions, assets] = await Promise.allSettled([
-      cuemeshClient.searchSessions({ query: query.trim(), agentId: leadAgentId, includeArchived: false, limit: 50 }),
-      listLibraryOutputs({ q: query.trim(), limit: 200 }),
-    ]);
-    if (serial !== request.current || base !== cuemeshClient.getBaseUrl() ||
-        liveRosterRevision !== cuemeshClient.getConnectionRevision()) return;
-    const ids = new Set(scope.map((thread) => thread.cuemeshSessionId));
-    setMatches(sessions.status === 'fulfilled' ? sessions.value.filter((hit) => ids.has(hit.session_id)) : []);
-    setExtraOutputs(assets.status === 'fulfilled' ? scopedOutputs(assets.value.items ?? [], scope) : []);
-    setSearchState(sessions.status === 'fulfilled' && assets.status === 'fulfilled' ? 'done' : 'error');
-  };
-  const sent = useMemo(() => sentMaterials(scope, matches), [scope, matches]);
-  const rows = useMemo(() => sent.filter((item) => (kind === 'all' || kind === 'sent' || item.kind === kind) &&
-    (!text || item.label.toLocaleLowerCase().includes(text))), [sent, kind, text]);
-  const jumpToMessage = async (item: SentMaterial) => {
-    if (liveRosterRevision !== cuemeshClient.getConnectionRevision()) return;
-    if (!scope.some((th) => th.id === item.threadId && th.cuemeshSessionId === item.sessionId)) return;
-    useExternalSessionsStore.getState().closeExternalSession();
-    setRailView('home');
-    await selectThread(item.threadId).catch(() => undefined);
-    const state = useWorkbenchStore.getState();
-    const source = state.threads.find((th) => th.id === item.threadId && th.cuemeshSessionId === item.sessionId);
-    if (liveRosterRevision !== cuemeshClient.getConnectionRevision() || !source || state.activeThreadId !== source.id || state.railView !== 'home') return;
-    const turn = source.turns.find((entry) => entry.id === item.messageId);
-    if (!turn) {
-      showToast(t('materials.notLoaded'));
-      return;
-    }
-    window.requestAnimationFrame(() => {
-      const latest = useWorkbenchStore.getState();
-      if (latest.activeThreadId !== item.threadId || latest.railView !== 'home') return;
-      window.dispatchEvent(new CustomEvent('dcc:jump-to-turn', {detail: { turnAnchor: turn.id }}));
-    });
-  };
+    instances, workspaceFiles, sceneOutlinerDcc, sceneOutlinerObjects,
+    setRailView, openArtifactTab, attachWorkspaceFile,
+    refreshSceneOutliner, triggerDccDeepLink,
+  } = host;
+  const { t } = useTranslation();
+  const {
+    query, kind, project, projects, scope, text, local, ready, searchState, rows, filtered, loading,
+    setKind, searchLocal, jumpToMessage, loadLibrary, openItem, changeProject, changeQuery,
+  } = useLibrarySearch(host, t('materials.notLoaded'));
   const [facet, setFacet] = useState<AgentDeliverableFacet>('all');
-  const [loading, setLoading] = useState(false);
-  const [serverOutputs, setServerOutputs] = useState<OutputAssetRecord[]>([]);
+  const items = useMemo(() => filtered.map(toAgentDeliverableItem), [filtered]);
 
-  const loadSerial = useRef(0);
-  const loadLibrary = useCallback(async () => {
-    const serial = ++loadSerial.current;
-    setLoading(true);
-    try {
-      const [libRes] = await Promise.all([
-        listLibraryOutputs({ limit: 200 }).catch(() => ({
-          count: 0,
-          facet_counts: {},
-          items: [] as OutputAssetRecord[],
-        })),
-        refreshSpacesArtifacts().catch(() => undefined),
-      ]);
-      if (serial === loadSerial.current && liveRosterRevision === cuemeshClient.getConnectionRevision()) {
-        setServerOutputs(libRes.items || []);
-      }
-    } finally {
-      if (serial === loadSerial.current) setLoading(false);
-    }
-  }, [refreshSpacesArtifacts, liveRosterRevision]);
-
-  useEffect(() => {
-    setServerOutputs([]);
-    void loadLibrary();
-    return () => { loadSerial.current++; };
-  }, [loadLibrary]);
-
-  const items = useMemo<AgentDeliverableItem[]>(() => {
-    const map = new Map<string, OutputAssetRecord>();
-
-    const outputs = scopedOutputs([...serverOutputs, ...extraOutputs], scope);
-    for (const item of outputs) {
-      map.set(`${item.session_id || ''}::${item.path}`, item);
-    }
-
-    for (const sp of project || !ready ? [] : spacesArtifacts) {
-      const key = `space::${sp.id}`;
-      if (!map.has(key)) {
-        map.set(key, {
-          id: `space_${sp.id}`,
-          kind: 'space',
-          title: sp.title || sp.id,
-          path: `/api/v1/artifacts/${sp.id}`,
-          preview_url: `/api/v1/artifacts/${sp.id}`,
-          snippet: sp.description || `交互 Space · v${sp.version ?? 1}`,
-          created_at: sp.updated_at || new Date().toISOString(),
-          metadata: { artifact_id: sp.id, version: sp.version ?? 1 },
-        });
-      }
-    }
-
-    for (const th of scope) {
-      th.turns.forEach((turn, idx) => {
-        const text = turn.replyMarkdown || '';
-        const matches = text.match(
-          /(?:\/artifacts\/|https?:\/\/|file:\/\/\/)[^\s)"'`<>]+\.(?:mp4|webm|mov|png|jpe?g|webp|gif|glb|usd|fbx|blend|html|pdf)/gi,
-        );
-        if (!matches) return;
-        for (const raw of matches) {
-          const dedupKey = `${th.cuemeshSessionId || th.id}::${raw}`;
-          if (map.has(dedupKey)) continue;
-          const clean = raw.split(/[?#]/)[0];
-          const title = clean.split(/[\\/]/).pop() || clean;
-          const ext = (clean.split('.').pop() || '').toLowerCase();
-          const kind: OutputAssetKind = ['mp4', 'webm', 'mov'].includes(ext)
-            ? 'video'
-            : ['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext)
-              ? 'image'
-              : ['glb', 'usd', 'fbx', 'blend'].includes(ext)
-                ? 'model3d'
-                : ext === 'html'
-                  ? 'space'
-                  : 'document';
-          const resolvedMedia = raw.startsWith('/artifacts/') ? resolvePreviewableMediaUrl(raw) : null;
-          const previewUrl =
-            typeof resolvedMedia === 'string'
-              ? resolvedMedia
-              : resolvedMedia?.url || null;
-          map.set(dedupKey, {
-            id: `local_${th.id}_${turn.id}_${title}`,
-            kind,
-            title,
-            path: raw,
-            preview_url: previewUrl,
-            session_id: th.cuemeshSessionId || th.id,
-            session_title: th.title,
-            message_id: turn.runId || turn.id,
-            turn_index: idx,
-            agent_id: th.agentId || undefined,
-            snippet: (turn.userText || turn.replyMarkdown || '').slice(0, 110),
-            created_at: safeIsoDate(turn.timestamp || th.updatedAt),
-          });
-        }
-      });
-    }
-
-    return Array.from(map.values())
-      .filter((entry) => !text || [entry.title, entry.snippet, entry.path, entry.issue_key]
-        .some((value) => value?.toLocaleLowerCase().includes(text)))
-      .map(toAgentDeliverableItem);
-  }, [serverOutputs, extraOutputs, spacesArtifacts, scope, project, text, ready]);
-
-  const handleOpenPreview = (item: AgentDeliverableItem) => {
-    const artifactId =
-      typeof item.metadata?.artifact_id === 'string' ? item.metadata.artifact_id : null;
-    setRailView('home');
-    if (artifactId) {
-      openArtifactTab({ artifactId, title: item.title });
-      return;
-    }
-    void openFileInRightPane(item.previewUrl || item.path, item.title);
-  };
-
-  const handleJumpToTurn = (item: AgentDeliverableItem) => {
-    if (!item.sessionId) {
-      handleOpenPreview(item);
-      return;
-    }
-    const targetThread = threads.find(
-      (t) =>
-        t.cuemeshSessionId === item.sessionId ||
-        t.id === item.sessionId ||
-        (item.parentSessionId &&
-          (t.cuemeshSessionId === item.parentSessionId || t.id === item.parentSessionId)),
-    );
-    if (!targetThread) {
-      showToast('未在本地会话列表中找到源对话，已在右侧直接预览产物');
-      handleOpenPreview(item);
-      return;
-    }
-    void selectThread(targetThread.id);
-    setRailView('home');
-    window.setTimeout(() => {
-      window.dispatchEvent(
-        new CustomEvent('dcc:jump-to-turn', {
-          detail: {
-            turnAnchor: item.messageId || undefined,
-            turnIndex: typeof item.turnIndex === 'number' ? item.turnIndex : undefined,
-          },
-        }),
-      );
-    }, 180);
-  };
-
-  const systemSlot = (
+  const systemSlot = (open: OpenResource) => (
     <div className="space-y-5">
       <section className="space-y-3 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -380,7 +147,7 @@ export function LibraryView() {
         )}
       </section>
 
-      <section className="space-y-2">
+      {local && <section className="space-y-2">
         <h2 className="text-[13px] font-semibold text-[var(--dcc-text)]">
           工作区文件 ({workspaceFiles.length})
         </h2>
@@ -404,10 +171,7 @@ export function LibraryView() {
               <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    setRailView('home');
-                    void openFileInRightPane(f.path, f.name);
-                  }}
+                  onClick={() => open(f)}
                   className="rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-1 text-[11px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
                 >
                   打开
@@ -426,15 +190,14 @@ export function LibraryView() {
             </div>
           ))}
         </div>
-      </section>
+      </section>}
     </div>
   );
 
   return (
-    <div
-      data-testid="library-view"
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]"
-    >
+    <ResourceSpace key={host.liveRosterRevision} connectionRevision={host.liveRosterRevision}
+      ready={ready} local={local} items={items} onOpenArtifact={(item) => void openItem(item, 'preview')}>
+      {(open) => <>
       <div className="shrink-0 space-y-2 px-4 pt-3">
         <h1 className="text-base font-semibold text-[var(--dcc-text)]">{t('materials.title')}</h1>
         <form className="flex min-w-0 flex-wrap items-center gap-2 text-[13px]" onSubmit={(event) => {
@@ -443,14 +206,14 @@ export function LibraryView() {
         }}>
           <input type="search" aria-label={t('materials.search')} placeholder={t('materials.search')} value={query}
             className="h-9 min-w-0 flex-[1_1_14rem] rounded-lg bg-[var(--dcc-card)] px-3"
-            onChange={(event) => { clearSearch(); setQuery(event.currentTarget.value); }} />
+            onChange={(event) => changeQuery(event.currentTarget.value)} />
           <select value={kind} aria-label={t('materials.type')} className="h-9 max-w-full rounded-lg bg-[var(--dcc-card)] px-2"
             onChange={(event) => setKind(event.currentTarget.value)}>
             {['all','sent','text','link','file','image','output'].map((key) =>
               <option key={key} value={key}>{t('materials.' + key)}</option>)}
           </select>
           <select value={project} aria-label={t('materials.project')} className="h-9 min-w-0 max-w-48 truncate rounded-lg bg-[var(--dcc-card)] px-2"
-            onChange={(event) => { clearSearch(); setProject(event.currentTarget.value); }}>
+            onChange={(event) => changeProject(event.currentTarget.value)}>
             <option value="">{t('materials.allProjects')}</option>
             {projects.map((key) => <option value={key} key={key}>{key}</option>)}
           </select>
@@ -482,17 +245,18 @@ export function LibraryView() {
         loading={loading}
         activeFacet={facet}
         onFacetChange={setFacet}
-        onPreview={handleOpenPreview}
-        onJumpToTurn={handleJumpToTurn}
+        onPreview={open}
+        onJumpToTurn={(item) => void openItem(item, 'origin')}
         onRefresh={() => void loadLibrary()}
         onCreateSpace={() => {
           setRailView('home');
           openArtifactTab();
         }}
-        systemSlot={systemSlot}
+        systemSlot={systemSlot(open)}
         labels={{ ...ZH_DELIVERABLE_LABELS, libraryTitle: t('materials.output') }}
         className="flex-1"
       />}
-    </div>
+      </>}
+    </ResourceSpace>
   );
 }

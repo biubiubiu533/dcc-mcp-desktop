@@ -21,13 +21,16 @@ async function fetchCueMeshJson<T>(path: string, init?: RequestInit): Promise<T>
     credentials: 'include',
     headers: {
       Accept: 'application/json',
+      ...cuemeshClient.getAuthHeaders(),
       ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
       ...(init?.headers ?? {}),
     },
   });
   if (!resp.ok) {
     const errBody = (await resp.json().catch(() => ({}))) as { error?: string; message?: string };
-    throw new Error(errBody.error || errBody.message || `HTTP ${resp.status}`);
+    throw Object.assign(new Error(errBody.error || errBody.message || `HTTP ${resp.status}`), {
+      status: resp.status,
+    });
   }
   return (await resp.json()) as T;
 }
@@ -179,10 +182,23 @@ export async function getMobileNetworkStatus(): Promise<MobileNetworkStatus> {
 }
 
 export async function createMobilePairingTicket(label?: string): Promise<MobilePairTicketPayload> {
-  return fetchCueMeshJson<MobilePairTicketPayload>('/api/v1/web-auth/pair', {
+  const payload = await fetchCueMeshJson<MobilePairTicketPayload>('/api/v1/web-auth/pair', {
     method: 'POST',
     body: JSON.stringify({ label }),
   });
+  if (typeof payload?.ticket !== 'string' || !payload.ticket.trim() ||
+      !Number.isSafeInteger(payload.expires_at) || payload.expires_at <= Date.now() / 1000 ||
+      !Array.isArray(payload.redeem_urls) || !Array.isArray(payload.lan_hosts) ||
+      !payload.lan_hosts.every(host => typeof host === 'string')) {
+    throw new Error('Invalid pairing response');
+  }
+  for (const url of [...payload.redeem_urls, payload.primary_redeem_url, payload.relay_redeem_url]) {
+    if (url == null || url === '') continue;
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url) || !URL.canParse(url)) {
+      throw new Error('Invalid pairing link');
+    }
+  }
+  return payload;
 }
 
 // ============================================================================

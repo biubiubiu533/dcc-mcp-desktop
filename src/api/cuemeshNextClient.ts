@@ -57,7 +57,7 @@ async function requestJson<T>(
         : parsed && typeof parsed === 'object' && 'message' in parsed && typeof (parsed as { message?: unknown }).message === 'string'
           ? (parsed as { message: string }).message
           : null) || `CueMesh HTTP ${res.status}`;
-    throw new Error(msg);
+    throw Object.assign(new Error(msg), { status: res.status });
   }
   return parsed as T;
 }
@@ -255,11 +255,13 @@ export interface SubagentSessionMessage {
 }
 
 /** Keep credentials out of serializable state and reject a change of service or account. */
-export function bindSubagentConnection(): () => boolean {
+export function bindCueMeshConnection(): () => boolean {
   const origin = resolveCueMeshOrigin();
   const token = readBearerToken();
   return () => resolveCueMeshOrigin() === origin && readBearerToken() === token;
 }
+
+export const bindSubagentConnection = bindCueMeshConnection;
 
 async function subagentRequest<T>(
   current: () => boolean,

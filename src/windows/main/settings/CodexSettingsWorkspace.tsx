@@ -311,8 +311,8 @@ export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: ()
   const {
     skin,
     setSkin,
-    theme,
-    setTheme,
+    themePreference,
+    setThemePreference,
     brightness,
     setBrightness,
     chatSkin,
@@ -584,19 +584,24 @@ export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: ()
                     <div className="text-[12.5px] font-medium text-[var(--dcc-text)]">
                       {t('views.appearanceTheme')}
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      {(['dark', 'light'] as const).map((th) => (
+                    <div className="grid grid-cols-3 gap-2">
+                      {(['system', 'dark', 'light'] as const).map((th) => (
                         <button
                           key={th}
                           type="button"
-                          onClick={() => setTheme(th)}
-                          className={`h-[34px] rounded-[9px] border text-[12px] transition-colors ${
-                            theme === th
+                          data-testid={`settings-theme-${th}`}
+                          onClick={() => setThemePreference(th)}
+                          className={`h-[34px] rounded-[9px] border text-[12px] whitespace-nowrap shrink-0 transition-colors ${
+                            themePreference === th
                               ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
                               : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
                           }`}
                         >
-                          {th === 'dark' ? t('views.darkTheme') : t('views.lightTheme')}
+                          {th === 'system'
+                            ? t('guidance.wizard.themeSystem')
+                            : th === 'dark'
+                              ? t('views.darkTheme')
+                              : t('views.lightTheme')}
                         </button>
                       ))}
                     </div>

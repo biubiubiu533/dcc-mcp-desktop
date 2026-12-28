@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="112" viewBox="0 0 256 112">
+  <title>Mesh review with an isolated open edge</title>
+  <path fill="#142338" d="M0 0h256v112H0z"/>
+  <path d="M16 24v-9h10m204 0h10v9M16 88v9h10m204 0h10v-9" fill="none" stroke="#49607A"/>
+  <g fill="none" stroke="#62C6D2" stroke-linejoin="round" stroke-width="1.1">
+    <path fill="#20344D" d="m32 66 4-17 23-11 42-11 55 7 36 18 11 20-12 10-67 9-63-6z"/>
+    <path d="m36 49 25 10 64 7 67-14m-160 14 29 9 63 7 75-17M61 85V59l25-12 34-9 36-4M124 91l1-25 17-14 14-18M59 38l27 9 56 5 34-9m-95-11 39 6 43 3"/>
+    <path d="m44 45 21 8 60 6 60-12M46 53l-4 17 7 8m20-20 1 28m20 1-1-25 21-13 21-14m-22 54V64l19-13 17-16m-95 8 28 7 53 6 53-10M76 34l27 8 43 4 17-9"/>
+    <path d="m125 66 39 1 28-15m-28 15 5 18m-23 3-2-24 15-13 6-12m21 42-6-20 8-11M106 27l19 5 27 2m-91 41-1-8-26-9m27 9 63 7 72-15m-54-7 13-9-35-5m-19-11-20 5-22 6"/>
+  </g>
+  <path d="m144 64 20 3 2 10-21 3z" fill="#392735" stroke="#FFCB46" stroke-width="2" stroke-dasharray="4 2"/>
+  <g fill="#FFCB46">
+    <circle cx="144" cy="64" r="2.5"/><circle cx="164" cy="67" r="2.5"/>
+    <circle cx="166" cy="77" r="2.5"/><circle cx="145" cy="80" r="2.5"/>
+  </g>
+  <path d="m165 67 37-40h10" fill="none" stroke="#FFCB46" stroke-width="1.5"/>
+  <circle cx="219" cy="27" r="9" fill="#FFCB46"/>
+  <path d="M219 22v5m0 4v.4" stroke="#102544" stroke-width="2.5" stroke-linecap="round"/>
+</svg>

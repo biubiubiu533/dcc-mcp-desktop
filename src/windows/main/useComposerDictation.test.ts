@@ -1,0 +1,270 @@
+import { act, createElement } from 'react';
+import { create } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cuemeshClient, type CueMeshRawSession } from '../../api/cuemeshClient';
+import { isLocalVoiceReady, transcribeBlobViaLocalVoice } from '../../api/localVoiceClient';
+import { publishedCatalog } from '../../stores/modelCatalog.fixture';
+import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore';
+import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { useComposerDictation } from './useComposerDictation';
+
+vi.mock('../../lib/uiSounds', () => ({ playUiSound: vi.fn() }));
+vi.mock('../../api/localVoiceClient', () => ({
+  isLocalVoiceReady: vi.fn(), transcribeBlobViaLocalVoice: vi.fn(),
+}));
+const native = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), unlisten: vi.fn() }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: native.invoke, isTauri: () => false }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: native.listen }));
+
+const initial = useWorkbenchStore.getState();
+const external = useExternalSessionsStore.getState();
+const state = useWorkbenchStore.getState;
+const agent = 'fixture';
+const sessionId = 'ses_qa';
+let view: ReturnType<typeof create>;
+let dictation: ReturnType<typeof useComposerDictation>;
+let assignSession: () => void;
+let opening: Promise<string | null>;
+let emit: (kind: string, text?: string) => void;
+
+function Probe() {
+  dictation = useComposerDictation(agent);
+  return null;
+}
+
+async function materialize() {
+  await act(async () => {
+    assignSession();
+    await opening;
+  });
+  expect(state().activeThreadId).toBe(sessionId);
+  expect(cuemeshClient.createSession).toHaveBeenCalledOnce();
+}
+
+async function listen() {
+  await act(async () => { await dictation.toggle(); });
+  expect(state().voiceListening).toBe(true);
+}
+
+function expectCommitted(provider: string) {
+  expect(state().composerText).toBe('Draft Q A replay');
+  expect(state().draftsByThreadId[sessionId]).toBe('Draft Q A replay');
+  expect(state().composerRevision[sessionId]).toBe(1);
+  expect(state().composerVoiceMeta).toMatchObject({ inputModality: 'voice_dictation', provider });
+  expect(state().voiceListening).toBe(false);
+  expect(dictation.preview).toBeNull();
+  expect(dictation.readyToSubmit(sessionId, 'Draft')).toBe(false);
+  expect(dictation.readyToSubmit(sessionId, state().composerText)).toBe(true);
+}
+
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+  vi.stubGlobal('navigator', {});
+  vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Unexpected request'); }));
+  vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue(publishedCatalog());
+  vi.spyOn(cuemeshClient, 'createSession').mockImplementation(() => new Promise<CueMeshRawSession>(resolve => {
+    assignSession = () => resolve({ id: sessionId, agent_id: agent, updated_at: '' });
+  }));
+  let id: string;
+  native.invoke.mockImplementation(async (command, args) => {
+    if (command === 'start_native_voice') id = args.sessionId;
+  });
+  native.listen.mockImplementation(async (_, callback) => {
+    emit = (kind, text = '') => callback({ payload: { session_id: id, kind, text } });
+    return native.unlisten;
+  });
+  useWorkbenchStore.setState({
+    activeThreadId: null, activeAgentId: agent, threads: [], railView: 'home', workspaceMode: 'muse',
+    bootstrapPhase: 'ready', cuemeshOnline: true, voiceEngine: 'codex-openai', openAiApiKey: '',
+    voiceListening: false, composerText: '', composerVoiceMeta: null, draftsByThreadId: {},
+    voiceDraftsByThreadId: {}, composerRevision: {},
+  });
+  opening = state().createNewThread(agent);
+  state().setComposerText('Draft');
+  act(() => { view = create(createElement(Probe)); });
+});
+
+afterEach(async () => {
+  act(() => { view.unmount(); });
+  assignSession();
+  await opening;
+  useWorkbenchStore.setState(initial, true);
+  useExternalSessionsStore.setState(external, true);
+  vi.restoreAllMocks();
+  vi.resetAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('dictation while Muse assigns the new conversation ID', () => {
+  it.each(['listening', 'finishing'])('keeps native interim text and commits once when %s', async phase => {
+    await listen();
+    act(() => { emit('ready'); emit('interim', 'Q A'); });
+    expect(dictation.preview).toBe('Draft Q A');
+    if (phase === 'finishing') act(() => { expect(dictation.readyToSubmit(state().activeThreadId, 'Draft')).toBe(false); });
+    await materialize();
+    expect(dictation.preview).toBe('Draft Q A');
+    expect(state().voiceListening).toBe(phase === 'listening');
+    expect(state().composerText).toBe('Draft');
+    expect(state().draftsByThreadId[sessionId]).toBeUndefined();
+    await act(async () => {
+      if (phase === 'listening') expect(dictation.readyToSubmit(sessionId, 'Draft')).toBe(false);
+      emit('final', 'Q A replay');
+      expect(state().composerText).toBe('Draft');
+      emit('ended'); emit('ended'); emit('final', 'late');
+    });
+    expect(native.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(['start_native_voice', 'finish_native_voice']);
+    expectCommitted('windows-speech');
+  });
+
+  it('keeps Web Speech corrections until end', async () => {
+    let recognition!: WebSpeech;
+    class WebSpeech {
+      constructor() { recognition = this; }
+      onresult!: (event: { resultIndex: number; results: { isFinal: boolean; 0: { transcript: string } }[] }) => void;
+      onend!: () => void;
+      start() {}
+      stop() {}
+      abort = vi.fn();
+    }
+    Object.assign(window, { SpeechRecognition: WebSpeech });
+    useWorkbenchStore.setState({ voiceEngine: 'webspeech' });
+    await listen();
+    const result = (transcript: string, isFinal: boolean) =>
+      recognition.onresult({ resultIndex: 0, results: [{ isFinal, 0: { transcript } }] });
+    act(() => result('Q A', false));
+    await materialize();
+    expect(recognition.abort).not.toHaveBeenCalled();
+    expect(dictation.preview).toBe('Draft Q A');
+    await act(async () => {
+      const stop = dictation.toggle();
+      result('Q A replay', true);
+      expect(state().composerText).toBe('Draft');
+      recognition.onend();
+      await stop;
+    });
+    expectCommitted('webspeech');
+  });
+
+  it('keeps the offline recorder and releases the track once', async () => {
+    const stop = vi.fn();
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop }] }) } });
+    vi.stubGlobal('MediaRecorder', class {
+      state = 'inactive';
+      onstop?: () => void;
+      ondataavailable?: (event: { data: Blob }) => void;
+      start() { this.state = 'recording'; }
+      stop() {
+        this.state = 'inactive';
+        this.ondataavailable?.({ data: new Blob(['synthetic']) });
+        this.onstop?.();
+      }
+    });
+    vi.mocked(isLocalVoiceReady).mockResolvedValue(true);
+    vi.mocked(transcribeBlobViaLocalVoice).mockResolvedValue({
+      text: 'Q A replay', provider: 'local-whisper', filteredSilence: false,
+    });
+    await listen();
+    await materialize();
+    expect(stop).not.toHaveBeenCalled();
+    await act(async () => { await dictation.toggle(); });
+    expect(stop).toHaveBeenCalledOnce();
+    expect(transcribeBlobViaLocalVoice).toHaveBeenCalledOnce();
+    expectCommitted('local-whisper');
+  });
+
+  it.each(['missing', 'stale', 'wrong target', 'existing thread'])(
+    'rejects a same-agent replacement with a %s draft mapping', async reason => {
+      const from = state().activeThreadId!;
+      const replacement = {
+        ...state().threads[0], id: sessionId, cuemeshSessionId: sessionId, isDraft: false,
+      };
+      if (reason === 'existing thread') useWorkbenchStore.setState({ threads: [...state().threads, replacement] });
+      if (reason === 'stale') useExternalSessionsStore.getState().migrateExternalRefDraftKey(from, sessionId);
+      await listen();
+      await act(async () => {
+        emit('interim', 'provisional');
+        useWorkbenchStore.setState({ threads: [replacement], activeThreadId: sessionId });
+        if (reason === 'wrong target') useExternalSessionsStore.getState().migrateExternalRefDraftKey(from, 'other');
+        if (reason === 'existing thread') useExternalSessionsStore.getState().migrateExternalRefDraftKey(from, sessionId);
+        emit('final', 'late'); emit('ended');
+      });
+      expect(state().voiceListening).toBe(false);
+      expect(dictation.preview).toBeNull();
+      expect(state().composerText).toBe('Draft');
+      expect(state().composerVoiceMeta).toBeNull();
+    },
+  );
+
+  it('revokes an unconfirmed replacement even when the recognizer stays silent', async () => {
+    await listen();
+    await act(async () => {
+      const replacement = { ...state().threads[0], id: sessionId, cuemeshSessionId: sessionId, isDraft: false };
+      useWorkbenchStore.setState({ threads: [replacement], activeThreadId: sessionId });
+    });
+    expect(state().voiceListening).toBe(false);
+    expect(native.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(['start_native_voice', 'cancel_native_voice']);
+  });
+
+  it('checks the current owner if an earlier subscriber delivers a final during navigation', async () => {
+    const unsubscribe = useWorkbenchStore.subscribe((next, previous) => {
+      if (next.activeThreadId === 'other' && previous.activeThreadId === sessionId) {
+        emit('final', 'wrong draft');
+        emit('ended');
+      }
+    });
+    try {
+      await listen();
+      await materialize();
+      act(() => {
+        const other = { ...state().threads[0], id: 'other', cuemeshSessionId: 'other' };
+        useWorkbenchStore.setState({ threads: [other, ...state().threads], activeThreadId: other.id });
+      });
+      expect(state().draftsByThreadId.other).toBeUndefined();
+      expect(state().composerText).toBe('Draft');
+      expect(state().voiceListening).toBe(false);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('drops a callback after an account change without waiting for a store update', async () => {
+    await listen();
+    act(() => {
+      vi.spyOn(cuemeshClient, 'getConnectionRevision').mockReturnValue(999);
+      emit('final', 'late'); emit('ended');
+    });
+    expect(state().composerText).toBe('Draft');
+    expect(state().composerVoiceMeta).toBeNull();
+    expect(state().voiceListening).toBe(false);
+  });
+
+  it.each(['thread', 'agent', 'route', 'workspace', 'edit', 'account', 'session', 'owner'])(
+    'rejects a trailing native final after a real %s change', async change => {
+      await listen();
+      act(() => { emit('ready'); emit('interim', 'Q A'); });
+      await materialize();
+      expect(state().voiceListening).toBe(true);
+      act(() => {
+        if (change === 'thread') {
+          useWorkbenchStore.setState({ activeThreadId: 'elsewhere' });
+          useWorkbenchStore.setState({ activeThreadId: sessionId });
+        }
+        if (change === 'agent') useWorkbenchStore.setState({ activeAgentId: 'other' });
+        if (change === 'route') useWorkbenchStore.setState({ railView: 'plugins' });
+        if (change === 'workspace') useWorkbenchStore.setState({ workspaceMode: 'studio' });
+        if (change === 'edit') state().setComposerText('Draft');
+        if (change === 'account') vi.spyOn(cuemeshClient, 'getConnectionRevision').mockReturnValue(999);
+        if (change === 'owner') useWorkbenchStore.setState({ threads: [{ ...state().threads[0], agentId: 'other' }] });
+        if (change === 'session') useWorkbenchStore.setState({
+          threads: [{ ...state().threads[0], cuemeshSessionId: 'replacement' }],
+        });
+        emit('final', 'late'); emit('ended');
+      });
+      expect(state().composerText).toBe('Draft');
+      expect(state().composerVoiceMeta).toBeNull();
+      expect(state().voiceListening).toBe(false);
+      expect(dictation.preview).toBeNull();
+    },
+  );
+});

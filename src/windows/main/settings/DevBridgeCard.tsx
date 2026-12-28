@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Bug, RefreshCw } from 'lucide-react';
+import { isTauriShell } from '../../../platform/platformAdapter';
 import {
   getDebugBridgeStatus,
   restartApp,
@@ -16,6 +17,7 @@ import {
  * while it creates the browser process.
  */
 export function DevBridgeCard() {
+  const desktop = isTauriShell();
   const [status, setStatus] = useState<DebugBridgeStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -30,8 +32,8 @@ export function DevBridgeCard() {
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (desktop) void load();
+  }, [desktop, load]);
 
   const toggle = useCallback(async () => {
     if (!status || busy) return;
@@ -60,11 +62,11 @@ export function DevBridgeCard() {
           className="rounded-full px-2 py-0.5 text-[10.5px]"
           data-state={status?.enabled ? 'on' : 'off'}
           style={{
-            background: status?.enabled ? 'rgba(34,197,94,0.12)' : 'var(--dcc-hover)',
-            color: status?.enabled ? '#22c55e' : 'var(--dcc-muted)',
+            background: 'var(--dcc-hover)',
+            color: status?.enabled ? 'var(--dcc-text)' : 'var(--dcc-secondary)',
           }}
         >
-          {status?.enabled ? '已开启' : '已关闭'}
+          {!desktop ? '仅桌面端可用' : status?.enabled ? '已开启' : '已关闭'}
         </span>
       </header>
 
@@ -87,11 +89,11 @@ export function DevBridgeCard() {
       ) : null}
 
       {error ? (
-        <p className="mt-2 text-[11px] text-[#f0a3a3]">{error}</p>
+        <p role="alert" className="mt-2 break-words text-[11px] text-[var(--dcc-failed)]">{error}</p>
       ) : null}
 
       {status?.restartRequired ? (
-        <p className="mt-2 text-[11px] text-[#eab978]">设置已保存，重启后生效。</p>
+        <p role="status" className="mt-2 text-[11px] text-[var(--dcc-secondary)]">设置已保存，重启后生效。</p>
       ) : null}
 
       <div className="mt-3 flex items-center gap-2">
@@ -99,7 +101,7 @@ export function DevBridgeCard() {
           type="button"
           onClick={() => void toggle()}
           disabled={busy || !status}
-          className="rounded bg-[var(--dcc-ink-btn)] px-2.5 py-1.5 text-[11px] text-[var(--dcc-ink-btn-fg)] disabled:opacity-50"
+          className="shrink-0 whitespace-nowrap rounded bg-[var(--dcc-ink-btn)] px-2.5 py-1.5 text-[11px] text-[var(--dcc-ink-btn-fg)] disabled:opacity-50"
         >
           {status?.enabled ? '关闭调试桥' : '开启调试桥'}
         </button>

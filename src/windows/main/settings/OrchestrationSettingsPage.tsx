@@ -143,7 +143,7 @@ export function OrchestrationSettingsPage() {
                 className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
                   installed
                     ? 'border-[var(--dcc-connected)]/35 bg-[var(--dcc-connected)]/10 text-[var(--dcc-connected)]'
-                    : 'border-[var(--dcc-warning)]/35 bg-[var(--dcc-warning)]/10 text-[var(--dcc-warning)]'
+                    : 'border-[var(--dcc-warning)]/35 bg-[var(--dcc-warning)]/10 text-[var(--dcc-text)]'
                 }`}
               >
                 <span
@@ -235,7 +235,7 @@ export function OrchestrationSettingsPage() {
                       ? `${platform.name}`
                       : `${platform.name} — ${t('guidance.common.officialDownload')}`
                   }
-                  className={`inline-flex h-[26px] items-center gap-1.5 rounded-[7px] border px-2 text-[11.5px] transition-colors ${
+                  className={`inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border px-2 text-[11.5px] transition-colors ${
                     stubActive
                       ? 'border-[var(--dcc-connected)]/35 bg-[var(--dcc-canvas)] text-[var(--dcc-text)]'
                       : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
@@ -243,10 +243,7 @@ export function OrchestrationSettingsPage() {
                 >
                   <span
                     className="grid h-4 w-4 shrink-0 place-items-center rounded-[4px] font-mono-tabular text-[9.5px] font-semibold"
-                    style={{
-                      backgroundColor: `${platform.accentColor}20`,
-                      color: platform.accentColor,
-                    }}
+                    style={{ backgroundColor: `${platform.accentColor}20`, color: 'var(--dcc-text)' }}
                   >
                     {platform.short}
                   </span>

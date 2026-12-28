@@ -28,6 +28,7 @@ import { getNeedsYouInbox } from '../api/cuemeshNextClient';
 import { acpEventTimeMs } from '../lib/acpTurnTiming';
 import {
   DEFAULT_WORKSPACE_MODE,
+  chatChrome,
   normalizeWorkspaceModeId,
   resolveEffectiveLayoutConfig,
   resolvePersonalSessionId,
@@ -312,6 +313,30 @@ function persistRunTrace(runId: string | undefined, trace: CachedRunTrace): void
   }
 }
 
+export type EffectiveTheme = 'dark' | 'light';
+export type ThemePreference = EffectiveTheme | 'system';
+
+export function resolveSystemPrefersLight(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return Boolean(window.matchMedia('(prefers-color-scheme: light)')?.matches);
+}
+
+export function resolveEffectiveTheme(
+  preference: ThemePreference,
+  prefersLight = resolveSystemPrefersLight(),
+): EffectiveTheme {
+  if (preference === 'system') {
+    return prefersLight ? 'light' : 'dark';
+  }
+  return preference;
+}
+
+export function isThemePreference(value: unknown): value is ThemePreference {
+  return value === 'dark' || value === 'light' || value === 'system';
+}
+
 interface PersistedPrefs {
   workspaceMode?: WorkspaceModeId;
   layoutOverrides?: WorkspaceLayoutOverrides;
@@ -320,6 +345,7 @@ interface PersistedPrefs {
   botSections?: BotSectionGroup[];
   skin?: VoxySkin;
   theme?: 'dark' | 'light';
+  themePreference?: ThemePreference;
   brightness?: number;
   chatSkin?: ChatSkinId;
   chatFont?: ChatFontPreset;
@@ -350,13 +376,37 @@ function loadPrefs(): PersistedPrefs {
   }
 }
 
-function savePrefs(prefs: PersistedPrefs): void {
+export function readSavedTheme(): ThemePreference | null {
+  const prefs = loadPrefs();
+  const value = prefs.themePreference ?? prefs.theme;
+  return isThemePreference(value) ? value : null;
+}
+
+function savePrefs(prefs: PersistedPrefs): boolean {
   try {
     const current = loadPrefs();
     localStorage.setItem(WORKBENCH_PREFS, JSON.stringify({ ...current, ...prefs }));
+    return true;
   } catch {
-    // Ignore storage quota errors
+    // Report storage failure to callers that verify durable persistence.
+    return false;
   }
+}
+
+let pendingThemeRafId: number | null = null;
+let themeMutationSeq = 0;
+
+function cancelPendingThemeUpdate(): number {
+  themeMutationSeq += 1;
+  if (
+    pendingThemeRafId !== null &&
+    typeof window !== 'undefined' &&
+    typeof window.cancelAnimationFrame === 'function'
+  ) {
+    window.cancelAnimationFrame(pendingThemeRafId);
+  }
+  pendingThemeRafId = null;
+  return themeMutationSeq;
 }
 
 const rememberedBrowsedUrls = new Set<string>();
@@ -1092,6 +1142,7 @@ export interface WorkbenchState {
   // Local companion appearance never changes the agent's protocol role.
   skin: VoxySkin;
   theme: 'dark' | 'light';
+  themePreference: ThemePreference;
   brightness: number;
   chatSkin: ChatSkinId;
   // Workspace Interaction Mode (`muse` default | `grok-bots` | `studio`) & Mode-Specific Sidebar State
@@ -1162,6 +1213,8 @@ export interface WorkbenchState {
   // Real CueMesh Sessions & Streaming Turns (ZERO mock seed threads!)
   threads: WorkbenchThread[];
   activeThreadId: string | null;
+  /** A blank New Chat can already have a server ID before the first send. */
+  newChatThreadId: string | null;
   sidebarQuery: string;
   pendingApprovalsBySession: Record<string, CueMeshPendingApproval[]>;
   resolvingApprovalIds: Record<string, boolean>;
@@ -1202,6 +1255,8 @@ export interface WorkbenchState {
   // Right Multi-Tab Pane (Real Diff, Real Code, Built-in Native Browser, Live DCC Stage, Render Slides)
   rightTabs: RightTab[];
   activeRightTabId: string;
+  /** Distinguish the preselected starter tab from an explicit Changes request. */
+  diffTabRequested: boolean;
   autoFollowDccViewport: boolean;
   browserAddressInput: string;
   lightboxImageUrl: string | null;
@@ -1292,8 +1347,22 @@ export interface WorkbenchState {
   ) => Promise<void>;
   toggleSidebar: () => void;
   toggleRightPane: () => void;
+  setSidebarCollapsed: (collapsed: boolean) => void;
+  setRightPaneCollapsed: (collapsed: boolean) => void;
   setSkin: (skin: VoxySkin) => void;
   setTheme: (theme: 'dark' | 'light') => void;
+  setThemePreference: (preference: ThemePreference) => {
+    preference: ThemePreference;
+    effectiveTheme: EffectiveTheme;
+    source: 'user' | 'system';
+    saved: boolean;
+  };
+  syncSystemTheme: (prefersLight: boolean) => EffectiveTheme;
+  getAppearanceState: () => {
+    preference: ThemePreference;
+    effectiveTheme: EffectiveTheme;
+    source: 'user' | 'system';
+  };
   setBrightness: (value: number) => void;
   setChatSkin: (chatSkin: ChatSkinId) => void;
   setChatFont: (chatFont: ChatFontPreset) => void;
@@ -2031,7 +2100,12 @@ const initialEffectiveLayout = resolveEffectiveLayoutConfig(
   initialWorkspaceMode,
   initialLayoutOverrides,
 );
-const initialTheme = initialPrefs.theme ?? 'dark';
+const initialThemePreference: ThemePreference = isThemePreference(initialPrefs.themePreference)
+  ? initialPrefs.themePreference
+  : initialPrefs.theme === 'light' || initialPrefs.theme === 'dark'
+    ? initialPrefs.theme
+    : 'dark';
+const initialTheme: EffectiveTheme = resolveEffectiveTheme(initialThemePreference);
 const initialBrightness = initialPrefs.brightness ?? 1;
 const initialChatSkin: ChatSkinId =
   initialPrefs.chatSkin ?? initialEffectiveLayout.recommendedChatSkin;
@@ -2055,8 +2129,7 @@ if (i18n.language !== initialLocale) {
   void setAppLocale(initialLocale);
 }
 
-const initialDesktopWide =
-  typeof window === 'undefined' ? true : window.innerWidth >= 1080;
+const initialChrome = chatChrome(initialEffectiveLayout, initialLayoutOverrides);
 const initialCachedFeed = cuemeshClient.readLocalFeedCache();
 const initialFeedPrefs = cuemeshClient.readLocalFeedPrefs();
 const initialLocalBindings = cuemeshClient.readLocalBotBindings();
@@ -2355,8 +2428,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   railView: 'home',
   navHistory: initialNav.entries,
   navHistoryIndex: initialNav.index,
-  sidebarCollapsed: initialDesktopWide ? !initialEffectiveLayout.defaultSidebarOpen : true,
-  rightPaneCollapsed: !initialEffectiveLayout.defaultRightPaneOpen,
+  sidebarCollapsed: !initialChrome.sidebarOpen,
+  rightPaneCollapsed: !initialChrome.rightPaneOpen,
 
   workspaceMode: initialWorkspaceMode,
   layoutOverrides: initialLayoutOverrides,
@@ -2371,6 +2444,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   skin: initialPrefs.skin ?? readCompanionSkin(true, agentSkin(initialLead, hostProfile)),
   theme: initialTheme,
+  themePreference: initialThemePreference,
   brightness: initialBrightness,
   chatSkin: initialChatSkin,
   chatFont: initialChatFont,
@@ -2434,6 +2508,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   threads: initialCachedThreads,
   activeThreadId: initialCachedThreads[0]?.id ?? null,
+  newChatThreadId: null,
   sidebarQuery: '',
   pendingApprovalsBySession: {},
   resolvingApprovalIds: {},
@@ -2484,6 +2559,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     },
   ],
   activeRightTabId: 'tab-diff',
+  diffTabRequested: false,
   autoFollowDccViewport: true,
   browserAddressInput: resolveCueMeshOrigin(),
   lightboxImageUrl: null,
@@ -2636,14 +2712,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       canonicalMode,
     );
 
-    const isWide = typeof window === 'undefined' ? true : window.innerWidth >= 1080;
+    const chrome = chatChrome(effective, nextOverrides);
     set({
       workspaceMode: canonicalMode,
       layoutOverrides: nextOverrides,
       chatSkin: nextChatSkin,
       reasoningDisplayMode: nextReasoning,
-      sidebarCollapsed: isWide ? !effective.defaultSidebarOpen : true,
-      rightPaneCollapsed: !effective.defaultRightPaneOpen,
+      sidebarCollapsed: !chrome.sidebarOpen,
+      rightPaneCollapsed: !chrome.rightPaneOpen,
     });
     get().showToast(`已切换至「${preset.name}」交互模式`);
   },
@@ -2655,12 +2731,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     };
     savePrefs({ layoutOverrides: nextOverrides });
     const effective = resolveEffectiveLayoutConfig(get().workspaceMode, nextOverrides);
+    const chrome = chatChrome(effective, nextOverrides);
     const nextState: Partial<WorkbenchState> = { layoutOverrides: nextOverrides };
-    if (typeof patch.defaultSidebarOpen === 'boolean') {
-      nextState.sidebarCollapsed = !patch.defaultSidebarOpen;
+    if ('chatLayout' in patch || (chrome.minimal ? 'minimalSidebarOpen' in patch : 'defaultSidebarOpen' in patch)) {
+      nextState.sidebarCollapsed = !chrome.sidebarOpen;
     }
-    if (typeof patch.defaultRightPaneOpen === 'boolean') {
-      nextState.rightPaneCollapsed = !patch.defaultRightPaneOpen;
+    if ('chatLayout' in patch || (chrome.minimal ? 'minimalRightPaneOpen' in patch : 'defaultRightPaneOpen' in patch)) {
+      nextState.rightPaneCollapsed = !chrome.rightPaneOpen;
+      nextState.diffTabRequested = false;
     }
     if (patch.recommendedChatSkin) {
       nextState.chatSkin = patch.recommendedChatSkin;
@@ -2673,7 +2751,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         get().workspaceMode,
       );
     }
-    void effective;
     set(nextState);
   },
 
@@ -2779,6 +2856,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   toggleRightPane: () => set((s) => ({ rightPaneCollapsed: !s.rightPaneCollapsed })),
+  setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: Boolean(collapsed) }),
+  setRightPaneCollapsed: (collapsed) => set({ rightPaneCollapsed: Boolean(collapsed) }),
 
   setSkin: (skin) => {
     savePrefs({ skin });
@@ -2787,7 +2866,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   setTheme: (theme) => {
-    savePrefs({ theme });
+    const mutationSeq = cancelPendingThemeUpdate();
+    savePrefs({ theme, themePreference: theme });
     applyDocumentAppearance(
       theme,
       get().brightness,
@@ -2796,10 +2876,62 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       get().workspaceMode,
     );
     if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-      window.requestAnimationFrame(() => set({ theme }));
+      pendingThemeRafId = window.requestAnimationFrame(() => {
+        pendingThemeRafId = null;
+        if (mutationSeq !== themeMutationSeq) return;
+        set({ theme, themePreference: theme });
+      });
     } else {
-      set({ theme });
+      set({ theme, themePreference: theme });
     }
+  },
+
+  setThemePreference: (preference) => {
+    cancelPendingThemeUpdate();
+    const effectiveTheme = resolveEffectiveTheme(preference);
+    const saved = savePrefs({ themePreference: preference, theme: effectiveTheme });
+    applyDocumentAppearance(
+      effectiveTheme,
+      get().brightness,
+      get().chatSkin,
+      get().chatFont,
+      get().workspaceMode,
+    );
+    set({ themePreference: preference, theme: effectiveTheme });
+    return {
+      preference,
+      effectiveTheme,
+      source: preference === 'system' ? 'system' : 'user',
+      saved,
+    };
+  },
+
+  syncSystemTheme: (prefersLight) => {
+    const current = get();
+    if (current.themePreference !== 'system') {
+      return current.theme;
+    }
+    cancelPendingThemeUpdate();
+    const effectiveTheme = resolveEffectiveTheme('system', prefersLight);
+    savePrefs({ themePreference: 'system', theme: effectiveTheme });
+    applyDocumentAppearance(
+      effectiveTheme,
+      current.brightness,
+      current.chatSkin,
+      current.chatFont,
+      current.workspaceMode,
+    );
+    set({ theme: effectiveTheme });
+    return effectiveTheme;
+  },
+
+  getAppearanceState: () => {
+    const current = get();
+    return {
+      preference: current.themePreference,
+      effectiveTheme: current.theme,
+      source: current.themePreference === 'system' ? 'system' : 'user',
+    };
   },
 
   setBrightness: (brightness) => {
@@ -3499,16 +3631,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   /**
-   * Open an in-memory blank New Chat draft (only persisted to CueMesh on first message).
-   * No empty session row is created in CueMesh or shown in the sidebar until the
-   * user sends the first message or starts a Live Call.
+   * Open a blank New Chat. Online drafts can acquire a session ID immediately.
    */
   createNewThread: async (targetAgentId) => {
     const agentId = targetAgentId || get().activeAgentId || get().leadAgentId;
     const { draftProjectDir, draftGitBranch, draftWorktreePath, threads, activeThreadId, activeAgentId } = get();
     const existingActive = threads.find((t) => t.id === activeThreadId);
     if (existingActive?.isDraft && existingActive.agentId === agentId && existingActive.turns.length === 0) {
-      set((s) => ({ railView: 'home', composerFocusSeq: s.composerFocusSeq + 1 }));
+      set((s) => ({ railView: 'home', newChatThreadId: existingActive.id, composerFocusSeq: s.composerFocusSeq + 1 }));
       if (get().bootstrapPhase === 'ready' && get().cuemeshOnline) {
         const materializedId = await get().materializeDraftThread(existingActive.id);
         if (materializedId) return materializedId;
@@ -3543,6 +3673,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       ],
       ...composerForThread(s, draftId),
       activeThreadId: draftId,
+      newChatThreadId: draftId,
       railView: 'home',
       composerFocusSeq: s.composerFocusSeq + 1,
     }));
@@ -3634,6 +3765,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (existing) {
         return {
           activeRightTabId: existing.id,
+          diffTabRequested: true,
           rightPaneCollapsed: false,
         };
       }
@@ -3647,6 +3779,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return {
         rightTabs: [diffTab, ...s.rightTabs],
         activeRightTabId: diffTab.id,
+        diffTabRequested: true,
         rightPaneCollapsed: false,
       };
     });
@@ -3710,6 +3843,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               ...s.threads.filter((t) => t.id !== targetId && t.id !== sess.id),
             ],
             activeThreadId: isStillSelected ? sess.id : s.activeThreadId,
+            newChatThreadId: isStillSelected && s.newChatThreadId === targetId ? sess.id : s.newChatThreadId,
             railView: isStillSelected ? 'home' : s.railView,
             ...(isStillSelected ? { composerFocusSeq: s.composerFocusSeq + 1 } : {}),
           };
@@ -3920,6 +4054,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       );
       return {
         activeThreadId: resolvedId,
+        newChatThreadId: thread.isDraft ? resolvedId : null,
         activeAgentId: thread.agentId,
         modelCatalogRequestId: threadCatalogRequestId,
         ...(!thread.isDraft && prevState.activeThreadId !== resolvedId ? { modelCatalog: pendingCatalog() } : {}),
@@ -4915,6 +5050,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     admitting.set(turnId, admission);
     set((s) => ({
+      newChatThreadId: s.newChatThreadId === thread!.id ? null : s.newChatThreadId,
       composerText: overrideText || useOwnInputs ? s.composerText : '',
       composerVoiceMeta: overrideText || useOwnInputs ? s.composerVoiceMeta : null,
       quotedSelection: useOwnInputs ? s.quotedSelection : null,
@@ -6063,6 +6199,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({
       rightTabs: tab && canonicalId !== tabId ? canonicalizeScreenTabs(state.rightTabs, { ...tab, id: canonicalId }) : state.rightTabs,
       activeRightTabId: canonicalId,
+      diffTabRequested: tab?.kind === 'diff',
       rightPaneCollapsed: false,
       browserAddressInput: tab?.kind === 'browser' && tab.url ? tab.url : get().browserAddressInput,
     });

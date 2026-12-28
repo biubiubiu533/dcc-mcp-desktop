@@ -59,6 +59,12 @@ import {
   type ParsedAgentActionLink,
 } from '@auroraview/agent-ui/link-protocol';
 import { AgentDiagramBlock } from '@auroraview/agent-ui/diagrams';
+import {
+  classifyMermaidSource,
+  verifyRenderedMermaidBlock,
+  type MermaidRenderStatus,
+  type MermaidSurface,
+} from '../lib/mermaidVerification';
 import { AgentFileArtifactCard } from '@auroraview/agent-ui/message-rich';
 import { parseRichRefUri } from '../lib/richRefs';
 import { parseFileReference, safeMarkdownUrlTransform } from '../lib/fileUri';
@@ -89,6 +95,7 @@ export interface RichMarkdownProps {
   /** Only host-projected raster previews belong here. */
   pictures?: readonly Picture[];
   variant?: 'assistant' | 'user';
+  surface?: MermaidSurface;
   streaming?: boolean;
   onOpenFile?: (filePath: string) => void;
   onOpenWebLink?: (url: string, label?: string) => void;
@@ -459,32 +466,86 @@ function SceneLink({ title, label, action, destination, menu }: {
 function CodeBlockCard({
   lang,
   code,
+  surface = 'chat',
   onSelectAgUiChoice,
   onOpenFile,
   onOpenWebLink,
 }: {
   lang: string;
   code: string;
+  surface?: MermaidSurface;
   onSelectAgUiChoice?: (value: string, mode?: 'send' | 'draft') => void;
   onOpenFile?: (filePath: string) => void;
   onOpenWebLink?: (url: string, label?: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const { t } = useTranslation();
   const [wrapLines, setWrapLines] = useState(true);
+  const mermaidRef = useRef<HTMLDivElement | null>(null);
+  const [diagramExpanded, setDiagramExpanded] = useState(false);
+  const theme = useWorkbenchStore((s) => s.theme);
   const lowLang = lang.toLowerCase();
   const lines = useMemo(() => code.split('\n'), [code]);
   const showLineNumbers = lines.length >= 4;
+  const mermaidClassification = useMemo(
+    () => (lowLang === 'mermaid' ? classifyMermaidSource(code) : null),
+    [lowLang, code],
+  );
+  const [mermaidStatus, setMermaidStatus] = useState<MermaidRenderStatus>(() => {
+    if (!mermaidClassification) return 'pending';
+    return mermaidClassification.status === 'ok' ? 'pending' : mermaidClassification.status;
+  });
+  useOverlayOcclusion(diagramExpanded && mermaidClassification?.status === 'ok');
+
+  useEffect(() => {
+    if (lowLang !== 'mermaid' || !mermaidClassification) return undefined;
+    if (mermaidClassification.status !== 'ok') {
+      setMermaidStatus(mermaidClassification.status);
+      return undefined;
+    }
+    const check = () => {
+      setDiagramExpanded(Boolean(mermaidRef.current?.querySelector('.av-diagram-lightbox')));
+      const result = verifyRenderedMermaidBlock(mermaidRef.current, code, theme, surface);
+      setMermaidStatus(result.status);
+    };
+    check();
+    const timer = window.setTimeout(check, 250);
+    const node = mermaidRef.current;
+    const observer = node && typeof MutationObserver !== 'undefined' ? new MutationObserver(check) : null;
+    if (node) observer?.observe(node, {
+      childList: true, subtree: true, characterData: true,
+      attributes: true, attributeFilter: ['data-diagram-kind', 'data-view-mode', 'data-diagram-error'],
+    });
+    return () => {
+      window.clearTimeout(timer);
+      observer?.disconnect();
+    };
+  }, [lowLang, code, theme, surface, mermaidClassification]);
 
   if (lowLang === 'mermaid' && code.trim().length > 0) {
     return (
-      <AgentDiagramBlock
-        code={code}
-        language="mermaid"
-        onCopySource={(src) => {
-          void navigator.clipboard.writeText(src).catch(() => undefined);
-          useWorkbenchStore.getState().showToast('已复制流程图代码');
-        }}
-      />
+      <div
+        ref={mermaidRef}
+        data-mermaid-block=""
+        data-mermaid-status={mermaidStatus}
+        data-mermaid-theme={theme}
+        data-mermaid-surface={surface}
+        data-mermaid-type={mermaidClassification?.diagramType ?? 'unknown'}
+      >
+        {(mermaidStatus === 'unsupported' || mermaidStatus === 'parse_error') && (
+          <p role="status" className="mb-2 break-words text-xs leading-5 text-[var(--dcc-secondary)]">
+            {t(mermaidStatus === 'unsupported' ? 'diagramStatus.unsupported' : 'diagramStatus.parseError')}
+          </p>
+        )}
+        <AgentDiagramBlock
+          code={code}
+          language="mermaid"
+          onCopySource={(src) => {
+            void navigator.clipboard.writeText(src).catch(() => undefined);
+            useWorkbenchStore.getState().showToast('已复制流程图代码');
+          }}
+        />
+      </div>
     );
   }
 
@@ -923,6 +984,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
             <CodeBlockCard
               lang={lang}
               code={rawCode}
+              surface={cbRef.current.surface ?? 'chat'}
               onSelectAgUiChoice={(v, m) => cbRef.current.onSelectAgUiChoice?.(v, m)}
               onOpenFile={(fp) => cbRef.current.onOpenFile?.(fp)}
               onOpenWebLink={(u, l) => cbRef.current.onOpenWebLink?.(u, l)}

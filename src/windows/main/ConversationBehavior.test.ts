@@ -7,8 +7,14 @@ import type { ChatTurn, WorkbenchThread } from '../../types/workbench';
 import { RightMultiTabPane } from './RightMultiTabPane';
 import { CenterChatPane } from './CenterChatPane';
 import { HybridComposer } from './HybridComposer';
+import { useChatLayout, type ChatLayout } from './useChatLayout';
 
 vi.mock('./HybridComposer', () => ({ HybridComposer: () => null }));
+vi.mock('../../components/artifacts/ThreadOutputsAndIssueControls', () => ({
+  ThreadIssueHeaderPill: () => null, ThreadOutputsHeaderControl: () => null,
+}));
+vi.mock('../../components/subagents/SubagentSessionSplitSurface', () => ({ SubagentsHeaderControl: () => null }));
+vi.mock('../../components/handoffs/DurableHandoffList', () => ({ DurableHandoffList: () => null }));
 vi.mock('../../components/RichMarkdown', () => ({
   RichMarkdown: () => null, FloatingLinkContextMenu: () => null, resolvePreviewableImageUrl: () => null,
 }));
@@ -59,6 +65,44 @@ afterEach(() => {
 });
 
 describe('chat start layout', () => {
+  it('composes a desktop landing around the same editor, preserving it through Minimal and a running turn', () => {
+    let layout: ChatLayout;
+    function Desktop() {
+      layout = useChatLayout({
+        state: useWorkbenchStore(), active: true, width: 1440, widePreview: false, leaveWidePreview: () => {},
+      });
+      return h(CenterChatPane, { chat: layout });
+    }
+    update({ workspaceMode: 'muse', threads: [thread([])], layoutOverrides: {}, composerText: 'draft' });
+    act(() => { view = create(h(Desktop)); });
+    const composer = view.root.findByType(HybridComposer);
+    const home = () => find({ 'data-creative-home': true });
+    const header = () => view.root.findAllByType('header');
+    expect(home()).toHaveLength(1);
+    expect(header()).toHaveLength(1);
+    expect(find({ 'data-home-workflow': 'materials' })).toHaveLength(1);
+    expect(find({ 'data-home-shortcut': 'reference' })).toHaveLength(1);
+    act(() => { layout.selectLayout('minimal'); });
+    expect(home()).toHaveLength(1);
+    expect(header()).toHaveLength(0);
+    expect(find({ 'data-home-workflow': 'materials' })).toHaveLength(0);
+    expect(find({ 'data-home-shortcut': 'reference' })).toHaveLength(0);
+    expect(find({ 'data-home-action': 'plan' })).toHaveLength(0);
+    expect(view.root.findByType(HybridComposer)).toBe(composer);
+    update({ threads: [thread([turn('first', true)])] });
+    expect(home()).toHaveLength(0);
+    expect(find({ 'data-turn-anchor': 'first' })).toHaveLength(1);
+    const pending = { session_id: id, approval_id: 'confirm', run_id: 'first', title: 'Review', detail: '', options: [] };
+    update({ pendingApprovalsBySession: { [id]: [pending] } });
+    expect(find({ id: 'pending-approvals-anchor' })).toHaveLength(1);
+    act(() => { layout.toggleHeader(); });
+    expect(header()).toHaveLength(1);
+    act(() => { layout.selectLayout('standard'); });
+    expect(find({ 'data-home-workflow': 'materials' })).toHaveLength(0);
+    expect(view.root.findByType(HybridComposer)).toBe(composer);
+    expect(useWorkbenchStore.getState()).toMatchObject({ composerText: 'draft', activeThreadId: id });
+  });
+
   it('never marks a pending or rejected submission read and avoids a blind retry', () => {
     const pending = { ...turn('pending', true), runId: undefined };
     update({ reasoningDisplayMode: 'hidden', threads: [thread([pending])] });

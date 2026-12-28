@@ -64,6 +64,7 @@ import type { TFunction } from 'i18next';
 import { liveCallControls, liveChatOptions } from './liveCallControls';
 import { LiveCallBar, LiveCallSummaryCard } from './LiveCallBar';
 import { ProjectContextBar } from './ProjectContextBar';
+import { useComposerOverflow } from './useComposerOverflow';
 import { AutoSpaceContextPill } from '../../components/chat/AutoSpaceContextPill';
 import {
   ExternalSourceIcon,
@@ -217,7 +218,9 @@ function EffortSignalBars({ level }: { level: number }) {
   );
 }
 
-export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPickerRequest }: {
+export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPickerRequest, home, minimal }: {
+  home?: boolean;
+  minimal?: boolean;
   dccPickerRequest?: { anchor: React.RefObject<HTMLButtonElement | null> };
   embedded?: boolean;
   submitMode?: SubmitMode;
@@ -336,8 +339,12 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   const [effortPopoverOpen, setEffortPopoverOpen] = useState(false);
   const [skinPopoverOpen, setSkinPopoverOpen] = useState(false);
   const [workspaceBarExpanded, setWorkspaceBarExpanded] = useState(false);
+  useEffect(() => {
+    setWorkspaceBarExpanded(false);
+  }, [activeThreadId, activeAgentId, workspaceMode, minimal]);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement | null>(null);
+  const overflow = useComposerOverflow();
   const [modelSearchQuery, setModelSearchQuery] = useState('');
   const [queueCollapsed, setQueueCollapsed] = useState(false);
   const [acIndex, setAcIndex] = useState(0);
@@ -411,7 +418,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   );
   const primaryOngoingGoal = ongoingAutonomyTasks[0] ?? null;
   const showDockedOngoingGoal = Boolean(
-    effectiveLayout.showOngoingGoalBar && primaryOngoingGoal,
+    !minimal && !home && effectiveLayout.showOngoingGoalBar && primaryOngoingGoal,
   );
 
   const agentDisplayName = resolveAgentDisplayName({
@@ -458,12 +465,12 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
 
   // Dismiss compact overflow menu on outside pointerdown or Escape key
   useEffect(() => {
-    if (!moreOpen) return;
+    if (!moreOpen || modelPopoverOpen || effortPopoverOpen || skinPopoverOpen) return;
     const onPointerDown = (ev: MouseEvent) => {
       if (!(ev.target as Element)?.closest('.dcc-composer-more, .dcc-composer-extra')) setMoreOpen(false);
     };
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
+      if (ev.key === 'Escape' && !ev.isComposing && ev.keyCode !== 229 && !ev.defaultPrevented) {
         moreRef.current?.focus();
         setMoreOpen(false);
       }
@@ -474,7 +481,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [moreOpen]);
+  }, [moreOpen, modelPopoverOpen, effortPopoverOpen, skinPopoverOpen]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -1562,11 +1569,12 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           const boundDir = (activeThread?.projectDir || storeState.draftProjectDir || '').trim();
           const boundBranch = (activeThread?.gitBranch || storeState.draftGitBranch || '').trim();
           const hasBoundProject = Boolean(boundDir);
+          const compactContext = isPersonalThread || home || minimal;
           const barMode = resolveProjectContextBarMode({
             workspaceMode,
             hasBoundProject,
             explicitlyExpanded: workspaceBarExpanded,
-            isPersonalThread,
+            isPersonalThread: compactContext,
           });
           if (barMode === 'hidden' || (barMode === 'bound-pill' && !workspaceBarExpanded)) {
             return (
@@ -1581,9 +1589,10 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           return (
             <ProjectContextBar
               mode={barMode}
+              explicitlyExpanded={workspaceBarExpanded}
               onRequestExpand={() => setWorkspaceBarExpanded(true)}
               onDismiss={
-                isPersonalThread || workspaceMode !== 'studio'
+                compactContext || workspaceMode !== 'studio'
                   ? () => setWorkspaceBarExpanded(false)
                   : undefined
               }
@@ -1930,7 +1939,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
             data-dcc-slot="composer"
             className="dcc-composer-box relative flex flex-col border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 pb-2.5 pt-3 transition-colors focus-within:border-[var(--dcc-focus-border)] sm:px-4"
           >
-          {!embedded && <ComposerSnow empty={!composerText} />}
+          {!embedded && !home && !minimal && (
+            <ComposerSnow empty={!inputText && !isRunning && !isLiveCallActive(livePhase)} />
+          )}
           {quotedSelection && (() => {
             const urlMatch = quotedSelection.match(/\((https?:\/\/[^\s)]+)\)/);
             const urlStr = urlMatch?.[1] || '';
@@ -2327,7 +2338,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           />
 
           <div data-dcc-slot="toolbar" className="dcc-composer-toolbar mt-2 flex min-w-0 items-center justify-between gap-1.5 select-none">
-            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-visible">
+            <div className="dcc-composer-leading flex min-w-0 flex-1 items-center gap-1 overflow-visible">
               <div className="relative shrink-0">
                 <button
                   ref={plusBtnRef}
@@ -2796,6 +2807,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                 </AnchoredPopover>
               </div>
 
+              {overflow.place('model', <>
               {/* 1. Decoupled runtime and model pill. Runtime selection always creates a clean session draft. */}
               <div className="relative min-w-[44px] shrink overflow-hidden">
                 <button
@@ -3283,6 +3295,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                 </AnchoredPopover>
               </div>
 
+              </>)}
+              {overflow.place('preferences', <>
               {/* 2b. Unified Cross-Runtime Execution Strategy Pill (auto -> plan -> persistent)
                   Unifies vendor-specific terminology (Claude Code Plan Mode, Codex Persistent / Continuous Run, CueMesh Autonomy) */}
               {(() => {
@@ -3458,6 +3472,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                     </div>
                 </AnchoredPopover>
               </div>
+              </>)}
             </div>
 
             <div className="dcc-composer-actions flex shrink-0 items-center gap-1">
@@ -3473,7 +3488,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                 }}>
                 <MoreHorizontal size={16} />
               </button>
-              <div className="dcc-composer-extra flex items-center gap-1" data-open={moreOpen || undefined}>
+              <div ref={overflow.extra} className="dcc-composer-extra flex items-center gap-1" data-open={moreOpen || undefined}>
                 {effectiveLayout.showComposerContextGauge && (
                   <ContextBudgetPopover
                     sessionId={activeThread?.cuemeshSessionId ?? null}

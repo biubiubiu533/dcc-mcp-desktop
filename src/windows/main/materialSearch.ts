@@ -66,10 +66,19 @@ export function sentMaterials(threads: WorkbenchThread[], remote: SessionHit[] =
   return result;
 }
 
-export function scopedOutputs(items: OutputAssetRecord[], threads: WorkbenchThread[]) {
-  const sessions = new Set(threads.map((thread) => thread.cuemeshSessionId));
-  return items.filter((item) => (item.session_id && sessions.has(item.session_id)) ||
-    (item.parent_session_id && sessions.has(item.parent_session_id)));
+export function scopedOutputs(
+  items: OutputAssetRecord[], threads: WorkbenchThread[],
+  children: ReadonlyMap<string, { parent: string; agentId: string }> = new Map(),
+) {
+  const sessions = new Map(threads.map((thread) => [thread.cuemeshSessionId, thread]));
+  return items.filter((item) => {
+    if (!item.session_id) return false;
+    const direct = sessions.get(item.session_id);
+    if (direct) return !item.agent_id || item.agent_id === direct.agentId;
+    const child = children.get(item.session_id);
+    return !!child && child.parent === item.parent_session_id && sessions.has(child.parent) &&
+      (!item.agent_id || child.agentId === item.agent_id);
+  });
 }
 
 export function canSearchLocal(base: string, configured: string, native: boolean, origin?: string) {

@@ -101,7 +101,7 @@ export function InstanceSidebar({
   useEffect(() => {
     if (!activeSetupStatus) return;
     setExePathDraft(
-      activeSetupStatus.configuredExecutablePath || activeSetupStatus.detectedHostPaths[0] || '',
+      activeSetupStatus.configuredExecutablePath || activeSetupStatus.detectedHostPaths?.[0] || '',
     );
     const existingCustom = (runtimeConfig?.customDccEndpoints || []).find(
       (ep) => normalizeDccKey(ep.dcc_app) === activeSetupStatus.dccId,
@@ -394,7 +394,7 @@ export function InstanceSidebar({
                   <div className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
                     {activeSetupStatus?.liveOnline
                       ? '已在线连接网关'
-                      : activeSetupStatus?.officialAdapter.available
+                      : activeSetupStatus?.officialAdapter?.available
                         ? `官方适配器 · ${activeSetupStatus.officialAdapter.name} v${activeSetupStatus.officialAdapter.version || ''}`
                         : '官方 DCC-CUA 窗口控制路由'}
                   </div>

@@ -14,6 +14,16 @@ function visibleAnchor(scroller: HTMLElement) {
   return null;
 }
 
+function restoreAnchor(el: HTMLElement, anchor: ReturnType<typeof visibleAnchor>) {
+  if (!anchor) return false;
+  const row = Array.from(el.querySelectorAll<HTMLElement>('[data-turn-anchor]'))
+    .find(node => node.dataset.turnAnchor === anchor.key);
+  if (!row) return false;
+  const drift = row.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset;
+  if (Math.abs(drift) >= 1) el.scrollTop += drift;
+  return true;
+}
+
 /** Only follow a growing reply while the reader is already at the bottom. */
 export function useConversationScroll(
   threadId: string | undefined,
@@ -26,6 +36,7 @@ export function useConversationScroll(
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
+  const reading = useRef<ReturnType<typeof visibleAnchor>>(null);
   const previousThread = useRef(threadId);
   const pending = useRef<{
     firstId?: string;
@@ -44,6 +55,7 @@ export function useConversationScroll(
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    let previousWidth = el.clientWidth;
     const onScroll = () => {
       if (pending.current) {
         pending.current.anchor = visibleAnchor(el);
@@ -51,12 +63,19 @@ export function useConversationScroll(
         pending.current.height = el.scrollHeight;
       } else {
         pinned.current = isNearBottom(el);
+        reading.current = pinned.current ? null : visibleAnchor(el);
       }
     };
     el.addEventListener('scroll', onScroll, { passive: true });
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+      // A sliding drawer reflows every wrapped line above the reader. Preserve the
+      // same visible turn, including with virtual spacers or native scroll anchoring.
+      const reflow = previousWidth !== el.clientWidth;
+      previousWidth = el.clientWidth;
       if (pinned.current) el.scrollTop = el.scrollHeight;
+      else if (reflow && !pending.current) restoreAnchor(el, reading.current);
     });
+    observer?.observe(el);
     if (contentRef.current) observer?.observe(contentRef.current);
     return () => {
       observer?.disconnect();
@@ -70,19 +89,17 @@ export function useConversationScroll(
     if (previousThread.current !== threadId) {
       previousThread.current = threadId;
       pinned.current = true;
+      reading.current = null;
       pending.current = null;
     }
     const saved = pending.current;
     if (saved && (saved.firstId !== firstId || !loadingOlder)) {
       pending.current = null;
-      const row = saved.anchor && Array.from(el.querySelectorAll<HTMLElement>('[data-turn-anchor]'))
-        .find(node => node.dataset.turnAnchor === saved.anchor?.key);
-      if (row && saved.anchor) {
-        el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.anchor.offset;
-      } else if (saved.firstId !== firstId) {
+      if (!restoreAnchor(el, saved.anchor) && saved.firstId !== firstId) {
         el.scrollTop = saved.scrollTop + el.scrollHeight - saved.height;
       }
       pinned.current = isNearBottom(el);
+      reading.current = pinned.current ? null : visibleAnchor(el);
     } else if (pinned.current) {
       el.scrollTop = el.scrollHeight;
     }

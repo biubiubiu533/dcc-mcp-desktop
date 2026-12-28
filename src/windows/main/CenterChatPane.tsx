@@ -97,6 +97,9 @@ import type { ChatSkinId, ChatTurn } from '../../types/workbench';
 import { AssistantMenu } from './AssistantMenu';
 import './chatLayout.css';
 import { HomeQuestions } from './HomeQuestions';
+import { HomeActions } from './HomeActions';
+import { ComposerSnow } from './ComposerSnow';
+import type { ChatLayout } from './useChatLayout';
 import { HybridComposer } from './HybridComposer';
 import { ProactiveAgentCardStrip } from '../../components/guidance/ProactiveAgentCardStrip';
 import { DurableHandoffList } from '../../components/handoffs/DurableHandoffList';
@@ -1153,7 +1156,9 @@ const TurnItem = memo(function TurnItem({
   );
 });
 
-export function CenterChatPane({ embedded = false, mobile = false, submitMode, bottomDock }: {
+export function CenterChatPane({ embedded = false, mobile = false, submitMode, bottomDock, chat, compactHeader: requestedCompact }: {
+  chat?: ChatLayout;
+  compactHeader?: boolean;
   mobile?: boolean;
   embedded?: boolean;
   submitMode?: SubmitMode;
@@ -1171,8 +1176,9 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     threads,
     activeThreadId,
     instances,
-    sidebarCollapsed,
-    rightPaneCollapsed,
+    sidebarCollapsed: storedSidebarCollapsed,
+    rightPaneCollapsed: storedRightCollapsed,
+    composerText,
     runtimeConfig,
     personalMemory,
     cuemeshAgents,
@@ -1185,8 +1191,8 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     personalEpisodes,
     personalMemoryGauge,
     activeLanes,
-    toggleSidebar,
-    toggleRightPane,
+    toggleSidebar: toggleStoredSidebar,
+    toggleRightPane: toggleStoredRight,
     setRailView,
     navigateBack,
     navigateForward,
@@ -1199,7 +1205,6 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     selectThread,
     createNewThread,
     togglePinThread,
-    openArtifactTab,
     openSessionTab,
     sendPrompt,
     startFreshSession,
@@ -1210,6 +1215,11 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     refreshSessionApprovals,
     resolvePendingApproval,
   } = useWorkbenchStore();
+  const sidebarCollapsed = chat ? !chat.expanded : storedSidebarCollapsed;
+  const rightPaneCollapsed = chat ? !chat.rightOpen : storedRightCollapsed;
+  const toggleSidebar = chat?.toggleSidebar ?? toggleStoredSidebar;
+  const toggleRightPane = chat?.toggleRightPane ?? toggleStoredRight;
+  const headerVisible = !embedded && !mobile && (chat?.headerOpen ?? true);
 
   const effectiveLayout = useMemo(
     () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),
@@ -1219,8 +1229,8 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   const paneRef = useRef<HTMLElement>(null);
   const [narrowPane, setNarrowPane] = useState(false);
   const adaptiveMuseHeader =
-    !embedded && !mobile && workspaceMode === 'muse' && !effectiveLayout.minimalPersonalHeader;
-  const compactHeader = adaptiveMuseHeader && narrowPane;
+    requestedCompact === undefined && !embedded && !mobile && workspaceMode === 'muse' && !effectiveLayout.minimalPersonalHeader;
+  const compactHeader = requestedCompact ?? (adaptiveMuseHeader && narrowPane);
   useLayoutEffect(() => {
     const pane = paneRef.current;
     if (!pane || !adaptiveMuseHeader) return;
@@ -1284,6 +1294,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   const livePhase = useLiveCallStore((s) => s.phase);
   const toggleStoreLiveCall = useLiveCallStore((s) => s.toggleCall);
   const callActive = isLiveCallActive(livePhase);
+  const landing = showWelcome && chat?.fresh && !callActive;
   // Serialize header call starts: the store guard only checks `activeDial`,
   // which stays null while dialing, so two quick clicks could open two calls.
   const headerCallBusyRef = useRef(false);
@@ -1294,7 +1305,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   const canGoBack = navHistoryIndex > 0;
   const canGoForward = navHistoryIndex < navHistory.length - 1;
   const showFloatingAgentPill =
-    !embedded && !mobile && workspaceMode === 'studio' && turns.length > 0 && rightPaneCollapsed;
+    headerVisible && !compactHeader && !chat?.minimal && workspaceMode === 'studio' && turns.length > 0 && rightPaneCollapsed;
 
   const handleHeaderToggleLiveCall = async () => {
     // Guard before the first await and release in `finally`, covering draft
@@ -1436,11 +1447,12 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
 
   return (
     <main ref={paneRef} data-conversation-start={showWelcome && !embedded && !bottomDock ? true : undefined}
+      data-creative-home={landing || undefined}
       data-session-id={activeSessionId || undefined}
       data-session-draft={activeThread?.isDraft ? 'true' : 'false'}
       className="dcc-chat-pane flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
       {/* Mode-Aware Top Header: Muse Minimal | Grok Bots Identity | Engineering Thread Bar */}
-      {embedded || mobile ? null : effectiveLayout.minimalPersonalHeader || compactHeader ? (
+      {!headerVisible ? null : effectiveLayout.minimalPersonalHeader || compactHeader ? (
         <header className="dcc-chat-header grid h-[48px] shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1.5 border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
           {/* Left: Clean Sidebar Toggle + Back to Main Chat when inside a Side Chat */}
           <div className="flex shrink-0 items-center gap-1">
@@ -1448,14 +1460,15 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
               <button
                 type="button"
                 onClick={toggleSidebar}
-                title="展开侧边栏 (Ctrl+B)"
-                aria-label="展开侧边栏"
+                onMouseDown={event => event.preventDefault()}
+                title={t('conversationNav.open') + ' (Ctrl+B)'}
+                aria-label={t('conversationNav.open')}
                 className="grid h-[28px] w-[28px] shrink-0 place-items-center rounded-[7px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
                 <PanelLeft size={14.5} />
               </button>
             )}
-            {isSideChat && (
+            {isSideChat && !landing && (
               <button
                 type="button"
                 onClick={() => void selectThread(personalSessionId)}
@@ -1515,13 +1528,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
 
             <button
               type="button"
-              onClick={() => {
-                if (rightPaneCollapsed) {
-                  openArtifactTab();
-                } else {
-                  toggleRightPane();
-                }
-              }}
+              onClick={toggleRightPane}
               title={rightPaneCollapsed ? '展开右侧面板 (Ctrl+\\)' : '收起右侧面板 (Ctrl+\\)'}
               aria-label={rightPaneCollapsed ? '展开右侧面板' : '收起右侧面板'}
               className={`grid h-[28px] w-[28px] shrink-0 place-items-center rounded-[7px] transition-colors ${
@@ -1960,8 +1967,12 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
         </header>
       )}
 
-      {/* Single Infinite Personal Conversation Stream (Fluid Responsive Widths + ZERO Horizontal Scrollbar!) */}
-      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* Keep the same transcript, composer and input nodes through all layout changes. */}
+      <div className="dcc-chat-body contents">
+      {landing && !chat.minimal && (
+        <ComposerSnow background empty={!composerText && !callActive && !isAgentActive} />
+      )}
+      <div className="dcc-transcript relative flex min-h-0 flex-1 flex-col overflow-hidden">
         {/* Floating Dynamic Agent Avatar Pill perched calmly above the thread */}
         {showFloatingAgentPill && (
           <FloatingAgentPill
@@ -2051,7 +2062,8 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
 
           {showWelcome && (
             <div className="dcc-chat-welcome">
-              <HomeQuestions portrait={<AssistantAvatar {...appearance} state="idle" size={32} animate />} />
+              <HomeQuestions landing={landing ? (chat.minimal ? 'minimal' : 'standard') : undefined}
+                portrait={<AssistantAvatar {...appearance} state="idle" size={32} animate={!landing || !composerText} />} />
             </div>
           )}
 
@@ -2111,10 +2123,13 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
       </div>
       </div>
 
-      {turns.length > 0 && <ProactiveAgentCardStrip />}
+      {turns.length > 0 && !chat?.minimal && <ProactiveAgentCardStrip />}
 
       {/* Bottom Calm Composer */}
-      <HybridComposer dccPickerRequest={dccPickerRequest} embedded={embedded} submitMode={submitMode} bottomDock={bottomDock} />
+      <HybridComposer dccPickerRequest={dccPickerRequest} embedded={embedded} submitMode={submitMode}
+        bottomDock={bottomDock} home={landing} minimal={chat?.minimal} />
+      {landing && !chat.minimal && <HomeActions />}
+      </div>
     </main>
   );
 }

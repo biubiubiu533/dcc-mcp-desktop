@@ -8,6 +8,7 @@
  *    Desktop's right split pane and sidebar.
  */
 
+import type { ResolvedInterfaceActionEntry } from '../lib/interfaceActionCatalog';
 import {
   isLoopbackHostname,
   isTauriShell,
@@ -53,15 +54,40 @@ export interface ClientSurfaceSnapshotPayload {
   activeAgentId?: string | null;
   sidebarCollapsed: boolean;
   rightPaneCollapsed: boolean;
+  themePreference?: 'light' | 'dark' | 'system';
+  effectiveTheme?: 'light' | 'dark';
   openTabs: ClientSurfaceTabSnapshot[];
   onlineDccs: ClientSurfaceDccSnapshot[];
   hotspots: ClientSurfaceHotspotSnapshot[];
   supportedActions: string[];
+  actionCatalogVersion?: string;
+  actionCatalog?: ResolvedInterfaceActionEntry[];
+}
+
+export interface ClientSurfaceActionResultPayload {
+  actionId: string;
+  seq: number;
+  action: string;
+  ok: boolean;
+  result?: Record<string, unknown>;
+  error?: string;
+}
+
+const MAX_ACTION_RESULT_BYTES = 64 * 1024;
+
+function boundedReceipt(payload: ClientSurfaceActionResultPayload): ClientSurfaceActionResultPayload {
+  if (payload.result === undefined ||
+      new TextEncoder().encode(JSON.stringify(payload.result)).byteLength <= MAX_ACTION_RESULT_BYTES) {
+    return payload;
+  }
+  const { actionId, seq, action } = payload;
+  return { actionId, seq, action, ok: false, error: 'result_too_large' };
 }
 
 export interface ClientSurfaceActionEvent {
   seq: number;
   id: string;
+  targetClientId?: string;
   action:
     | 'open_url'
     | 'open_file'
@@ -71,6 +97,9 @@ export interface ClientSurfaceActionEvent {
     | 'navigate_view'
     | 'toggle_right_pane'
     | 'toggle_sidebar'
+    | 'collapse_side_panels'
+    | 'get_appearance'
+    | 'set_appearance'
     | 'switch_workspace_mode'
     | 'refresh_feed'
     | 'schedules_updated'
@@ -96,15 +125,52 @@ function authHeaders(extra: Record<string, string> = {}): Record<string, string>
   return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
 }
 
+// The proof belongs to one live response stream. Keep it out of URLs,
+// published state, event payloads and serializable application stores.
+const connectionHeader = 'x-cuemesh-surface';
+const bindings = new WeakMap<SurfaceActionSource, { clientId: string; proof: string }>();
+
+function jsonHeaders(source?: SurfaceActionSource): Record<string, string> {
+  const binding = source && bindings.get(source);
+  return authHeaders({
+    'Content-Type': 'application/json',
+    ...(binding && { [connectionHeader]: binding.proof }),
+  });
+}
+
 export async function pushClientSurfaceState(
   payload: ClientSurfaceSnapshotPayload,
+  source?: SurfaceActionSource,
 ): Promise<boolean> {
   try {
+    if (source && (!source.isCurrent() || bindings.get(source)?.clientId !== payload.clientId)) return false;
     const origin = resolveCueMeshOrigin();
     const response = await fetch(`${origin}/api/v1/client/state`, {
       method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      signal: source?.signal,
+      redirect: 'error',
+      headers: jsonHeaders(source),
       body: JSON.stringify(payload),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function pushClientSurfaceActionResult(
+  payload: ClientSurfaceActionResultPayload,
+  source?: SurfaceActionSource,
+): Promise<boolean> {
+  try {
+    if (source && !source.isCurrent()) return false;
+    const origin = resolveCueMeshOrigin();
+    const response = await fetch(`${origin}/api/v1/client/actions/result`, {
+      method: 'POST',
+      signal: source?.signal,
+      redirect: 'error',
+      headers: jsonHeaders(source),
+      body: JSON.stringify(boundedReceipt(payload)),
     });
     return response.ok;
   } catch {
@@ -142,29 +208,54 @@ export async function resolveScopedCueMeshSseHeaders(
   return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
 }
 
+export interface SurfaceActionSource {
+  signal: AbortSignal;
+  isCurrent(): boolean;
+}
+
 export interface SurfaceActionSubscriptionOptions {
+  clientId?: string;
+  onBinding?: (source: SurfaceActionSource | null) => void;
   onConnected?: (info: { reconnected: boolean; instanceReset: boolean }) => void;
 }
 
 export function subscribeClientSurfaceActions(
-  onAction: (event: ClientSurfaceActionEvent) => void,
+  onAction: (event: ClientSurfaceActionEvent, source?: SurfaceActionSource) => void,
   options?: SurfaceActionSubscriptionOptions,
 ): () => void {
   const controller = new AbortController();
   let lastSeq = 0;
   let lastInstanceKey: string | null = null;
+  let lastOrigin: string | undefined;
+  let lastToken: string | null = null;
   let hasConnectedOnce = false;
 
   const connectLoop = async () => {
     let backoffMs = 1500;
     while (!controller.signal.aborted) {
+      const stream = new AbortController();
+      let activeBinding: SurfaceActionSource | undefined;
+      const disconnect = () => stream.abort();
+      controller.signal.addEventListener('abort', disconnect, { once: true });
       try {
         const origin = resolveCueMeshOrigin();
+        const token = readBearerToken();
+        const source: SurfaceActionSource = {
+          signal: stream.signal,
+          isCurrent: () => !stream.signal.aborted && resolveCueMeshOrigin() === origin && readBearerToken() === token,
+        };
         const headers = await resolveScopedCueMeshSseHeaders(origin, {
           Accept: 'text/event-stream',
         });
 
-        let instanceReset = false;
+        if (!source.isCurrent()) continue;
+        let instanceReset = lastOrigin !== undefined && (lastOrigin !== origin || lastToken !== token);
+        if (instanceReset) {
+          lastSeq = 0;
+          lastInstanceKey = null;
+        }
+        lastOrigin = origin;
+        lastToken = token;
         try {
           const statusHeaders = await resolveScopedCueMeshSseHeaders(origin, {
             Accept: 'application/json',
@@ -172,7 +263,7 @@ export function subscribeClientSurfaceActions(
           const statusResp = await globalThis.fetch(`${origin}/api/v1/daemon/status`, {
             method: 'GET',
             headers: statusHeaders,
-            signal: controller.signal,
+            signal: stream.signal,
           });
           if (statusResp.ok) {
             const body = (await statusResp.json()) as {
@@ -192,12 +283,15 @@ export function subscribeClientSurfaceActions(
             const stateResp = await globalThis.fetch(`${origin}/api/v1/client/state`, {
               method: 'GET',
               headers: statusHeaders,
-              signal: controller.signal,
+              signal: stream.signal,
             });
             if (stateResp.ok) {
-              const stateBody = (await stateResp.json()) as { snapshot?: unknown };
-              if (stateBody.snapshot == null) {
+              const stateBody = (await stateResp.json()) as { state?: unknown; snapshot?: unknown };
+              // The current endpoint returns "state". Older servers used "snapshot".
+              // An unrecognized response must not discard the last replay position.
+              if (('state' in stateBody ? stateBody.state : stateBody.snapshot) === null) {
                 lastSeq = 0;
+                lastInstanceKey = null;
                 instanceReset = true;
               }
             }
@@ -206,15 +300,28 @@ export function subscribeClientSurfaceActions(
           // Non-fatal probe failure; proceed to SSE connect.
         }
 
-        const url = `${origin}/api/v1/client/actions/stream?after=${lastSeq}`;
+        if (!source.isCurrent()) continue;
+        const clientId = options?.clientId;
+        const target = clientId ? '&clientId=' + encodeURIComponent(clientId) : '';
+        const url = `${origin}/api/v1/client/actions/stream?after=${lastSeq}${target}`;
         // Always use native streaming fetch for SSE (loopbackAwareFetch buffers full body).
         const response = await globalThis.fetch(url, {
           method: 'GET',
+          redirect: 'error',
+          cache: 'no-store',
           headers,
-          signal: controller.signal,
+          signal: stream.signal,
         });
+        if (!source.isCurrent()) continue;
         if (!response.ok || !response.body) {
           throw new Error(`HTTP ${response.status}`);
+        }
+        const proof = clientId && response.headers.get(connectionHeader);
+        if (clientId && proof) {
+          if (!/^[a-f0-9]{32}$/.test(proof)) throw new Error('Invalid desktop stream binding');
+          bindings.set(source, { clientId, proof });
+          activeBinding = source;
+          options.onBinding?.(source);
         }
         backoffMs = 1500;
         const reconnected = hasConnectedOnce;
@@ -226,8 +333,9 @@ export function subscribeClientSurfaceActions(
 
         while (!controller.signal.aborted) {
           const { value, done } = await reader.read();
-          if (done) break;
+          if (done || !source.isCurrent()) break;
           buffer += decoder.decode(value, { stream: true });
+          buffer = buffer.replace(/\r\n/g, '\n');
           let boundary = buffer.indexOf('\n\n');
           while (boundary !== -1) {
             const chunk = buffer.slice(0, boundary);
@@ -241,9 +349,12 @@ export function subscribeClientSurfaceActions(
             if (dataLines.length > 0) {
               try {
                 const parsed = JSON.parse(dataLines.join('\n')) as ClientSurfaceActionEvent;
-                if (typeof parsed.seq === 'number' && parsed.seq > lastSeq) {
+                const addressed = parsed.targetClientId == null ||
+                  (activeBinding === source && parsed.targetClientId === clientId);
+                if (addressed && source.isCurrent() && Number.isSafeInteger(parsed.seq) && parsed.seq > lastSeq &&
+                    typeof parsed.id === 'string' && parsed.id && typeof parsed.action === 'string') {
                   lastSeq = parsed.seq;
-                  onAction(parsed);
+                  onAction(parsed, source);
                 }
               } catch {
                 // Ignore non-JSON keep-alive frames.
@@ -254,6 +365,13 @@ export function subscribeClientSurfaceActions(
         }
       } catch {
         // Reconnect with bounded backoff while CueMesh restarts or comes online.
+      } finally {
+        controller.signal.removeEventListener('abort', disconnect);
+        disconnect();
+        if (activeBinding) {
+          bindings.delete(activeBinding);
+          options?.onBinding?.(null);
+        }
       }
       if (controller.signal.aborted) break;
       await new Promise((resolve) => setTimeout(resolve, backoffMs));

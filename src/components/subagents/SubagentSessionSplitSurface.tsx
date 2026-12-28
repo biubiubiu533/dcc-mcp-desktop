@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { HeaderPopoverBoundary } from '../ui/HeaderPopoverBoundary';
 import {
   AgentSubagentHeaderControl,
   AgentSubagentSessionPane,
@@ -330,6 +331,7 @@ function SubagentRoster({ parentSessionId }: { parentSessionId: string }) {
   };
 
   return (
+    <HeaderPopoverBoundary>
     <AgentSubagentHeaderControl
       workers={workers}
       availableAgents={availableAgents}
@@ -338,5 +340,6 @@ function SubagentRoster({ parentSessionId }: { parentSessionId: string }) {
       onSpawnWorker={handleSpawnWorker}
       labels={ZH_SUBAGENT_LABELS}
     />
+    </HeaderPopoverBoundary>
   );
 }
