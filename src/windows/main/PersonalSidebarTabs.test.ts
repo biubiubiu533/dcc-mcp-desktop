@@ -2,6 +2,8 @@ import { act, createElement } from 'react';
 import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../../api/cuemeshClient';
+import * as host from '../../api/workbenchCommands';
+import * as platform from '../../platform/platformAdapter';
 import {
   attachPersonalSidebar, isSidebarAvailable, manage_sidebar, sidebarPanel, type SidebarManifest,
 } from '../../api/manageSidebar';
@@ -97,6 +99,51 @@ afterEach(async () => {
 });
 
 describe('personal tabs on the actual workspace sidebar', () => {
+  it('keeps the same native profile across port changes without inheriting an unrelated endpoint', async () => {
+    let port = 7501;
+    let subject = 'local';
+    let home = '/qa/one';
+    const origin = () => 'http://127.0.0.1:' + port;
+    const managed = vi.spyOn(platform, 'usesManagedCueMeshOrigin').mockReturnValue(true);
+    vi.spyOn(cuemeshClient, 'getBaseUrl').mockImplementation(origin);
+    vi.mocked(cuemeshClient.getDisplayAccountScope).mockImplementation(async () => ({
+      revision: generation, account: JSON.stringify([origin(), subject]), userId: subject,
+    }));
+    const status = vi.spyOn(host, 'getCueMeshHostStatus').mockImplementation(async () => ({
+      online: true, mode: 'inproc', bind: '127.0.0.1:' + port, loopback_url: origin(), port,
+      home_dir: home, token_required: false, web_bundle_hosted: false, lan_enabled: false, version: 'fixture',
+    }));
+    const restart = async () => {
+      act(() => { view.unmount(); });
+      useWorkbenchStore.setState({ liveRosterRevision: ++generation });
+      await mount();
+    };
+    await mount();
+    request(install);
+    click('sidebar-allow');
+    expect(count(tabId)).toBe(1);
+    port = 7639;
+    await restart();
+    expect(count(tabId)).toBe(1);
+    subject = 'account-second';
+    await restart();
+    expect(count(tabId)).toBe(0);
+    subject = 'local';
+    home = '/qa/two';
+    await restart();
+    expect(count(tabId)).toBe(0);
+    home = '/qa/one';
+    status.mockResolvedValueOnce(null);
+    await restart();
+    expect(count(tabId)).toBe(0);
+    managed.mockReturnValue(false);
+    await restart();
+    expect(count(tabId)).toBe(0);
+    managed.mockReturnValue(true);
+    await restart();
+    expect(count(tabId)).toBe(1);
+  });
+
   it('shows only a local review until accepted, preserves native navigation in every mode and records committed IDs', async () => {
     expect(manage_sidebar({ operation: 'list' }).code).toBe('unavailable');
     await mount();

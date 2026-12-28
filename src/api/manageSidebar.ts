@@ -1,4 +1,6 @@
 import { cuemeshClient } from './cuemeshClient';
+import { getCueMeshHostStatus } from './workbenchCommands';
+import { isLoopbackOriginForPort, usesManagedCueMeshOrigin } from '../platform/platformAdapter';
 import { useWorkbenchStore, type WorkbenchState } from '../stores/useWorkbenchStore';
 import { activeProject } from '../lib/personalSidebar/activity';
 import { failed, SidebarRuntime, type SidebarReceipt } from '../lib/personalSidebar/runtime';
@@ -40,13 +42,31 @@ function invalidate() {
   runtime.disconnect();
 }
 
+// An in-process server can be assigned a new port at every launch. Only the
+// verified native owner can replace the network origin with a stable home.
+async function sidebarAccount() {
+  const origin = cuemeshClient.getBaseUrl();
+  const resolved = await cuemeshClient.getDisplayAccountScope();
+  if (!resolved?.account || origin !== cuemeshClient.getBaseUrl()) return null;
+  if (!usesManagedCueMeshOrigin(origin)) return resolved;
+  const host = await getCueMeshHostStatus();
+  if (!host?.online || host.loopback_url !== origin || !isLoopbackOriginForPort(origin, host.port) ||
+      origin !== cuemeshClient.getBaseUrl() || !usesManagedCueMeshOrigin(origin)) return null;
+  if (host.mode !== 'inproc') return resolved;
+  if (!host.home_dir?.trim() || !resolved.userId) return null;
+  return {
+    revision: resolved.revision,
+    account: JSON.stringify(['desktop', host.home_dir, resolved.userId]),
+  };
+}
+
 async function connect(target: Identity) {
   invalidate();
   if (!target) return;
   bound = target;
   resolving = target;
   try {
-    const resolved = await cuemeshClient.getDisplayAccountScope();
+    const resolved = await sidebarAccount();
     if (bound !== target || !same(target, identity(useWorkbenchStore.getState()))) return;
     if (!resolved?.account || resolved.revision !== target.revision) {
       failure = { ok: false, code: 'profile_unavailable', message: 'The active account could not be verified.' };

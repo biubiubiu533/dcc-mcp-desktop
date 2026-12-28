@@ -18,7 +18,7 @@ vi.mock('../platform/platformAdapter', () => ({
 const url = 'http://127.0.0.1:7474';
 const event: ClientSurfaceActionEvent = {
   id: 'cmd', seq: 1, action: 'get_appearance', params: { ignored: 'private' },
-  createdAt: new Date().toISOString(), targetClientId: 'client-1',
+  createdAt: new Date().toISOString(),
 };
 const result = {
   actionId: event.id, seq: event.seq, action: event.action, ok: true, result: { effectiveTheme: 'light' },
@@ -39,6 +39,71 @@ afterEach(() => {
 });
 
 describe('surface results', () => {
+  it('binds private state and replies to the exact stream without exposing the proof in a snapshot', async () => {
+    const key = '0a12'.repeat(8);
+    const onBinding = vi.fn();
+    const receive = vi.fn();
+    let input: ReadableStreamDefaultController<Uint8Array>;
+    const network = vi.fn()
+      .mockResolvedValueOnce(Response.json({ instance_id: 'qa' }))
+      .mockResolvedValueOnce(new Response(new ReadableStream({ start(controller) { input = controller; } }), {
+        headers: { 'x-cuemesh-surface': key },
+      }));
+    vi.stubGlobal('fetch', network);
+    const stop = subscribeClientSurfaceActions(receive, { clientId: 'client-1', onBinding });
+    try {
+      await vi.advanceTimersByTimeAsync(5);
+      const source: SurfaceActionSource = onBinding.mock.calls[0][0];
+      expect(network.mock.calls[1][0]).toBe(url + '/api/v1/client/actions/stream?after=0&clientId=client-1');
+      expect(JSON.stringify(source)).not.toContain(key);
+      const payload = {
+        clientId: 'client-1', appName: 'DCC Buddy', sidebarCollapsed: true, rightPaneCollapsed: true,
+        openTabs: [], onlineDccs: [], hotspots: [], supportedActions: ['get_appearance'],
+      };
+      expect(await pushClientSurfaceState({ ...payload, clientId: 'other' }, source)).toBe(false);
+      expect(await pushClientSurfaceState(payload, source)).toBe(true);
+      for (const targetClientId of ['client-2', 'client-1']) {
+        input.enqueue(new TextEncoder().encode('data: ' + JSON.stringify({ ...event, targetClientId }) + '\n\n'));
+      }
+      await vi.advanceTimersByTimeAsync(5);
+      expect(receive).toHaveBeenCalledExactlyOnceWith({ ...event, targetClientId: 'client-1' }, source);
+      expect(await pushClientSurfaceActionResult(result, source)).toBe(true);
+      for (const [endpoint, request] of post.mock.calls) {
+        expect(endpoint).not.toContain(key);
+        expect(request.body).not.toContain(key);
+        expect(request.headers['x-cuemesh-surface']).toBe(key);
+        expect(request.redirect).toBe('error');
+      }
+      input.close();
+      await vi.advanceTimersByTimeAsync(5);
+      expect(onBinding).toHaveBeenLastCalledWith(null);
+      expect(await pushClientSurfaceActionResult(result, source)).toBe(false);
+      expect(await pushClientSurfaceState(payload, source)).toBe(false);
+      expect(post).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+    }
+  });
+
+  it('keeps a legacy stream usable while rejecting unbound targeted frames', async () => {
+    const frames = [{ ...event, targetClientId: 'client-1' }, event];
+    const network = vi.fn()
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(new Response(frames.map(item => 'data: ' + JSON.stringify(item) + '\n\n').join('')));
+    vi.stubGlobal('fetch', network);
+    const receive = vi.fn();
+    const onBinding = vi.fn();
+    const stop = subscribeClientSurfaceActions(receive, { clientId: 'client-1', onBinding });
+    try {
+      await vi.advanceTimersByTimeAsync(5);
+      expect(onBinding).not.toHaveBeenCalled();
+      expect(receive).toHaveBeenCalledOnce();
+      expect(receive.mock.calls[0][0]).toEqual(event);
+    } finally {
+      stop();
+    }
+  });
+
   it.each([
     [{ state: { clientId: 'live' } }, 5],
     [{ snapshot: { clientId: 'legacy' } }, 5],

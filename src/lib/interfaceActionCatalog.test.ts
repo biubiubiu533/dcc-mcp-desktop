@@ -47,6 +47,13 @@ describe('interfaceActionCatalog', () => {
     const context = { cuemeshOnline: true, isMobile: false, supportsRightPane: true };
     const ready = { ...context, scopedSession: true, sidebarAvailable: true };
     const available = resolveInterfaceActionCatalog(ready);
+    const targeted = resolveInterfaceActionCatalog({ ...ready, targetedDispatch: true });
+    expect(targeted.filter(item => item.currentlyAvailable).length).toBeLessThanOrEqual(24);
+    for (const id of [...ASSISTANT_ACTIONS, 'manage_sidebar', 'inspect_diagram']) {
+      expect(targeted.find(item => item.id === id)?.currentlyAvailable).toBe(true);
+    }
+    expect(targeted.find(item => item.id === 'navigate_view')?.inputs[0].enumValues)
+      .toContain('collaboration');
     for (const id of ASSISTANT_ACTIONS) {
       const entry = available.find(item => item.id === id);
       expect(entry?.callable).toBe(true);

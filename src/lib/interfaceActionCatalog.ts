@@ -81,6 +81,7 @@ export interface InterfaceActionRuntimeContext {
   activeCall?: boolean;
   scopedSession?: boolean;
   sidebarAvailable?: boolean;
+  targetedDispatch?: boolean;
 }
 
 export interface ResolvedInterfaceActionEntry extends InterfaceActionDefinition {
@@ -460,10 +461,18 @@ export function resolveInterfaceActionCatalog(
     }
     // The linked service publishes the full catalog, but dispatches a fixed subset.
     // An automation tool with the same name may accept a different scope and schema.
-    if (!bridge.actions.includes(entry.id)) {
+    if (!bridge.actions.includes(entry.id) && !context.targetedDispatch) {
       const scoped = isAssistantAction(entry.id) || entry.id === 'manage_sidebar';
       return { ...entry, currentlyAvailable: false, unavailableReason:
         scoped ? 'targeted_dispatch_unavailable' : 'bridge_action_unavailable' };
+    }
+    if (context.targetedDispatch && entry.id === 'navigate_view') {
+      return {
+        ...entry, currentlyAvailable: true,
+        inputs: entry.inputs.map(input => input.name === 'view'
+          ? { ...input, enumValues: [...bridge.views, 'work', 'collaboration', 'trackers', 'inbox', 'library'] }
+          : input),
+      };
     }
     if (
       entry.surface === 'right_pane' &&

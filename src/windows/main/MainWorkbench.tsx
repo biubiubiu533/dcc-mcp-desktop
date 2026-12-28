@@ -342,6 +342,9 @@ export default function MainWorkbench() {
   const activeSessionId = session || threads.find(thread => thread.id === activeThreadId)?.cuemeshSessionId || activeThreadId || null;
   const supportsRightPaneInView = supportsRightSplit && !host.isEmbeddedDcc;
   const liveCallActive = useLiveCallStore((s) => isLiveCallActive(s.phase));
+  const [boundSurface, setBoundSurface] = useState<SurfaceActionSource | null>(null);
+  const surfaceBinding = useRef<SurfaceActionSource | null>(null);
+  const targetedDispatch = Boolean(desktopSurface && boundSurface?.isCurrent());
 
   const resolvedActionCatalog = useMemo(
     () =>
@@ -352,8 +355,9 @@ export default function MainWorkbench() {
         activeCall: liveCallActive,
         scopedSession: Boolean(session),
         sidebarAvailable,
+        targetedDispatch,
       }),
-    [cuemeshOnline, isMobileHttpLayout, supportsRightPaneInView, liveCallActive, session, sidebarAvailable],
+    [cuemeshOnline, isMobileHttpLayout, supportsRightPaneInView, liveCallActive, session, sidebarAvailable, targetedDispatch],
   );
   const callableActionIds = useMemo(() => resolvedActionCatalog
     .filter(entry => entry.callable && entry.currentlyAvailable).map(entry => entry.id), [resolvedActionCatalog]);
@@ -470,8 +474,10 @@ export default function MainWorkbench() {
         while (pub.mounted && pub.dirty && useWorkbenchStore.getState().cuemeshOnline) {
           pub.dirty = false;
           const payload = latestSurfaceSnapshotRef.current;
-          const ok = await pushClientSurfaceState(payload);
+          const binding = surfaceBinding.current;
+          const ok = await pushClientSurfaceState(payload, binding ?? undefined);
           if (!pub.mounted) return;
+          if (binding !== surfaceBinding.current) continue;
           if (ok) {
             pub.retryMs = 2000;
           } else {
@@ -880,6 +886,12 @@ export default function MainWorkbench() {
         }
       },
       {
+        clientId: desktopSurface ? clientId : undefined,
+        onBinding: source => {
+          if (epoch !== actionEpochRef.current) return;
+          surfaceBinding.current = source;
+          setBoundSurface(source);
+        },
         onConnected: ({ reconnected, instanceReset }) => {
           if (instanceReset) lastHandledSeq = 0;
           if (reconnected || instanceReset) {
@@ -890,11 +902,12 @@ export default function MainWorkbench() {
     );
     return () => {
       actionEpochRef.current += 1;
+      surfaceBinding.current = null;
       for (const timer of retries) clearTimeout(timer);
       retries.clear();
       stop();
     };
-  }, [clientId, cuemeshOnline, flushSurfaceSnapshot, host.isEmbeddedDcc]);
+  }, [clientId, cuemeshOnline, flushSurfaceSnapshot, host.isEmbeddedDcc, desktopSurface]);
 
   const effectiveLayout = useMemo(
     () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),

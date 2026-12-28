@@ -175,6 +175,14 @@ describe('MainWorkbench interface actions', () => {
     });
     expect(client.supportedActions).not.toContain('manage_sidebar');
     const [dispatch, options] = vi.mocked(subscribeClientSurfaceActions).mock.calls[0];
+    expect(options?.clientId).toBe(client.clientId);
+    const channel = new AbortController();
+    const source = { signal: channel.signal, isCurrent: () => !channel.signal.aborted };
+    act(() => options?.onBinding?.(source));
+    await act(async () => { await vi.advanceTimersByTimeAsync(360); });
+    const targeted = vi.mocked(pushClientSurfaceState).mock.calls.at(-1)!;
+    expect(targeted[1]).toBe(source);
+    expect(targeted[0].supportedActions).toContain('query_library');
     const response = vi.mocked(pushClientSurfaceActionResult);
     const event: ClientSurfaceActionEvent = {
       seq: 1, id: 'scoped', action: 'query_library', params: { account: 'other' },
@@ -205,6 +213,9 @@ describe('MainWorkbench interface actions', () => {
       await vi.dynamicImportSettled();
     });
     expect(response).not.toHaveBeenCalled();
+    act(() => { channel.abort(); options?.onBinding?.(null); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(360); });
+    expect(vi.mocked(pushClientSurfaceState).mock.calls.at(-1)![0].supportedActions).not.toContain('query_library');
   });
 
   it('does not report a saved preference when profile storage refuses the write', async () => {

@@ -166,6 +166,56 @@ async fn embedded_surface_bridge_persists_state_and_reads_back_action_receipts()
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn linked_router_binds_private_snapshots_to_the_subscribed_window() {
+    let app = test_router().await;
+    let stream = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/client/actions/stream?after=0&clientId=review")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), StatusCode::OK);
+    let proof = stream.headers().get("x-cuemesh-surface").unwrap();
+    assert_eq!(proof.as_bytes().len(), 32);
+    assert_eq!(stream.headers()[header::CACHE_CONTROL], "no-store");
+    let snapshot = json!({
+        "clientId": "review", "activeAgentId": "lead", "activeSessionId": "a",
+        "actionCatalogVersion": "1.1.0", "supportedActions": ["query_library"]
+    });
+    let (status, _) = send_json(&app, "POST", "/api/v1/client/state", Some(snapshot.clone())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/v1/client/state")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-cuemesh-surface", proof)
+        .body(Body::from(snapshot.to_string()))
+        .unwrap();
+    let saved = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(saved.status(), StatusCode::OK);
+    let (_, state) = send_json(&app, "GET", "/api/v1/client/state", None).await;
+    assert_eq!(state["state"]["supportedActions"], json!(["query_library"]));
+    assert!(!state.to_string().contains(proof.to_str().unwrap()));
+
+    // Only an authorized MCP turn can originate this operation.
+    let (status, _) = send_json(
+        &app,
+        "POST",
+        "/api/v1/client/actions",
+        Some(json!({
+            "action": "query_library", "targetClientId": "review",
+            "agentId": "lead", "sessionId": "a", "params": {}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn every_advertised_operation_dispatches_through_the_linked_server() {
     let app = test_router().await;
     let contract: Value =

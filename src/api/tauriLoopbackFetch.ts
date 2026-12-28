@@ -89,7 +89,12 @@ export async function loopbackAwareFetch(
       },
     });
     return response;
-  } catch (err) {
+  } catch (failure) {
+    // A transport exception may echo private request bodies and headers.
+    const path = method === 'POST' ? url.split(/[?#]/, 1)[0] : '';
+    const err = /\/api\/v1\/live\/(?:dcc-)?sessions$/.test(path) ? 'Live offer transport failed'
+      : /\/api\/v1\/client\/(?:state|actions\/result)$/.test(path) ? 'Desktop bridge transport failed'
+      : failure;
     const durationMs =
       (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
     logTelemetry({
@@ -106,6 +111,6 @@ export async function loopbackAwareFetch(
         error: err instanceof Error ? err.message : String(err),
       },
     });
-    throw err;
+    throw failure;
   }
 }

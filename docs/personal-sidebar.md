@@ -2,7 +2,7 @@
 
 ## Targeted client action
 
-The [versioned client catalog](../src/lib/interfaceActionCatalog.ts) registers `manage_sidebar` for the active desktop client. Its implementation uses [manageSidebar.ts](../src/api/manageSidebar.ts). The client requires an authenticated request addressed to this window and session. The [linked CueMesh service](assistant-collaboration-library.md#pinned-cuemesh-dependency) supports correlated receipts for core actions but cannot direct this request to a particular window. Desktop therefore publishes the operation schema with `currentlyAvailable: false` and omits it from `supportedActions` until the bridge supports targeted dispatch.
+The [versioned client catalog](../src/lib/interfaceActionCatalog.ts) registers `manage_sidebar` for the active desktop client. Its implementation uses [manageSidebar.ts](../src/api/manageSidebar.ts). The client requires an authenticated request addressed to this window and session. On a [bound connection](assistant-collaboration-library.md#connection-and-tool-discovery), call `control_desktop_ui` with `{"action":"manage_sidebar","operation":"list"}`. Older services lack a targeted action stream. Desktop publishes the operation schema with `currentlyAvailable: false` and omits it from `supportedActions` on those connections.
 
 | Export | Use |
 | --- | --- |
@@ -58,6 +58,12 @@ Change the operation to `install` to request the same tab. The expanded sidebar 
 - `sidebar.rollback` names the undoable tab for each available scope. Incompatible, invalid or under-granted manifests are inactive and cannot register events. Remove them, restore a compatible backup, or install a compatible manifest with fresh approval. Unknown storage formats remain untouched.
 
 ## Safety and lifecycle
+
+For a native in-process service, Desktop checks ownership of the exact local
+listener and uses its verified service home plus the account as the stable
+identity. A new port after a restart therefore keeps the same personal tabs.
+An explicit connection stays bound to the selected origin and account, even
+when it uses the same port as the native service.
 
 The runtime stores a bounded version 1 document in the user's WebView storage for each verified CueMesh endpoint and account, personal home and optional project. The key is independent of the app version and the shipped layout. There are at most 16 tabs per scope and a single prior entry in the same write. A personal ID cannot replace a built-in destination. Active tabs in different scopes cannot share an ID in the same effective sidebar.
 

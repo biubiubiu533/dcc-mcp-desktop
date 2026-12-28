@@ -36,13 +36,35 @@ For a recent render, query the project and `kind: "image"` with `limit: 1`, then
 - The dispatcher must enforce a current authorized invocation and correlate the result to its request. Desktop also requires the active live lead-agent session, a matching account and endpoint, and a current roster revision. Credentials and raw HTTP errors never enter action results.
 - Desktop maps Collaboration to the `work` rail and Library to `files`. Route the legacy `inbox` alias through `navigateCollaborationInbox()` to select the attention tab.
 
-## Pinned CueMesh dependency
+## Connection and tool discovery
 
-Checked against `dcc-mcp/cuemesh` revision `5f3c0fefc73c095c618aee85fd731ca15a396dbd` from `src-tauri/Cargo.toml`.
+The embedded service uses the exact revision in `src-tauri/Cargo.toml`.
+The [linked router test](../src-tauri/tests/surface_action_results.rs) checks that
+its action stream supports window bindings. A user-selected endpoint can be
+older than the embedded service.
+
+For a compatible service, call `control_desktop_ui` with flat arguments such as
+`{"action":"query_library","kind":"image","limit":10}`. Check
+`get_workspace_environment.availableUiActions` first. A current authorized
+caller can also receive `collaborationState` there. Keep these rows out of the
+general snapshot and the public action-result cache.
+
+Desktop includes its random public `clientId` when opening the action stream.
+A service with targeted dispatch returns an ephemeral `x-cuemesh-surface`
+header. Desktop keeps it with that stream in memory, uses it for state and
+receipt POSTs, and discards it on disconnect. A private event must match the
+window, agent and session. The service requires exactly one matching consumer.
+Delayed responses from a replaced stream cannot authorize a new request.
+The server returns an unconfirmed outcome on timeout. Do not repeat mutations
+automatically.
+
+## Legacy CueMesh dependency
+
+The following compatibility notes apply to `dcc-mcp/cuemesh` revision `5f3c0fefc73c095c618aee85fd731ca15a396dbd` before targeted streams.
 
 - The environment tool returns the desktop action catalog, theme preference and effective theme. The linked server accepts up to 64 catalog entries and 24 supported action IDs. The [reviewed list](../src/lib/cueMeshSurface.json) contains the operations supported by both Desktop and `control_desktop_ui`. On a dependency change, check the automation tool schema and run [the router tests](../src-tauri/tests/surface_action_results.rs) against the linked version. The catalog retains the scoped handlers with `currentlyAvailable: false` and a reason until the server can dispatch them.
 - The HTTP surface routes accept `trackers`, `inbox` and `files`. The automation navigation enum includes `files` for Library and omits both Collaboration aliases. The provider tools in `automation_mcp/tracker_connections/tools.rs` have a separate contract. `list_collaboration_providers` discovers permitted connections. Its companion `list_collaboration_items` takes a verified provider handle and a limit up to 50, and returns the first page of GitHub issues or ShotGrid tasks. `get_collaboration_item` reads a Multica issue. These tools cannot supply the Desktop selection, combined inbox or review list. Never pass the Desktop filter object to the similarly named provider tool.
 - The action stream broadcasts events without a target client. HTTP readers can fetch a recorded result by action ID, while the control tool returns the sequence and subscriber count without the action ID or result. A dispatch with zero subscribers produces no receipt. The service rejects mismatched sequences, action names and results over 64 KiB. Desktop reports `result_too_large` without forwarding a partial page. Retry a read with a smaller limit.
-- Live calls still require targeted server dispatch for the five actions, request-scoped results bound to the active account, agent, session, run and client, and caller-scoped environment reads. Do not substitute a broadcast, a provider connection or a cached desktop snapshot for that authorization.
+- Legacy live calls cannot use the five scoped actions. Do not substitute a broadcast, a provider connection or a cached desktop snapshot for that authorization.
 - The current Desktop tracker reads are bounded to 200 issues, 150 PRs and 50 inbox entries. The global Library endpoint clamps to 300 outputs and scans the 40 most recent sessions for message references. Magpie lists up to 200 summaries and supplies no session ID. Neither global Library source has a continuation cursor. Additional thread media comes from live loaded turns. A full historical search needs server pagination and authoritative origin metadata.
 - The optional Studio Bridge owns legacy `/artifacts/...` media and workspace file previews. The pinned CueMesh server serves allowed local files via `/api/v1/files/stream`. An absent Studio Bridge can leave legacy references unavailable even when their source conversation exists.

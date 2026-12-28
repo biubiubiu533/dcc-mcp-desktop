@@ -125,14 +125,31 @@ function authHeaders(extra: Record<string, string> = {}): Record<string, string>
   return token ? { ...extra, Authorization: `Bearer ${token}` } : extra;
 }
 
+// The proof belongs to one live response stream. Keep it out of URLs,
+// published state, event payloads and serializable application stores.
+const connectionHeader = 'x-cuemesh-surface';
+const bindings = new WeakMap<SurfaceActionSource, { clientId: string; proof: string }>();
+
+function jsonHeaders(source?: SurfaceActionSource): Record<string, string> {
+  const binding = source && bindings.get(source);
+  return authHeaders({
+    'Content-Type': 'application/json',
+    ...(binding && { [connectionHeader]: binding.proof }),
+  });
+}
+
 export async function pushClientSurfaceState(
   payload: ClientSurfaceSnapshotPayload,
+  source?: SurfaceActionSource,
 ): Promise<boolean> {
   try {
+    if (source && (!source.isCurrent() || bindings.get(source)?.clientId !== payload.clientId)) return false;
     const origin = resolveCueMeshOrigin();
     const response = await fetch(`${origin}/api/v1/client/state`, {
       method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      signal: source?.signal,
+      redirect: 'error',
+      headers: jsonHeaders(source),
       body: JSON.stringify(payload),
     });
     return response.ok;
@@ -151,7 +168,8 @@ export async function pushClientSurfaceActionResult(
     const response = await fetch(`${origin}/api/v1/client/actions/result`, {
       method: 'POST',
       signal: source?.signal,
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      redirect: 'error',
+      headers: jsonHeaders(source),
       body: JSON.stringify(boundedReceipt(payload)),
     });
     return response.ok;
@@ -196,6 +214,8 @@ export interface SurfaceActionSource {
 }
 
 export interface SurfaceActionSubscriptionOptions {
+  clientId?: string;
+  onBinding?: (source: SurfaceActionSource | null) => void;
   onConnected?: (info: { reconnected: boolean; instanceReset: boolean }) => void;
 }
 
@@ -214,6 +234,7 @@ export function subscribeClientSurfaceActions(
     let backoffMs = 1500;
     while (!controller.signal.aborted) {
       const stream = new AbortController();
+      let activeBinding: SurfaceActionSource | undefined;
       const disconnect = () => stream.abort();
       controller.signal.addEventListener('abort', disconnect, { once: true });
       try {
@@ -280,16 +301,27 @@ export function subscribeClientSurfaceActions(
         }
 
         if (!source.isCurrent()) continue;
-        const url = `${origin}/api/v1/client/actions/stream?after=${lastSeq}`;
+        const clientId = options?.clientId;
+        const target = clientId ? '&clientId=' + encodeURIComponent(clientId) : '';
+        const url = `${origin}/api/v1/client/actions/stream?after=${lastSeq}${target}`;
         // Always use native streaming fetch for SSE (loopbackAwareFetch buffers full body).
         const response = await globalThis.fetch(url, {
           method: 'GET',
+          redirect: 'error',
+          cache: 'no-store',
           headers,
           signal: stream.signal,
         });
         if (!source.isCurrent()) continue;
         if (!response.ok || !response.body) {
           throw new Error(`HTTP ${response.status}`);
+        }
+        const proof = clientId && response.headers.get(connectionHeader);
+        if (clientId && proof) {
+          if (!/^[a-f0-9]{32}$/.test(proof)) throw new Error('Invalid desktop stream binding');
+          bindings.set(source, { clientId, proof });
+          activeBinding = source;
+          options.onBinding?.(source);
         }
         backoffMs = 1500;
         const reconnected = hasConnectedOnce;
@@ -317,7 +349,9 @@ export function subscribeClientSurfaceActions(
             if (dataLines.length > 0) {
               try {
                 const parsed = JSON.parse(dataLines.join('\n')) as ClientSurfaceActionEvent;
-                if (source.isCurrent() && Number.isSafeInteger(parsed.seq) && parsed.seq > lastSeq &&
+                const addressed = parsed.targetClientId == null ||
+                  (activeBinding === source && parsed.targetClientId === clientId);
+                if (addressed && source.isCurrent() && Number.isSafeInteger(parsed.seq) && parsed.seq > lastSeq &&
                     typeof parsed.id === 'string' && parsed.id && typeof parsed.action === 'string') {
                   lastSeq = parsed.seq;
                   onAction(parsed, source);
@@ -334,6 +368,10 @@ export function subscribeClientSurfaceActions(
       } finally {
         controller.signal.removeEventListener('abort', disconnect);
         disconnect();
+        if (activeBinding) {
+          bindings.delete(activeBinding);
+          options?.onBinding?.(null);
+        }
       }
       if (controller.signal.aborted) break;
       await new Promise((resolve) => setTimeout(resolve, backoffMs));
