@@ -192,8 +192,9 @@ export function computeCoverageSchedule({
   const shortcutDeficit = coverageGuided && steps >= 20
     ? Math.max(0, minimumShortcuts - shortcutsDispatched)
     : 0;
-  const forceShortcut = shortcutDeficit > 0 && remainingSteps <= shortcutDeficit + (needsInput ? 1 : 0) + (needsModal ? 1 : 0);
-  const forceModal = needsModal && !forceShortcut && remainingSteps <= shortcutDeficit + (needsInput ? 1 : 0) + 2;
+  const reserveForInput = needsInput ? 1 : 0;
+  const forceShortcut = shortcutDeficit > 0 && remainingSteps <= shortcutDeficit;
+  const forceModal = needsModal && !forceShortcut && remainingSteps <= shortcutDeficit + reserveForInput + 2;
   return {
     minimumShortcuts,
     remainingSteps,

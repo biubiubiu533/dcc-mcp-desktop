@@ -450,9 +450,11 @@ async function main() {
     }
 
     let consecutiveModalSteps = 0;
+    let lastObservedHasModal = false;
 
     for (let step = 1; step <= opts.steps && (baselineOk || !opts.failFast); step += 1) {
       const discovered = await discoverInteractiveControls();
+      lastObservedHasModal = Boolean(discovered.hasModal);
       if (discovered.hasModal) {
         coverage.modalsEncountered += 1;
         consecutiveModalSteps += 1;
@@ -473,7 +475,7 @@ async function main() {
         shortcutsDispatched: coverage.shortcutsDispatched,
         modalsEncountered: coverage.modalsEncountered,
       });
-      const inputChoice = needsInput && step >= 6 && !forceShortcut && !forceModal
+      const inputChoice = needsInput && step >= 6 && !forceShortcut
         ? selectNextChaosTarget(
             discovered.controls.filter((c) => c.kind === 'input'),
             visitCounts,
@@ -518,7 +520,7 @@ async function main() {
       }
       // If random actions have not left the initial rail, schedule a supported
       // navigation shortcut instead of accepting an under-covered run.
-      else if (opts.coverageGuided && !discovered.hasModal && step >= 8 && step % 5 === 0 && coverage.railViews.size < 2) {
+      else if (opts.coverageGuided && !discovered.hasModal && !(forceModal && modalChoice) && step >= 8 && step % 5 === 0 && coverage.railViews.size < 2) {
         await dispatchKey(',', 'Comma', 2);
         coverage.shortcutsDispatched += 1;
         actionDesc = 'key(Ctrl+,:explore-rail)';
@@ -567,6 +569,13 @@ async function main() {
       const stepOk = await checkState(step, actionDesc);
       console.error(`[chaos] ${step}/${opts.steps} ${stepOk ? 'ok' : 'FAIL'} ${activeViewport.id} ${actionDesc}`);
       if (!stepOk && opts.failFast) break;
+    }
+
+    if (!lastObservedHasModal && (baselineOk || !opts.failFast)) {
+      const finalDiscovered = await discoverInteractiveControls();
+      if (finalDiscovered.hasModal) {
+        coverage.modalsEncountered += 1;
+      }
     }
 
     const coverageSummary = {

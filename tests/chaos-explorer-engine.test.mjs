@@ -299,6 +299,30 @@ test('computeCoverageSchedule reserves a deterministic modal slot before forceSh
   assert.equal(afterModal.needsModal, false);
   assert.equal(afterModal.forceModal, false);
 
+  const atTailWithRoom = computeCoverageSchedule({
+    steps: 30,
+    step: 27,
+    coverageGuided: true,
+    inputsFuzzed: 1,
+    shortcutsDispatched: 0,
+    modalsEncountered: 0,
+  });
+  assert.equal(atTailWithRoom.needsModal, true);
+  assert.equal(atTailWithRoom.forceModal, true);
+  assert.equal(atTailWithRoom.forceShortcut, false);
+
+  const atTailShortcutsOnly = computeCoverageSchedule({
+    steps: 30,
+    step: 28,
+    coverageGuided: true,
+    inputsFuzzed: 1,
+    shortcutsDispatched: 0,
+    modalsEncountered: 0,
+  });
+  assert.equal(atTailShortcutsOnly.needsModal, true);
+  assert.equal(atTailShortcutsOnly.forceModal, false);
+  assert.equal(atTailShortcutsOnly.forceShortcut, true);
+
   const withInputPending = computeCoverageSchedule({
     steps: 30,
     step: 25,
@@ -310,6 +334,17 @@ test('computeCoverageSchedule reserves a deterministic modal slot before forceSh
   assert.equal(withInputPending.needsModal, true);
   assert.equal(withInputPending.forceModal, true);
   assert.equal(withInputPending.forceShortcut, false);
+
+  const withInputAtTail = computeCoverageSchedule({
+    steps: 30,
+    step: 27,
+    coverageGuided: true,
+    inputsFuzzed: 0,
+    shortcutsDispatched: 0,
+    modalsEncountered: 1,
+  });
+  assert.equal(withInputAtTail.needsInput, true);
+  assert.equal(withInputAtTail.forceShortcut, false);
 
   const unguided = computeCoverageSchedule({
     steps: 30,
