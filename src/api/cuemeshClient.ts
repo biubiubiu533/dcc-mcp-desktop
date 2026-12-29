@@ -894,6 +894,13 @@ export class CueMeshClient {
     return data;
   }
 
+  async getSessionMeta(sessionId: string): Promise<CueMeshRawSession> {
+    const { data } = await this.requestJson<CueMeshRawSession>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
+    );
+    return data;
+  }
+
   async deleteSession(sessionId: string): Promise<void> {
     await this.requestJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',

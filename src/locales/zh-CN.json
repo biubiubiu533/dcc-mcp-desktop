@@ -837,6 +837,7 @@
       "inputRejectedTitle": "消息未被接收",
       "inputRejectedHint": "请检查模型和附件后手动发送。可展开技术详情查看被拒绝的字段。",
       "retryBtn": "重试",
+      "reviewBtn": "核对任务状态",
       "detailsToggle": "查看技术详情",
       "reconciliationTitle": "上一轮对话在完成前意外中断",
       "reconciliationHint": "请先检查上次任务的实际结果，再决定是否重试。",

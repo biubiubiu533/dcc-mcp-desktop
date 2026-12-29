@@ -543,8 +543,10 @@ html[data-theme="light"] {
   --dcc-border-strong: rgba(13, 13, 13, 0.19);
   --dcc-focus-border: rgba(13, 13, 13, 0.3);
   --dcc-text: #0d0d0d;
+  --dcc-chat-text: #141413;
   --dcc-secondary: #414141;
   --dcc-muted: #59595e;
+  --dcc-chat-activity: #66666d;
   --dcc-subtle: #6e6e75;
   --dcc-connected: #15803d;
   --dcc-running: #1d4ed8;

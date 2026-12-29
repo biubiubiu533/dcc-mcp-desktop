@@ -178,6 +178,25 @@ describe('chat relative media link routing to right pane', () => {
     expect(readSpy).toHaveBeenCalledWith('P:/ws/renders/demo.mp4');
   });
 
+  it('recovers the active session workspace binding before routing native CueMesh media', async () => {
+    useWorkbenchStore.setState({
+      threads: [{ ...makeThread('thread-ws', ''), cuemeshSessionId: 'session-media' }],
+      activeThreadId: 'thread-ws',
+      workspaceFiles: [],
+    });
+    vi.spyOn(cuemeshClient, 'getSessionMeta').mockResolvedValue({
+      id: 'session-media', agent_id: 'voxy-lead', title: 'Media',
+      project_dir: 'P:/resolved-workspace', worktree_path: null,
+      updated_at: '',
+    });
+    vi.spyOn(cuemeshClient, 'hasDistinctStudioBridge').mockReturnValue(false);
+
+    await useWorkbenchStore.getState().openFileInRightPane('renders/demo.mp4');
+
+    expect(cuemeshClient.getSessionMeta).toHaveBeenCalledWith('session-media');
+    expect(useWorkbenchStore.getState().rightTabs[0]?.filePath).toBe('P:/resolved-workspace/renders/demo.mp4');
+  });
+
   it('rejects relative media traversal paths before calling readWorkspaceFile', async () => {
     const readSpy = vi.spyOn(cuemeshClient, 'readWorkspaceFile');
 

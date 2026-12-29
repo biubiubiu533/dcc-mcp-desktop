@@ -837,6 +837,7 @@
       "inputRejectedTitle": "メッセージを受け付けられませんでした",
       "inputRejectedHint": "モデルと添付ファイルを確認してから再度送信してください。拒否された項目は技術詳細で確認できます。",
       "retryBtn": "再試行",
+      "reviewBtn": "タスク状態を確認",
       "detailsToggle": "技術的な詳細",
       "reconciliationTitle": "前のターンが完了前に中断されました",
       "reconciliationHint": "直前のタスクの結果を確認してから、再試行するか判断してください。",
