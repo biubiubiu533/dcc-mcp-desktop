@@ -197,6 +197,31 @@ describe('chat relative media link routing to right pane', () => {
     expect(useWorkbenchStore.getState().rightTabs[0]?.filePath).toBe('P:/resolved-workspace/renders/demo.mp4');
   });
 
+  it('drops recovered session workspace binding if the active thread changed during lookup', async () => {
+    useWorkbenchStore.setState({
+      threads: [
+        { ...makeThread('thread-a', ''), cuemeshSessionId: 'session-a' },
+        { ...makeThread('thread-b', 'P:/other-workspace'), cuemeshSessionId: 'session-b' },
+      ],
+      activeThreadId: 'thread-a',
+      workspaceFiles: [],
+    });
+    vi.spyOn(cuemeshClient, 'getSessionMeta').mockImplementationOnce(async () => {
+      useWorkbenchStore.setState({ activeThreadId: 'thread-b' });
+      return {
+        id: 'session-a', agent_id: 'voxy-lead', title: 'Media A',
+        project_dir: 'P:/resolved-a', worktree_path: null,
+        updated_at: '',
+      };
+    });
+    vi.spyOn(cuemeshClient, 'hasDistinctStudioBridge').mockReturnValue(false);
+
+    await useWorkbenchStore.getState().openFileInRightPane('renders/demo.mp4');
+
+    expect(useWorkbenchStore.getState().rightTabs).toEqual([]);
+    expect(useWorkbenchStore.getState().threads.find((t) => t.id === 'thread-a')?.projectDir).toBe('');
+  });
+
   it('rejects relative media traversal paths before calling readWorkspaceFile', async () => {
     const readSpy = vi.spyOn(cuemeshClient, 'readWorkspaceFile');
 
