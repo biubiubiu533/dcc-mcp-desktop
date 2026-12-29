@@ -125,20 +125,32 @@ export function timelineReply(live: TimelineTurn, persisted: TimelineTurn) {
   let nextPage: TimelineTurn[typeof page] | undefined;
   if (replyPictures?.length && persisted[page]) {
     const priorById = new Map((live[page]?.replies ?? []).map(reply => [reply.id, reply]));
-    let remaining = 12;
-    let carried = false;
+    const pool = replyPictures.slice();
+    const takePicture = (target: NonNullable<ChatTurn['replyPictures']>[number]) => {
+      const id = target.id?.trim();
+      const idx = id
+        ? pool.findIndex(candidate => candidate.id?.trim() === id)
+        : pool.findIndex(candidate => !candidate.id?.trim() && candidate.src === target.src);
+      return idx >= 0 ? pool.splice(idx, 1)[0] : undefined;
+    };
     const inheritedReplies = replies.map((reply) => {
       const prior = priorById.get(reply.id);
-      if (prior?.content === reply.content && prior.pictures?.length && remaining > 0) {
-        const pictures = prior.pictures.slice(0, remaining);
-        remaining -= pictures.length;
-        carried = true;
-        return { ...reply, pictures };
+      if (prior?.content === reply.content && prior.pictures?.length && pool.length > 0) {
+        const matched = prior.pictures.flatMap((pic) => {
+          const current = takePicture(pic);
+          return current ? [current] : [];
+        });
+        if (matched.length) return { ...reply, pictures: matched };
       }
       return reply;
     });
-    if (!carried) {
-      inheritedReplies[inheritedReplies.length - 1] = { ...item, pictures: replyPictures };
+    if (pool.length) {
+      const lastIndex = inheritedReplies.length - 1;
+      const last = inheritedReplies[lastIndex];
+      inheritedReplies[lastIndex] = {
+        ...last,
+        pictures: last.pictures?.length ? [...last.pictures, ...pool] : pool,
+      };
     }
     nextPage = { ...persisted[page], replies: inheritedReplies };
   }

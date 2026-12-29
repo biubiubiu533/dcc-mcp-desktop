@@ -55,6 +55,52 @@ describe('replayed personal replies', () => {
     expect(mergeTimelinePages([older], [polledMany])[0].replyPictures).toHaveLength(12);
   });
 
+  it('inherits only current gallery pictures when a live snapshot replaces stale fragment media', () => {
+    const oldPic = { id: 'old', src: 'old.png', alt: 'old', viewed: true };
+    const newPic = { id: 'new', src: 'new.png', alt: 'new', viewed: true };
+    const live = turn();
+    recordPrompt(live);
+    appendReply(live, { id: 'a', seq: 2, content: '', pictures: [oldPic] });
+    // Simulate a live snapshot replacing replyMarkdown/replySource/replyPictures
+    // while keeping the symbol-backed fragment metadata from fragment A.
+    const snapshotLive: ChatTurn = {
+      ...live,
+      replyMarkdown: 'Done',
+      replySource: { assistantMessageId: 'b', assistantMessageSeq: 3 },
+      replyPictures: [newPic],
+    };
+
+    const textOnly = turn();
+    recordPrompt(textOnly);
+    appendReply(textOnly, { id: 'a', seq: 2, content: '' });
+    appendReply(textOnly, { id: 'b', seq: 3, content: 'Done' });
+
+    const polled = updateLiveHistory(snapshotLive, textOnly);
+    expect(polled.replyPictures).toEqual([newPic]);
+
+    const older = turn({ id: 'older', seq: 1 });
+    recordPrompt(older);
+    appendReply(older, { id: 'a', seq: 2, content: '' });
+    expect(mergeTimelinePages([older], [polled])[0].replyPictures).toEqual([newPic]);
+
+    // Unclaimed current pictures are appended to the latest fragment even when
+    // an earlier fragment keeps one matching current picture.
+    const keepPic = { id: 'keep', src: 'keep.png', alt: 'keep' };
+    const refreshedKeep = { id: 'keep', src: 'keep-refreshed.png', alt: 'keep', viewed: true };
+    const partialLive = turn();
+    recordPrompt(partialLive);
+    appendReply(partialLive, { id: 'a', seq: 2, content: '', pictures: [oldPic, keepPic] });
+    const partialSnapshot: ChatTurn = {
+      ...partialLive,
+      replyMarkdown: 'Done',
+      replySource: { assistantMessageId: 'b', assistantMessageSeq: 3 },
+      replyPictures: [refreshedKeep, newPic],
+    };
+    const partialPolled = updateLiveHistory(partialSnapshot, textOnly);
+    expect(partialPolled.replyPictures).toEqual([refreshedKeep, newPic]);
+    expect(mergeTimelinePages([older], [partialPolled])[0].replyPictures).toEqual([refreshedKeep, newPic]);
+  });
+
   it('accepts a later unsequenced item only when its order is established by the same history', () => {
     const live = turn({
       streaming: true, replyMarkdown: 'AB',
