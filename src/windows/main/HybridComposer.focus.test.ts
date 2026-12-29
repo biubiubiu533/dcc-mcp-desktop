@@ -2,6 +2,7 @@ import { act, createElement } from 'react';
 import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { useLiveCallStore } from '../../stores/useLiveCallStore';
 import { HybridComposer } from './HybridComposer';
 import * as clipboard from '../../api/clipboardClient';
 
@@ -405,6 +406,26 @@ describe('Muse draft composer focus', () => {
     expect(focus).toHaveBeenCalledTimes(1);
     expect(useWorkbenchStore.getState().composerFocusConsumedSeq).toBe(1);
   });
+});
+
+it('keeps the mascot out of the live-call retry row until the bar is dismissed', () => {
+  vi.stubGlobal('document', Object.assign(new EventTarget(), {
+    querySelector: () => null, getElementById: () => null,
+  }));
+  const initialCall = useLiveCallStore.getState();
+  const controls = (id: string) => view!.root.findAllByProps({ 'data-testid': id });
+  try {
+    act(() => { view = create(createElement(HybridComposer, { home: true })); });
+    expect(controls('composer-buddy')).toHaveLength(1);
+    act(() => useLiveCallStore.setState({ phase: 'error' }));
+    expect(controls('live-call-retry')).toHaveLength(1);
+    expect(controls('composer-buddy')).toHaveLength(0);
+    act(() => useLiveCallStore.setState({ phase: 'idle' }));
+    expect(controls('live-call-retry')).toHaveLength(0);
+    expect(controls('composer-buddy')).toHaveLength(1);
+  } finally {
+    act(() => useLiveCallStore.setState(initialCall, true));
+  }
 });
 
 it('clears the landing spot for queued controls while preserving the draft and input', () => {
