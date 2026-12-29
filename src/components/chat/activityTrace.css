@@ -5,8 +5,8 @@
   --av-agent-error: var(--dcc-failed);
   min-width: 0;
   max-width: 100%;
-  color: var(--dcc-muted);
-  font-size: 14px;
+  color: var(--dcc-chat-activity, var(--dcc-muted));
+  font-size: 12px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -103,7 +103,7 @@
   border: 0;
   border-inline-start: 1px solid var(--dcc-divider);
   color: var(--dcc-secondary);
-  font-size: 12px;
+  font-size: 11px;
   line-height: 1.5;
 }
 
