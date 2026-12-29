@@ -274,3 +274,77 @@ test('buildReproducerCommand preserves custom distDir when supplied and omits it
   assert.match(withoutDist, /--serve-dist\b/);
   assert.doesNotMatch(withoutDist, /--dist\b/);
 });
+
+test('computeCoverageSchedule reserves a deterministic modal slot before forceShortcut starves it', () => {
+  const beforeModal = computeCoverageSchedule({
+    steps: 30,
+    step: 26,
+    coverageGuided: true,
+    inputsFuzzed: 1,
+    shortcutsDispatched: 0,
+    modalsEncountered: 0,
+  });
+  assert.equal(beforeModal.needsModal, true);
+  assert.equal(beforeModal.forceModal, true);
+  assert.equal(beforeModal.forceShortcut, false);
+
+  const afterModal = computeCoverageSchedule({
+    steps: 30,
+    step: 27,
+    coverageGuided: true,
+    inputsFuzzed: 1,
+    shortcutsDispatched: 0,
+    modalsEncountered: 1,
+  });
+  assert.equal(afterModal.needsModal, false);
+  assert.equal(afterModal.forceModal, false);
+
+  const withInputPending = computeCoverageSchedule({
+    steps: 30,
+    step: 25,
+    coverageGuided: true,
+    inputsFuzzed: 0,
+    shortcutsDispatched: 0,
+    modalsEncountered: 0,
+  });
+  assert.equal(withInputPending.needsModal, true);
+  assert.equal(withInputPending.forceModal, true);
+  assert.equal(withInputPending.forceShortcut, false);
+
+  const unguided = computeCoverageSchedule({
+    steps: 30,
+    step: 26,
+    coverageGuided: false,
+    inputsFuzzed: 1,
+    shortcutsDispatched: 0,
+    modalsEncountered: 0,
+  });
+  assert.equal(unguided.needsModal, false);
+  assert.equal(unguided.forceModal, false);
+
+  const shortRun = computeCoverageSchedule({
+    steps: 15,
+    step: 12,
+    coverageGuided: true,
+    inputsFuzzed: 0,
+    shortcutsDispatched: 0,
+    modalsEncountered: 0,
+  });
+  assert.equal(shortRun.needsModal, false);
+  assert.equal(shortRun.forceModal, false);
+});
+
+test('selectNextChaosTarget selects safe aria-haspopup dialog trigger when scheduled', () => {
+  const candidates = [
+    { kind: 'click', testId: 'bg-btn', label: 'Background', inModal: false, hasPopup: false },
+    { kind: 'click', testId: 'dialog-trigger', label: 'More options', inModal: false, hasPopup: true },
+    { kind: 'click', testId: 'danger-dialog', label: 'Delete Workspace', inModal: false, hasPopup: true },
+  ];
+  const choice = selectNextChaosTarget(
+    candidates.filter((c) => c.hasPopup),
+    new Map(),
+    createPrng(7),
+    'home:page',
+  );
+  assert.equal(choice?.item.testId, 'dialog-trigger');
+});
