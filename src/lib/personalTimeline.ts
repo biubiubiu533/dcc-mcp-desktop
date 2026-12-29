@@ -114,7 +114,12 @@ export function timelineReply(live: TimelineTurn, persisted: TimelineTurn) {
   }
   const replySource = { ...source, assistantMessageId: item.id, assistantMessageSeq: item.seq };
   delete replySource.revisedInStream;
-  return { replySource, replyMarkdown: persisted.replyMarkdown, replyPictures: persisted.replyPictures };
+  // The personal timeline can omit the media projection from session history.
+  // Only the unchanged reply can inherit it. An explicit empty list clears it.
+  const omitted = source?.assistantMessageId === item.id && live.replyMarkdown === persisted.replyMarkdown &&
+    replies.every(reply => reply.pictures === undefined);
+  return { replySource, replyMarkdown: persisted.replyMarkdown,
+    replyPictures: omitted ? live.replyPictures : persisted.replyPictures };
 }
 
 /** Keep the stream's live text and identity while advancing the persisted window. */

@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next';
 import { publishedRaster } from '../../lib/chatAttachments';
 import { publicActivityText } from '../../lib/chatActivity';
 import { ImageDownload } from './ChatAttachments';
+import { ImagePreviewGroup } from '../ConversationGallery';
+import { linkedPicture } from '../RichMarkdown';
 import type { GeneratedImageStepMeta } from '../../types/workbench';
 
 interface GeneratedImageCardProps {
@@ -24,6 +26,12 @@ export function GeneratedImageCard({
   const prompt = publicActivityText(meta.prompt ?? '');
   const image = publishedRaster(meta.imageUrl);
   if (meta.status === 'done' && !image) {
+    const link = linkedPicture(meta.imageUrl);
+    if (link) return <>
+      {onOpenInRightPane && <button type="button" className="text-[var(--dcc-link)] hover:underline"
+        onClick={() => onOpenInRightPane(link.src, link.alt)}>{link.alt}</button>}
+      <ImagePreviewGroup key={link.src} pictures={[link]} source="linked" />
+    </>;
     return <div role="status" className="text-xs text-[var(--dcc-secondary)]">{t('chat.attachments.unavailable')}</div>;
   }
   if (meta.status !== 'done') {
@@ -82,26 +90,12 @@ export function GeneratedImageCard({
         </div>
       </div>
 
-      <div className="relative bg-[var(--dcc-viewport-bg)]">
-          <div className="group relative">
-            <img
-              src={image}
-              alt={prompt || 'Generated image'}
-              onClick={() => onZoom?.(image)}
-              className="block max-h-[420px] w-full cursor-zoom-in object-contain"
-            />
-            {onZoom && (
-              <button
-                type="button"
-                onClick={() => onZoom(image)}
-                title="放大查看原图"
-                className="absolute right-2.5 top-2.5 inline-flex h-[26px] items-center gap-1 rounded-[7px] border border-[var(--dcc-border-strong)] bg-[color-mix(in_srgb,var(--dcc-pane)_88%,transparent)] px-2 text-[10.5px] text-[var(--dcc-text)] opacity-0 backdrop-blur-md transition-opacity group-hover:opacity-100"
-              >
-                <Expand size={11} />
-                <span>原图</span>
-              </button>
-            )}
-          </div>
+      <div className="px-3.5">
+        <ImagePreviewGroup source="generated" pictures={[{ src: image, alt: prompt || 'Generated image' }]} />
+        {onZoom && <button type="button" onClick={() => onZoom(image)}
+          className="mb-2 inline-flex items-center gap-1 text-xs text-[var(--dcc-link)] hover:underline">
+          <Expand size={12} />{t('chat.openImage')}
+        </button>}
       </div>
 
       {/* Prompt caption footer */}

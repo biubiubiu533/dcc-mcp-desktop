@@ -68,6 +68,47 @@ afterEach(() => {
 });
 
 describe('personal timeline windows', () => {
+  it('restores only published viewed images, separately from outputs and without repeating prose', () => {
+    const blocks = [
+      { kind: 'viewed' as const, images: [
+        { ...picture, name: 'C:/renders/view.png' }, { ...picture, data: 'file:///private.png' },
+      ] },
+      { kind: 'text' as const, text: 'Done' },
+    ];
+    const [turn] = parsePersistedMessagesToTurns([
+      { ...messages[0], blocks },
+      { ...messages[1], content: 'Done', blocks, images: [picture] },
+    ], lead);
+    expect(turn.replyMarkdown).toBe('Done');
+    expect(turn.userPictures).toEqual([]);
+    expect(turn.replyPictures).toMatchObject([{ alt: 'Preview' }, { alt: 'view.png', viewed: true }]);
+    expect(turn.replyPictures?.[0].viewed).toBeUndefined();
+  });
+
+  it('updates viewed blocks on live snapshots and clears them on explicit removal', async () => {
+    const run = 'live-views';
+    setup().mockResolvedValue(page([prompt(run)], false));
+    vi.mocked(cuemeshClient.listPersonalLanes).mockResolvedValue({ active: [lane(run)], recent: [] });
+    const watch = pendingWatch();
+    await store.getState().syncPersonalTimeline();
+    const { onEvents } = watch.mock.calls[0][0];
+    const row = { ...messages[1], run_id: run };
+    const reply = () => store.getState().threads[0].turns[0];
+    const snapshot = (seq: number, images: typeof picture[]) => onEvents([{
+      id: 'snapshot-' + seq, session_id: id, seq, event_type: 'message.created',
+      data: { role: 'assistant', message_id: row.id, run_id: run, attempt: 1 },
+    }], seq, [{ ...row, blocks: [{ kind: 'viewed', images }] }]);
+    try {
+      snapshot(601, [picture]);
+      expect(reply().replyPictures).toMatchObject([{ viewed: true, alt: 'Preview' }]);
+      snapshot(602, []);
+      expect(reply().replyPictures).toEqual([]);
+    } finally {
+      confirmCancel();
+      await store.getState().cancelLaneRun(run);
+    }
+  });
+
   it('keeps deltas beyond a polled snapshot even if other events advanced the session cursor', async () => {
     const run = 'live-delta';
     const question = prompt(run);

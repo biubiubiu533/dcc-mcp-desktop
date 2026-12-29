@@ -15,12 +15,12 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import ReactMarkdown, { type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ImageDownload } from './chat/ChatAttachments';
 import remarkMath from 'remark-math';
 import { AgentActivityList, AgentAttachmentCard, AgentDiffPreview, parseAgentActivityFences } from '@auroraview/agent-ui';
-import { attachmentName, canOpenChatPathExternally, canPreviewChatFileRef, canPreviewChatHref, canPreviewChatLink } from '../lib/chatAttachments';
+import { attachmentLimit, attachmentName, canOpenChatPathExternally, canPreviewChatFileRef, canPreviewChatHref, canPreviewChatLink } from '../lib/chatAttachments';
 import { publicReceiptText } from './chat/activityTrace';
 import { MathExpression, markOpenBlocks, safeWidget } from './chat/TranscriptBlocks';
 import { FoldedOutput, longOutput } from './chat/FoldedOutput';
@@ -55,7 +55,7 @@ import {
   openPathInOs,
   revealPathInExplorer,
 } from '../api/workbenchCommands';
-import { normalizeWorkspaceMediaUrl } from '../platform/platformAdapter';
+import { isLoopbackHostname, normalizeWorkspaceMediaUrl } from '../platform/platformAdapter';
 import { cuemeshClient } from '../api/cuemeshClient';
 import {
   AgentActionLinkChip,
@@ -93,7 +93,7 @@ import {
   DocumentPreviewCard,
   type AgUiBlockPayload,
 } from './AgUiWidgets';
-import { ConversationGallery } from './ConversationGallery';
+import { ConversationGallery, ImagePreviewGroup } from './ConversationGallery';
 import type { Picture } from '../vendor/conversation/images';
 import { useTranslation } from 'react-i18next';
 import { blenderObjectLink } from '../lib/blenderObjectLink.mjs';
@@ -101,7 +101,7 @@ import { blenderObjectLink } from '../lib/blenderObjectLink.mjs';
 export interface RichMarkdownProps {
   content: string;
   /** Only host-projected raster previews belong here. */
-  pictures?: readonly Picture[];
+  pictures?: readonly (Picture & { viewed?: boolean })[];
   variant?: 'assistant' | 'user';
   surface?: MermaidSurface;
   streaming?: boolean;
@@ -288,6 +288,54 @@ export function resolvePreviewableMediaUrl(
 export function resolvePreviewableImageUrl(rawSrc: string): string | null {
   const media = resolvePreviewableMediaUrl(rawSrc);
   return media?.kind === 'image' ? media.url : null;
+}
+
+/** Resolve an explicit image destination for a user-initiated preview only. */
+export function linkedPicture(raw: unknown): Picture | null {
+  if (typeof raw !== 'string' || !raw || raw.length > 4096) return null;
+  let href = sanitizeHyperlinkHref(raw);
+  let path: string;
+  if (/^https?:\/\//i.test(href) || href.startsWith('/artifacts/') || href.startsWith('/api/')) {
+    let url: URL;
+    try { url = new URL(href, LIVE_BRIDGE_HTTP); } catch { return null; }
+    if (url.username || url.password) return null;
+    if (/^\/api\/(?:media|image-preview|v1\/files\/stream)$/.test(url.pathname)) {
+      if (!isLoopbackHostname(url.hostname)) return null;
+      const local = url.searchParams.get('path') ?? '';
+      const file = parseFileReference(local);
+      if (!file?.isAbsolute || !canPreviewChatFileRef(local, file.path)) return null;
+      href = path = file.path;
+    } else {
+      if (href.startsWith('/artifacts/') && !url.pathname.startsWith('/artifacts/')) return null;
+      path = url.pathname;
+    }
+  } else {
+    const file = parseFileReference(href);
+    if (!file?.isAbsolute || !canPreviewChatLink(file)) return null;
+    path = file.path;
+  }
+  if (!/\.(?:png|jpe?g|webp|gif|bmp|avif)$/i.test(path)) return null;
+  const src = resolvePreviewableImageUrl(href);
+  return src ? { src, alt: attachmentName(path) } : null;
+}
+
+// Only inspect rendered inline links, never fenced code or link display text.
+function linkedImages(node: ExtraProps['node']) {
+  if (!node) return null;
+  const pictures = new Map<string, Picture>();
+  for (const child of node.children) {
+    if (child.type !== 'element') continue;
+    const raw = child.tagName === 'img' ? child.properties.src
+      : child.tagName === 'a' ? child.properties.href
+      : child.tagName === 'code' && child.children[0]?.type === 'text' ? child.children[0].value : null;
+    const picture = linkedPicture(raw);
+    if (picture) pictures.set(picture.src, picture);
+    if (pictures.size === attachmentLimit) break;
+  }
+  if (!pictures.size) return null;
+  // A new link in a streaming update needs a new explicit expansion.
+  return <ImagePreviewGroup key={JSON.stringify([...pictures.keys()])}
+    pictures={[...pictures.values()]} source="linked" />;
 }
 
 function parseDccUriMeta(uri: string): { dcc: string; target: string | null } {
@@ -843,6 +891,9 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
   const { t } = useTranslation();
   const openImageLabel = t('chat.openImage');
   const canOpenImage = Boolean(onZoomImage || onPinImageToBrowser);
+  const previewLinks = variant === 'assistant' && Boolean(onZoomImage);
+  const viewed = pictures?.filter(picture => picture.viewed);
+  const outputs = pictures?.filter(picture => !picture.viewed);
   const sceneActions = useMemo(() => ({
     onDccDeepLink: props.onDccDeepLink, onOpenFile: props.onOpenFile,
   }), [props.onDccDeepLink, props.onOpenFile]);
@@ -1057,10 +1108,17 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
 
   const components = useMemo<Components>(
     () => ({
-      p({ children }) {
+      p({ children, node }) {
         // Preserve plain chat lines without adding whitespace after Markdown hard breaks.
         const multiline = typeof children === 'string' && children.includes('\n');
-        return <p className={multiline ? 'whitespace-pre-line' : undefined}>{children}</p>;
+        return <>
+          <p className={multiline ? 'whitespace-pre-line' : undefined}>{children}</p>
+          {previewLinks && linkedImages(node)}
+        </>;
+      },
+
+      li({ children, node, ...props }) {
+        return <li {...props}>{children}{previewLinks && linkedImages(node)}</li>;
       },
 
       pre({ children }) {
@@ -1612,13 +1670,14 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         return <del className="text-[var(--dcc-muted)] line-through">{children}</del>;
       },
     }),
-    [openImageLabel, canOpenImage, linkHost, openFileActionMenu, variant, props.surface],
+    [openImageLabel, canOpenImage, previewLinks, linkHost, openFileActionMenu, variant, props.surface],
   );
 
   if (!content && !pictures?.length) return null;
 
   return (
     <div className={`dcc-prose ${variant === 'user' ? 'dcc-prose-user' : 'dc-prose'}`} aria-busy={streaming}>
+      {viewed?.length ? <ImagePreviewGroup pictures={viewed} source="viewed" /> : null}
       <SceneActionContext.Provider value={sceneActions}>
         {parts.map((text, index) => (
           <Fragment key={index}>
@@ -1665,7 +1724,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         />
       )}
 
-      {Boolean(pictures?.length) && <RenderGallery pictures={pictures}
+      {Boolean(outputs?.length) && <RenderGallery pictures={outputs}
         onZoomImage={onZoomImage} onPinImageToBrowser={onPinImageToBrowser}
         onQuoteImageToChat={onQuoteImageToChat} />}
     </div>

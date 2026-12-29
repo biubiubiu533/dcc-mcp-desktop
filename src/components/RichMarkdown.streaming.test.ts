@@ -74,7 +74,9 @@ function html(content: string, streaming: boolean) {
   const whole = streaming ? null : vi.spyOn(stream, 'markdownParts').mockImplementation(text => [text]);
   try {
     return renderToStaticMarkup(createElement(RichMarkdown, { content, streaming, onZoomImage: () => {} }))
-      .replace(/aria-busy="(true|false)"/, '');
+      .replace(/aria-busy="(true|false)"/, '')
+      // React derives useId from tree depth, which differs across Markdown parts.
+      .replace(/(aria-controls|id)="_R_[a-z0-9]+_"/gi, '$1="react-id"');
   } finally {
     whole?.mockRestore();
   }
@@ -326,6 +328,64 @@ describe('RichMarkdown stream', () => {
       render('[Preview](' + href + ')', { streaming: false, onOpenFile: vi.fn() });
       expect(tree.root.findAllByType('button'), href).toHaveLength(0);
     }
+  });
+
+  it('keeps links clickable and only loads distinct raster links after explicit expansion', () => {
+    const onZoomImage = vi.fn();
+    const show = (text: string) => render(text, { streaming: false, onZoomImage });
+    const links = '[Left](file:///C:/renders/left.png) ![Right](https://example.org/right.jpg) [Again](https://example.org/right.jpg)';
+    const toggle = () => tree.root.findByProps({ className: 'dc-record' });
+    const images = () => tree.root.findAllByType('img').map(img => img.props.src);
+    show(links);
+    expect(toggle().props['aria-expanded']).toBe(false);
+    expect(tree.root.findByProps({ className: 'dc-viewed-grid' }).props.id).toBe(toggle().props['aria-controls']);
+    expect(images()).toEqual([]);
+    act(() => toggle().props.onClick());
+    expect(images()).toEqual([resolvePreviewableMediaUrl('C:/renders/left.png')?.url, 'https://example.org/right.jpg']);
+    expect(onZoomImage).not.toHaveBeenCalled();
+    act(() => tree.root.findByProps({ title: 'Zoom' }).props.onClick());
+    expect(onZoomImage).toHaveBeenCalledWith('https://example.org/right.jpg');
+    show(links + ' more text');
+    expect(toggle().props['aria-expanded']).toBe(true);
+    show(links + ' [New](https://example.org/new.png)');
+    expect(images()).toEqual([]);
+    expect(toggle().props['aria-expanded']).toBe(false);
+  });
+
+  it('does not turn unsafe references, code samples or user text into image groups', () => {
+    const onZoomImage = vi.fn();
+    for (const content of [
+      '[bad](file:///C:/private/%2E%2e/notes.png)', '[bad](file://server/image.png)',
+      '![bad](data:image/png;base64,iVBORw0KGgo=)', '[doc](https://example.org/doc.html?as=thumb.png)',
+      '![bad](https://example.org/file.svg)', '~~~md\n![test](https://example.org/file.png)\n~~~',
+    ]) {
+      render(content, { streaming: false, onZoomImage });
+      expect(tree.root.findAllByProps({ className: 'dc-record' }), content).toHaveLength(0);
+    }
+    render('[image](https://example.org/file.png)', { variant: 'user', streaming: false, onZoomImage });
+    expect(tree.root.findAllByProps({ className: 'dc-record' })).toHaveLength(0);
+  });
+
+  it('keeps viewed thumbnails separate from the final gallery and makes them collapsible', () => {
+    render('Done', { streaming: false, pictures: [
+      { src: 'data:image/png;base64,iVBORw0KGgo=', alt: 'step', viewed: true },
+      { src: 'data:image/png;base64,iVBORw0KGgo=', alt: 'final' },
+    ] });
+    const names = () => tree.root.findAllByType('img').map(img => img.props.alt);
+    expect(names()).toEqual(['step', 'final']);
+    const capture = tree.root.findByProps({ className: 'dc-viewed-grid' }).props.onClickCapture;
+    const stopPropagation = vi.fn();
+    const click = (detail: number, pointerType: string, thumbnail = true) =>
+      capture({ detail, nativeEvent: { pointerType }, target: { closest: () => thumbnail }, stopPropagation });
+    click(1, 'mouse');
+    expect(stopPropagation).toHaveBeenCalledOnce();
+    click(2, 'mouse');
+    click(1, 'touch');
+    click(0, '');
+    click(1, 'mouse', false);
+    expect(stopPropagation).toHaveBeenCalledOnce();
+    act(() => tree.root.findByProps({ className: 'dc-record' }).props.onClick());
+    expect(names()).toEqual(['final']);
   });
 
   it('uses current callbacks and host media independently of pending text', () => {

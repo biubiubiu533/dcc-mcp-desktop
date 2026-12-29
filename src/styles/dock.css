@@ -32,6 +32,19 @@
 .dcc-chat-scroll .dc-gallery .dc-item {
   container-type: inline-size;
 }
+.dc-transcript.dcc-image-previews {
+  margin-block: 6px;
+}
+.dc-transcript.dcc-image-previews .dc-viewed-grid {
+  margin-block-start: 5px;
+}
+.dc-transcript.dcc-image-previews .dc-gallery[data-viewed] {
+  --dc-rail-height: clamp(72px, 24cqi, 134px);
+  gap: 8px;
+}
+.dc-transcript.dcc-image-previews .dc-item {
+  container-type: normal;
+}
 @container (max-width: 180px) {
   .dcc-chat-scroll .dc-caption button {
     flex: 1 0 auto;

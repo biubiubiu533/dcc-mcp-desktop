@@ -19,6 +19,7 @@ export interface PublicReply {
   text: string;
   source?: ReplySource;
   images?: readonly PublishedImage[];
+  blocks?: CueMeshRawMessage['blocks'];
 }
 
 // Replace repeated message IDs in place. Legacy messages can omit their session tag.
@@ -62,7 +63,7 @@ export function advanceReply(
   events: readonly CueMeshPromptEvent[],
   history: readonly CueMeshRawMessage[] = [],
 ): PublicReply {
-  let { text, images, source } = previous;
+  let { text, images, blocks, source } = previous;
   for (const event of currentReplyEvents(events, source)) {
     const { id, session_id, seq, data, event_type } = event;
     const reset = event_type === 'prompt.started' ||
@@ -81,6 +82,7 @@ export function advanceReply(
       delete source.revisedInStream;
       text = '';
       images = undefined;
+      blocks = undefined;
     }
     if (event_type === 'prompt.delta' && typeof data.delta === 'string') {
       text += data.delta;
@@ -98,7 +100,10 @@ export function advanceReply(
           (message.run_id && message.run_id !== data.run_id)) continue;
       text = message.content;
       const sameMessage = source.assistantMessageId === message.id;
-      if (message.images !== undefined || !sameMessage) images = message.images;
+      if (message.images !== undefined || message.blocks !== undefined || !sameMessage) {
+        images = message.images;
+        blocks = message.blocks;
+      }
       if (sameMessage) source.revisedInStream = true;
       else delete source.revisedInStream;
       source.assistantMessageId = message.id;
@@ -107,7 +112,7 @@ export function advanceReply(
       delete source.promoted;
     }
   }
-  return { text, source, images };
+  return { text, source, images, blocks };
 }
 
 /** A run summary can lag the last public item. Use it only without an authoritative message. */

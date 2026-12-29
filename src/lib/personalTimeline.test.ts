@@ -16,6 +16,20 @@ function turn(overrides: Partial<ChatTurn> = {}): ChatTurn {
 }
 
 describe('replayed personal replies', () => {
+  it('keeps viewed media across a text-only poll of the same reply, never a clear or replacement', () => {
+    const live = turn();
+    appendReply(live, { id: 'a', seq: 2, content: 'Done', pictures: [{ src: 'view', alt: 'preview', viewed: true }] });
+    const poll = (id: string, content: string, pictures?: ChatTurn['replyPictures']) => {
+      const row = turn();
+      appendReply(row, { id, seq: 2, content, pictures });
+      return updateLiveHistory(live, row).replyPictures;
+    };
+    expect(poll('a', 'Done')).toEqual(live.replyPictures);
+    expect(poll('a', 'Done', [])).toBeUndefined();
+    expect(poll('a', 'Changed')).toBeUndefined();
+    expect(poll('b', 'Done')).toBeUndefined();
+  });
+
   it('accepts a later unsequenced item only when its order is established by the same history', () => {
     const live = turn({
       streaming: true, replyMarkdown: 'AB',

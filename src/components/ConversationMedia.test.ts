@@ -4,11 +4,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CueMeshClient } from '../api/cuemeshClient';
 import { agentSkin, buddyName, buddyWindowTitle } from '../lib/buddyIdentity';
-import { sessionImageIds, sessionPictures } from '../lib/conversationMedia';
+import { assistantPictures, sessionImageIds, sessionPictures } from '../lib/conversationMedia';
 import { parsePersistedMessagesToTurns, useWorkbenchStore } from '../stores/useWorkbenchStore';
 import { galleryColumns, imageShape, publishedPictures } from '../vendor/conversation/images';
 import { AssistantAvatar } from './AssistantAvatar';
-import { RichMarkdown } from './RichMarkdown';
+import { ImagePreviewGroup } from './ConversationGallery';
+import { linkedPicture, RichMarkdown } from './RichMarkdown';
 import { selectTurnAppearance } from './WorkbenchAvatar';
 
 const id = '123456789abcdede123456789abcdeff';
@@ -21,6 +22,32 @@ afterEach(() => {
 });
 
 describe('chat attachments and identity', () => {
+  it('shares the existing twelve-image budget across output and viewed blocks', () => {
+    const output = { kind: 'images' as const, images: [sample] };
+    const viewed = { kind: 'viewed' as const, images: Array(15).fill(sample) };
+    expect(assistantPictures({})).toBeUndefined();
+    expect(assistantPictures({ images: [sample] })).toHaveLength(1);
+    expect(assistantPictures({ blocks: [output] })).toHaveLength(1);
+    expect(assistantPictures({ blocks: [output], images: [] })).toEqual([]);
+    const pictures = assistantPictures({ blocks: [output, viewed] });
+    expect(pictures).toHaveLength(12);
+    expect(pictures?.filter(picture => 'viewed' in picture)).toHaveLength(11);
+    expect(assistantPictures({ images: [sample], blocks: [output, viewed] })).toEqual(pictures);
+    expect(renderToStaticMarkup(createElement(ImagePreviewGroup, { pictures: [], source: 'linked' }))).toBe('');
+  });
+
+  it('validates workspace image links before exposing the expansion control', () => {
+    const src = linkedPicture('C:/renders/frame.png');
+    expect(src?.alt).toBe('frame.png');
+    expect(linkedPicture('/api/media?path=C%3A%2Frenders%2Fframe.png')).toEqual(src);
+    expect(linkedPicture('http://localhost/api/v1/files/stream?path=C%3A%2Frenders%2Fframe.png')).toEqual(src);
+    expect(linkedPicture('/artifacts/view.jpg')?.alt).toBe('view.jpg');
+    for (const input of ['/api/media', '/api/media?path=../frame.png', '/artifacts/../private.png',
+      'https://example.org/api/media?path=/frame.png', 'https://user@example.org/frame.png', 'https://[bad/frame.png']) {
+      expect(linkedPicture(input), input).toBeNull();
+    }
+  });
+
   it('normalizes stock labels without changing custom names or agent IDs', () => {
     for (const label of ['DCC Body', 'DCC-MCP Desktop', 'DCC Assistant', 'Agent Buddy', 'Voxy', '光仔', '']) {
       expect(buddyName(label)).toBe('DCC Buddy');
