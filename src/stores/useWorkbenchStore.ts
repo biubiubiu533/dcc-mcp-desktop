@@ -1539,6 +1539,7 @@ export interface WorkbenchState {
   materializeDraftThread: (draftThreadId?: string) => Promise<string | null>;
   startFreshSession: (threadId?: string) => Promise<void>;
   retryFailedTurn: (turnId: string) => Promise<void>;
+  reviewRun: (turnId: string) => Promise<void>;
   selectThread: (threadId: string, options?: { focusComposer?: boolean }) => Promise<void>;
   prefetchThread: (threadId: string) => void;
   cancelPrefetchThread: (threadId: string) => void;
@@ -2184,7 +2185,24 @@ function applyLiveCueMeshEventsToTurn(
 }
 const approvalSessionEpochs = new Map<string, number>();
 const approvalToolContexts = new Map<string, ReturnType<typeof createApprovalToolContext>>();
+const resolvedApprovalIds = new Set<string>();
 const MAX_APPROVAL_TOOL_CONTEXTS = 16;
+const MAX_RESOLVED_APPROVAL_IDS = 256;
+
+function isApprovalResolved(approvalId: string): boolean {
+  return resolvedApprovalIds.has(approvalId);
+}
+
+function rememberResolvedApproval(approvalId: string): void {
+  if (!approvalId) return;
+  resolvedApprovalIds.delete(approvalId);
+  resolvedApprovalIds.add(approvalId);
+  while (resolvedApprovalIds.size > MAX_RESOLVED_APPROVAL_IDS) {
+    const oldest = resolvedApprovalIds.values().next().value;
+    if (typeof oldest !== 'string') break;
+    resolvedApprovalIds.delete(oldest);
+  }
+}
 
 function getApprovalSessionEpoch(sessionId: string): number {
   return approvalSessionEpochs.get(sessionId) ?? 0;
@@ -2500,6 +2518,7 @@ function sameFailedTurn(before: ChatTurn, after: ChatTurn) {
     shallow(before.inputOwner, after.inputOwner) &&
     before.agentId === after.agentId && before.replySource?.attempt === after.replySource?.attempt &&
     before.errorText === after.errorText && before.failedAtMs === after.failedAtMs &&
+    before.runReviewResolved === after.runReviewResolved &&
     hasReadError(before) === hasReadError(after) && before.userText === after.userText &&
     before.quotedText === after.quotedText && before.dccRun === after.dccRun &&
     sameRetryItems(before.referenceImageIds, after.referenceImageIds) &&
@@ -4545,6 +4564,80 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
+  reviewRun: async (turnId) => {
+    const activeId = get().activeThreadId;
+    const thread = get().threads.find((t) => t.id === activeId);
+    if (!thread || thread.running || thread.isDraft) return;
+    const failedTurn = thread.turns.find((turn) => turn.id === turnId);
+    if (!failedTurn || !failedTurn.errorText || failedTurn.streaming || failedTurn.agentId !== thread.agentId ||
+        !matchesInputOwner(failedTurn.inputOwner, thread)) return;
+    const connection = cuemeshClient.getConnectionRevision();
+    const current = () => {
+      const state = get();
+      const owner = state.threads.find((t) => t.id === activeId);
+      return state.activeThreadId === activeId && !!owner && !owner.running &&
+        owner.cuemeshSessionId === thread.cuemeshSessionId && owner.agentId === thread.agentId &&
+        cuemeshClient.getConnectionRevision() === connection;
+    };
+    try {
+      const pending = await cuemeshClient.getUnresolvedRuns(thread.cuemeshSessionId, thread.agentId);
+      if (!current()) return;
+      if (pending.length === 0) {
+        set((s) => ({
+          threads: s.threads.map((t) => t.id !== activeId ? t : {
+            ...t,
+            runReview: undefined,
+            turns: t.turns.map((turn) => turn.id === turnId ? { ...turn, runReviewResolved: true } : turn),
+          }),
+        }));
+        get().showToast(
+          i18n.t('chat.runReview.statusConfirmed', 'Task status confirmed. You can retry manually.'),
+        );
+        return;
+      }
+      if (pending.length !== 1) {
+        set((s) => ({ threads: s.threads.map((t) => t.id !== activeId ? t : { ...t, runReview: inputOwner(t) }) }));
+        get().showToast(
+          i18n.t(
+            'chat.runReview.multiplePending',
+            'Multiple tasks still need individual review. Retry is blocked for now.',
+          ),
+        );
+        return;
+      }
+      const remaining = await cuemeshClient.confirmRunReview(thread.cuemeshSessionId, thread.agentId, pending[0], current);
+      if (!current()) return;
+      if (remaining.length > 0) {
+        set((s) => ({ threads: s.threads.map((t) => t.id !== activeId ? t : { ...t, runReview: inputOwner(t) }) }));
+        get().showToast(
+          i18n.t(
+            'chat.runReview.remainingPending',
+            'Unresolved tasks still need review. Retry is blocked for now.',
+          ),
+        );
+        return;
+      }
+      set((s) => ({
+        threads: s.threads.map((t) => t.id !== activeId ? t : {
+          ...t,
+          runReview: undefined,
+          turns: t.turns.map((turn) => turn.id === turnId ? { ...turn, runReviewResolved: true } : turn),
+        }),
+      }));
+      get().showToast(
+        i18n.t('chat.runReview.previousConfirmed', 'Previous task status reviewed. You can retry manually.'),
+      );
+    } catch (error) {
+      if (current()) {
+        get().showToast(
+          error instanceof Error
+            ? error.message
+            : i18n.t('chat.runReview.reviewFailed', 'Failed to review task status. Please try again later.'),
+        );
+      }
+    }
+  },
+
   retryFailedTurn: async (turnId) => {
     const activeId = get().activeThreadId;
     const thread = get().threads.find((t) => t.id === activeId);
@@ -4623,7 +4716,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             ? {
                 ...t,
                 turns: t.turns.map((tr) =>
-                  tr.id === turnId ? { ...tr, errorText: undefined } : tr,
+                  tr.id === turnId ? { ...tr, errorText: undefined, runReviewResolved: undefined } : tr,
                 ),
               }
             : t,
@@ -4763,11 +4856,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (getApprovalSessionEpoch(clean) !== requestEpoch) return;
       set((s) => {
         const current = (s.pendingApprovalsBySession[clean] ?? []).filter(
-          (approval) => !isSuppressed(approval.run_id),
+          (approval) => !isSuppressed(approval.run_id) && !isApprovalResolved(approval.approval_id),
         );
         // Preserve locally correlated descriptions unless the snapshot provides a resolved replacement.
         const merged = mergeApprovalSnapshotDescriptions(
-          approvals.filter((approval) => !isSuppressed(approval.run_id)),
+          approvals.filter((approval) => !isSuppressed(approval.run_id) && !isApprovalResolved(approval.approval_id)),
           current,
           (key, fallback) => i18n.t(key, fallback),
         );
@@ -4787,6 +4880,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const sessionId = approval.session_id?.trim();
     const approvalId = approval.approval_id?.trim();
     if (!sessionId || !approvalId || isSuppressed(approval.run_id)) return;
+    // A new server request with a reused identifier is a fresh approval.
+    resolvedApprovalIds.delete(approvalId);
     bumpApprovalSessionEpoch(sessionId);
     set((s) => {
       const existing = s.pendingApprovalsBySession[sessionId] ?? [];
@@ -4804,6 +4899,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const cleanSession = sessionId.trim();
     const cleanId = approvalId.trim();
     if (!cleanSession || !cleanId) return;
+    rememberResolvedApproval(cleanId);
     bumpApprovalSessionEpoch(cleanSession);
     set((s) => {
       const existing = s.pendingApprovalsBySession[cleanSession];
@@ -4825,6 +4921,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }));
     try {
       await cuemeshClient.decideRunApproval(runId, approvalId, optionId);
+      rememberResolvedApproval(approvalId);
       bumpApprovalSessionEpoch(sessionId);
       set((s) => {
         const nextResolving = { ...s.resolvingApprovalIds };
@@ -7253,7 +7350,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         : state.draftWorktreePath?.trim() || state.draftProjectDir?.trim();
       return { id: state.activeThreadId, session: thread?.cuemeshSessionId, agent: state.activeAgentId, root };
     };
-    const origin = mediaOrigin(get());
+    let origin = mediaOrigin(get());
     const currentMedia = () => {
       const current = mediaOrigin(get());
       return (
@@ -7291,7 +7388,66 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
       // Resolve relative and ellipsis-truncated paths against the originating workspace root or exact workspace files.
       const relativeMedia = !normalizedReq.isEllipsisTruncated && isRelativeMediaPath(rawInput, { isDecodedPath });
+      const lookupMediaKind = !desktopHtml && !documentPreview
+        ? detectMediaKind(rawInput, { isDecodedPath }) ?? detectMediaKind(trimmed, { isDecodedPath })
+        : null;
       if (!desktopHtml && !documentPreview && (relativeMedia || normalizedReq.isEllipsisTruncated || !/^(?:[a-zA-Z]:\/|\/)/.test(trimmed))) {
+        if (!origin.root && origin.session) {
+          if (lookupMediaKind) {
+            requestedMediaPath = trimmed;
+            requestedMediaKind = lookupMediaKind;
+            mediaRequestToken = ++nextMediaRequestToken;
+            latestMediaRequestByPath.set(requestedMediaPath, mediaRequestToken);
+          }
+          try {
+            // Session metadata is the authoritative workspace binding for native
+            // CueMesh media. Recover it before rejecting a relative media link.
+            const remote = await cuemeshClient.getSessionMeta(origin.session, AbortSignal.timeout(10_000));
+            const current = mediaOrigin(get());
+            if (
+              (mediaRequestToken && latestMediaRequestByPath.get(requestedMediaPath) !== mediaRequestToken) ||
+              revision !== cuemeshClient.getConnectionRevision() ||
+              current.id !== origin.id ||
+              current.session !== origin.session ||
+              current.agent !== origin.agent
+            ) {
+              return;
+            }
+            const projectDir = remote.project_dir?.trim() || undefined;
+            const worktreePath = remote.worktree_path?.trim() || undefined;
+            const existingThread = get().threads.find((thread) => thread.id === origin.id);
+            const existingRoot = existingThread?.worktreePath?.trim() || existingThread?.projectDir?.trim();
+            if (existingRoot) {
+              origin = { ...origin, root: existingRoot };
+            } else if (projectDir || worktreePath) {
+              set((state) => ({
+                threads: state.threads.map((thread) =>
+                  thread.cuemeshSessionId !== origin.session || thread.worktreePath?.trim() || thread.projectDir?.trim()
+                    ? thread
+                    : {
+                        ...thread,
+                        projectDir: projectDir ?? thread.projectDir,
+                        worktreePath: worktreePath ?? thread.worktreePath,
+                      },
+                ),
+              }));
+              origin = { ...origin, root: worktreePath || projectDir };
+            }
+          } catch {
+            // Keep the existing fail-closed behavior when the session binding cannot
+            // be read or the connection changed.
+            const current = mediaOrigin(get());
+            if (
+              (mediaRequestToken && latestMediaRequestByPath.get(requestedMediaPath) !== mediaRequestToken) ||
+              revision !== cuemeshClient.getConnectionRevision() ||
+              current.id !== origin.id ||
+              current.session !== origin.session ||
+              current.agent !== origin.agent
+            ) {
+              return;
+            }
+          }
+        }
         const state = get();
         const workspaceRoot = origin.root;
         const normalizedRel = trimmed.replace(/\\/g, '/');
@@ -7355,10 +7511,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
 
+      const previousMediaPath = requestedMediaPath;
+      const previousMediaToken = mediaRequestToken;
       requestedMediaPath = trimmed;
       requestedMediaKind = desktopHtml ? null :
         detectMediaKind(rawInput, { isDecodedPath }) ??
         detectMediaKind(trimmed, { isDecodedPath });
+      if (previousMediaToken && previousMediaPath !== requestedMediaPath) {
+        if (latestMediaRequestByPath.get(previousMediaPath) === previousMediaToken) {
+          latestMediaRequestByPath.delete(previousMediaPath);
+        }
+        mediaRequestToken = 0;
+      }
       if (requestedMediaKind && requestedMediaPath) {
         mediaRequestToken = ++nextMediaRequestToken;
         latestMediaRequestByPath.set(requestedMediaPath, mediaRequestToken);
@@ -7383,6 +7547,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           summary: 'Opened file via CueMesh media stream',
           data: { mediaKind: requestedMediaKind },
         });
+        if (!currentMedia()) return;
         get().openMediaInRightPane(streamUrl, displayName, requestedMediaKind, trimmed);
         return;
       }
@@ -8801,6 +8966,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               interrupted: !isLaneActive && !recovered && existing.interrupted,
               errorText: isLaneActive || recovered ? undefined : lt.errorText ?? existing.errorText,
               failedAtMs: isLaneActive || recovered ? undefined : existing.failedAtMs,
+              runReviewResolved:
+                isLaneActive ||
+                recovered ||
+                (lt.errorText !== undefined && lt.errorText !== existing.errorText)
+                  ? undefined
+                  : existing.runReviewResolved,
               dccRun: existing.dccRun,
               streaming: isLaneActive,
               thoughtDurationSec:

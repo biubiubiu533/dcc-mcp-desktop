@@ -44,6 +44,7 @@ import {
   Plus,
   RotateCcw,
   SlidersHorizontal,
+  ShieldCheck,
   Sparkles,
   Volume2,
   VolumeX,
@@ -253,6 +254,7 @@ const TurnItem = memo(function TurnItem({
     triggerDccDeepLink,
     sendPrompt,
     retryFailedTurn,
+    reviewRun,
     startFreshSession,
     showToast,
   } = useWorkbenchStore(useShallow((state) => ({
@@ -273,6 +275,7 @@ const TurnItem = memo(function TurnItem({
     triggerDccDeepLink: state.triggerDccDeepLink,
     sendPrompt: state.sendPrompt,
     retryFailedTurn: state.retryFailedTurn,
+    reviewRun: state.reviewRun,
     startFreshSession: state.startFreshSession,
     showToast: state.showToast,
   })));
@@ -317,6 +320,11 @@ const TurnItem = memo(function TurnItem({
       turn.approvalRequestedAtMs,
       turn.approvalExpiresAtMs,
     ],
+  );
+  const requiresRunReview = Boolean(
+    turn.errorText &&
+      !turn.runReviewResolved &&
+      /needs_reconciliation|unconfirmed prompt outcome/i.test(turn.errorText),
   );
 
   const currentSurface = useMemo(() => resolveCurrentSurfaceSource(), []);
@@ -874,7 +882,17 @@ const TurnItem = memo(function TurnItem({
                       {t(classifiedFailure.hintKey, classifiedFailure.defaultHint)}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                      {classifiedFailure.canRetry && (
+                      {requiresRunReview && (
+                        <button
+                          type="button"
+                          onClick={() => void reviewRun(turn.id)}
+                          className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90"
+                        >
+                          <ShieldCheck size={11.5} className="shrink-0" />
+                          <span>{t('chat.failure.reviewBtn', '核对任务状态')}</span>
+                        </button>
+                      )}
+                      {classifiedFailure.canRetry && !requiresRunReview && (
                         <button
                           type="button"
                           onClick={() => void retryFailedTurn(turn.id)}

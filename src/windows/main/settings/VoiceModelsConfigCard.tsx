@@ -18,8 +18,8 @@ const SPEECH_MODEL_PRESETS = [
 ] as const;
 const EXECUTION_EFFORTS = ['', 'low', 'medium', 'high', 'xhigh', 'ultra'] as const;
 
-const DEFAULT_APPROVAL: CueMeshLiveApprovalConfig = {
-  mode: 'ui',
+export const DEFAULT_APPROVAL: CueMeshLiveApprovalConfig = {
+  mode: 'voice',
   voice_max_risk: 'read',
   always_ui: ['delete', 'overwrite', 'format', 'publish', 'payment'],
 };

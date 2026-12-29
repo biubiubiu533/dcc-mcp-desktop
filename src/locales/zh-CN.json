@@ -830,13 +830,19 @@
       "confirm": "已核对，允许继续",
       "checking": "正在检查上次任务…",
       "unavailable": "暂时无法确认上次任务。请检查连接后重试。",
-      "refresh": "重新检查"
+      "refresh": "重新检查",
+      "statusConfirmed": "任务状态已确认，可以手动重试。",
+      "multiplePending": "仍有多个任务需要逐项核对，暂不允许重试。",
+      "remainingPending": "仍有未决任务需要核对，暂不允许重试。",
+      "previousConfirmed": "上一轮任务状态已核对，可以手动重试。",
+      "reviewFailed": "任务状态核对失败，请稍后再试。"
     },
     "failure": {
       "notReady": "会话尚未就绪，请重新打开会话后再发送。",
       "inputRejectedTitle": "消息未被接收",
       "inputRejectedHint": "请检查模型和附件后手动发送。可展开技术详情查看被拒绝的字段。",
       "retryBtn": "重试",
+      "reviewBtn": "核对任务状态",
       "detailsToggle": "查看技术详情",
       "reconciliationTitle": "上一轮对话在完成前意外中断",
       "reconciliationHint": "请先检查上次任务的实际结果，再决定是否重试。",

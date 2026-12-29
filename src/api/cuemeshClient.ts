@@ -894,6 +894,52 @@ export class CueMeshClient {
     return data;
   }
 
+  async getSessionMeta(
+    sessionId: string,
+    signal?: AbortSignal,
+    timeoutMs = 10_000,
+  ): Promise<CueMeshRawSession> {
+    const requestPromise = this.requestJson<CueMeshRawSession>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
+      signal ? { signal } : undefined,
+    ).then(({ data }) => data);
+
+    if (timeoutMs <= 0 && !signal) {
+      return requestPromise;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    const deadlinePromise = new Promise<never>((_, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason instanceof Error ? signal.reason : new Error('Session metadata request aborted'));
+        return;
+      }
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          reject(new Error(`Session metadata request timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+      }
+      if (signal) {
+        onAbort = () => {
+          reject(signal.reason instanceof Error ? signal.reason : new Error('Session metadata request aborted'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    });
+
+    try {
+      return await Promise.race([requestPromise, deadlinePromise]);
+    } catch (error) {
+      // Prevent an unhandled rejection if the underlying transport ignores AbortSignal and rejects later.
+      void requestPromise.catch(() => {});
+      throw error;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+    }
+  }
+
   async deleteSession(sessionId: string): Promise<void> {
     await this.requestJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',

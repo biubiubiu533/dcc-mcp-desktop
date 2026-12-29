@@ -830,13 +830,19 @@
       "confirm": "確認して続行を許可",
       "checking": "中断したタスクを確認中…",
       "unavailable": "直前のタスクを確認できません。接続を確認して再試行してください。",
-      "refresh": "再確認"
+      "refresh": "再確認",
+      "statusConfirmed": "タスク状態を確認しました。手動で再試行できます。",
+      "multiplePending": "複数のタスクを個別に確認する必要があります。現在は再試行できません。",
+      "remainingPending": "未解決のタスクを確認する必要があります。現在は再試行できません。",
+      "previousConfirmed": "前のタスク状態を確認しました。手動で再試行できます。",
+      "reviewFailed": "タスク状態の確認に失敗しました。しばらくしてからもう一度お試しください。"
     },
     "failure": {
       "notReady": "会話の準備ができていません。会話を開き直してから送信してください。",
       "inputRejectedTitle": "メッセージを受け付けられませんでした",
       "inputRejectedHint": "モデルと添付ファイルを確認してから再度送信してください。拒否された項目は技術詳細で確認できます。",
       "retryBtn": "再試行",
+      "reviewBtn": "タスク状態を確認",
       "detailsToggle": "技術的な詳細",
       "reconciliationTitle": "前のターンが完了前に中断されました",
       "reconciliationHint": "直前のタスクの結果を確認してから、再試行するか判断してください。",

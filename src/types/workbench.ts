@@ -455,6 +455,8 @@ export interface ChatTurn {
   reconnecting?: boolean;
   streaming: boolean;
   errorText?: string;
+  /** True once run reconciliation succeeded for this failed turn so Retry can replace Review. */
+  runReviewResolved?: boolean;
   /** True pre-delta lifecycle stage before first reply delta or tool start. */
   runStage?: 'queued' | 'connecting' | 'awaiting_output' | 'active';
   /** Bounded last public progress summary retained across tool promotions and quiet gaps. */

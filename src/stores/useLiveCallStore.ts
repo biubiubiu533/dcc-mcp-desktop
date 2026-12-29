@@ -687,6 +687,25 @@ function createLiveTurns(callId: string, connection?: LiveCallConnection | strin
   return turns;
 }
 
+function approvalIdFromLiveData(data: Record<string, unknown>): string {
+  for (const key of ['approvalId', 'approval_id', 'requestId', 'request_id', 'id']) {
+    const value = data[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return '';
+}
+
+function liveApprovalDecision(data: Record<string, unknown>): 'resolved' | 'blocked' | null {
+  const raw = typeof data.decision === 'string' ? data.decision :
+    typeof data.status === 'string' ? data.status : '';
+  const decision = raw.trim().toLowerCase().replace(/[ -]+/g, '_');
+  if (['approved', 'allowed', 'accepted', 'granted', 'allow_once', 'approved_once', 'voice_approved']
+    .includes(decision)) return 'resolved';
+  if (decision === 'blocked_ui_required') return 'blocked';
+  if (['denied', 'rejected', 'declined'].includes(decision)) return 'resolved';
+  return null;
+}
+
 // Each dial owns its preview and replay history. Silence cannot commit a caption.
 function createLiveInput() {
   let preview = '';
@@ -1391,26 +1410,20 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
             );
           }
         } else if (ev.event === 'live.approval.audit') {
-          const decision = typeof ev.data.decision === 'string' ? ev.data.decision : '';
-          const approvalId =
-            typeof ev.data.approvalId === 'string'
-              ? ev.data.approvalId
-              : typeof ev.data.approval_id === 'string'
-                ? ev.data.approval_id
-                : '';
-          if (decision === 'approved' || decision === 'denied') {
-            if (typeof window !== 'undefined' && approvalId) {
+          const decision = liveApprovalDecision(ev.data);
+          const approvalId = approvalIdFromLiveData(ev.data);
+          if (decision === 'resolved') {
+            if (typeof window !== 'undefined') {
               window.dispatchEvent(
                 new CustomEvent('dcc:live-approval-resolved', {
                   detail: {
                     sessionId: get().activeSessionId,
-                    approvalId,
-                    decision,
+                    ...(approvalId && { approvalId }),
                   },
                 }),
               );
             }
-          } else if (decision === 'blocked_ui_required') {
+          } else if (decision === 'blocked') {
             pushOpenAiRealtimeUpdate(
               '[CueMesh Approval Policy] This action requires clicking the confirmation card in the app UI rather than voice approval.',
               true,
