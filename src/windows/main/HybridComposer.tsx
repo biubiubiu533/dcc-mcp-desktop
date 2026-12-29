@@ -110,10 +110,13 @@ import { AudioLines, Crosshair, GitPullRequest, Globe, History, PhoneCall } from
 import { extractStandaloneComposerHyperlink } from '../../lib/markdownLinks';
 import { readNativeClipboardFiles } from '../../api/clipboardClient';
 import { currentRuntime } from './composer/modelChoices';
-import './composer/composerStack.css';
+import { attachmentFiles } from '../../vendor/conversation/AttachmentDropZone.js';
+import { FocusComposer, FocusToolbar } from '../../vendor/conversation/FocusComposer.js';
+import '../../vendor/conversation/focus-composer.css';
 import { ComposerBuddy } from './composer/ComposerBuddy';
 import { usePermissionStatus } from './composer/PermissionStatus';
 import { sendForegroundPrompt } from '../../stores/foregroundPolicy';
+import { currentLinkedDcc, linkedDcc } from '../../platform/linkedDcc';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { engineOwner, ownerKey, useEngineSelections } from '../../stores/engineSelection';
 
@@ -187,7 +190,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   submitMode?: SubmitMode;
   bottomDock?: boolean;
 } = {}) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const workbench = useWorkbenchStore();
   const liveCall = useLiveCallStore();
   const liveControls = liveCallControls(workbench, liveCall);
@@ -394,6 +397,12 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     activeAgentId || leadAgentId, cuemeshClient.getConnectionRevision());
   const selectedPlan = useEngineSelections(state => state.plans.get(ownerKey(owner)));
   const isRunning = Boolean(activeThread?.running);
+  const linkedFollowUp = linkedDcc() !== undefined;
+  const parallelFollowUp = activeThread?.cuemeshSessionId === 'personal_voxy-lead';
+  const followUpHint = i18n?.language?.startsWith('zh')
+    ? (parallelFollowUp ? '在当前 DCC 单独发送，不打断运行中的任务。' : '排队发送。发送前会再次核对当前 DCC。')
+    : (parallelFollowUp ? 'Send separately to this DCC without interrupting the running task.' :
+        'Queue this message. The current DCC will be verified again before sending.');
   const standaloneComposerLink = useMemo(
     () => extractStandaloneComposerHyperlink(composerText),
     [composerText],
@@ -999,6 +1008,17 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   const handleSteerWithExternalRefs = useCallback(async () => {
     if (chatUnsupported) return;
     const storeState = useWorkbenchStore.getState();
+    const panel = linkedDcc();
+    if (linkedFollowUp || panel !== undefined) {
+      if (!panel || !currentLinkedDcc(panel, cuemeshClient.getBaseUrl()) ||
+          storeState.activeThreadId !== activeThreadId) {
+        showToast(t('chat.dccTargetUnavailable'));
+        return;
+      }
+      // Keep citations on the normal bound send path, including its per-thread queue.
+      await handleSubmitWithExternalRefs();
+      return;
+    }
     if (storeState.pendingImages.length || storeState.pendingFiles.length || storeState.quotedSelection ||
         storeState.pendingFeedRefs.length || storeState.pendingThreadRefs.length || storeState.pendingSkillIds.length ||
         storeState.pendingDccRefs.length) {
@@ -1029,6 +1049,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     setComposerText,
     steerActiveTurn,
     restoreExternalRefs,
+    linkedFollowUp, activeThreadId, showToast, t,
   ]);
 
   useEffect(() => {
@@ -1128,13 +1149,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   const handlePaste = (ev: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const clipboard = ev.clipboardData;
     if (!clipboard) return;
-    const files = Array.from(clipboard.files ?? []);
-    const itemFiles = files.length ? [] : Array.from(clipboard.items ?? [])
-      .filter((item) => item.kind === 'file')
-      .map((item) => item.getAsFile())
-      .filter((file): file is File => Boolean(file));
-    // DataTransfer exposes the same items twice. Keep distinct same-name screenshots.
-    const fileList = files.length ? files : itemFiles;
+    const fileList = attachmentFiles(clipboard);
     const clipboardText = clipboard.getData('text/plain');
     const insertText = (text: string) => {
       if (!text) return;
@@ -1165,7 +1180,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     // DOM DataTransfer object. Query the native clipboard only during this
     // explicit paste, then manually insert text so ordinary paste semantics
     // remain intact while the native result is pending.
-    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+    const nativeFileHint = clipboard.types?.includes('Files') ||
+      Array.from(clipboard.items ?? []).some(item => item.kind === 'file');
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && nativeFileHint) {
       ev.preventDefault();
       const isCurrent = captureDraftGuard(useWorkbenchStore.getState());
       void readNativeClipboardFiles().then((nativeResult) => {
@@ -1294,7 +1311,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     ? null : activeThread?.cuemeshSessionId ?? null;
   const permission = usePermissionStatus(policySession, pickerAgent, liveControls.ownsChat || !!selectedPlan);
   const permissionTitle = [permission.title, permission.label].filter(Boolean).join(' · ');
-  const layered = !embedded && !minimal && !bottomDock;
+  const layered = (!embedded || home) && !minimal && !bottomDock;
   const existingThread = Boolean(
     activeThread &&
       !activeThread.isDraft &&
@@ -1354,9 +1371,10 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                     <div className="flex shrink-0 items-center gap-1 text-[var(--dcc-muted)]">
                       <button
                         type="button"
-                        disabled={Boolean(qp.imageRefs?.length || qp.fileRefs?.length || qp.threadRefs?.length ||
+                        disabled={linkedFollowUp || Boolean(qp.imageRefs?.length || qp.fileRefs?.length || qp.threadRefs?.length ||
                           qp.feedRefs?.length || qp.quotedText || qp.skillChips?.length || qp.dccRun?.target)}
                         onClick={() => {
+                          if (linkedDcc() !== undefined) return;
                           const queuedItem = qp;
                           const queuedIndex = queuedPrompts.findIndex(
                             (q) => q.id === queuedItem.id,
@@ -1384,7 +1402,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                             },
                           );
                         }}
-                        title={
+                        title={linkedFollowUp ? t('composer.steer') :
                           activeThread?.cuemeshSessionId?.startsWith('personal_')
                             ? '优先发给主助理（后台运行中的任务不会被取消）'
                             : '立即插队打断当前回复并发送'
@@ -1534,6 +1552,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           expanded={liveExpanded}
           provider={liveProvider}
           voiceModelLabel={liveVoiceModel}
+          voiceModelVerified={liveCall.voiceModelVerified}
           {...liveControls.props}
           environmentLabel={liveEnvironmentLabel}
           pendingApprovalCount={(() => {
@@ -1838,13 +1857,14 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
             </div>
           )}
 
-          <div className={layered ? 'dcc-composer-stack' : undefined} data-context={showContext || undefined}>
-          {home && showContext && !visibleQueuedPrompts.length && !isRunning && !isLiveCallVisible(livePhase) && !composerStatusOpen &&
-            !showDockedOngoingGoal && !lastHangupSummary && <ComposerBuddy />}
-          {showContext && <ProjectContextBar compactRow mode="full"
-            onRequestExpand={() => setWorkspaceBarExpanded(true)} />}
-          <div
-            style={
+          <FocusComposer
+            layered={layered}
+            disabled={chatUnsupported}
+            mascot={home && showContext && !visibleQueuedPrompts.length && !isRunning && !isLiveCallVisible(livePhase) &&
+              !composerStatusOpen && !showDockedOngoingGoal && !lastHangupSummary && <ComposerBuddy />}
+            context={showContext && <ProjectContextBar compactRow mode="full"
+              onRequestExpand={() => setWorkspaceBarExpanded(true)} />}
+            boxStyle={
               showDockedOngoingGoal && !composerStatusOpen
                 ? {
                     borderTopLeftRadius: '0px',
@@ -1864,8 +1884,6 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                   ? { borderRadius: '24px' }
                   : { borderRadius: 'var(--dcc-composer-radius, 20px)' }
             }
-            data-dcc-slot="composer"
-            className="dcc-composer-box relative flex flex-col border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 pb-2.5 pt-3 transition-colors focus-within:border-[var(--dcc-focus-border)] sm:px-4"
           >
           <ComposerHeight field={textareaRef} text={inputText} compact={!!bottomDock}
             adjustable={!embedded && !home && !bottomDock && !showFriendlyComposerLink} />
@@ -2253,8 +2271,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
             }}
           />
 
-          <div data-dcc-slot="toolbar" className="dcc-composer-toolbar mt-2 flex min-w-0 items-center justify-between gap-1.5 select-none">
-            <div className="dcc-composer-leading flex min-w-0 flex-1 items-center gap-1 overflow-visible">
+          <FocusToolbar leading={
+            <>
               <div className="relative shrink-0">
                 <button
                   ref={plusBtnRef}
@@ -2763,9 +2781,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
               </div>
 
               </>)}
-            </div>
-
-            <div className="dcc-composer-actions flex shrink-0 items-center gap-1">
+            </>
+          }>
               {overflow.place('preferences', <>
               <div className="dcc-policy-trigger relative shrink-0">
                 <button
@@ -2917,9 +2934,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                   onClick={() => {
                     if (dictation.readyToSubmit(activeThreadId, composerText)) void handleSteerWithExternalRefs();
                   }}
-                  aria-label={t('composer.steer')}
+                  aria-label={linkedFollowUp ? followUpHint : t('composer.steer')}
                   className="dcc-steer inline-flex h-[30px] shrink-0 items-center whitespace-nowrap gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] transition-all hover:bg-[var(--dcc-active)] active:scale-[0.96]"
-                  title={
+                  title={linkedFollowUp ? followUpHint :
                     activeThread?.cuemeshSessionId?.startsWith('personal_')
                       ? '立即发送给主助理调度（保持后台任务继续运行）'
                       : '当前回合结束后自动发送（不会打断运行中的任务）'
@@ -2927,7 +2944,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                 >
                   <Zap size={11.5} className="text-[var(--dcc-warning)]" />
                   <span>
-                    {activeThread?.cuemeshSessionId?.startsWith('personal_')
+                    {linkedFollowUp ? t(parallelFollowUp ? 'composer.send' : 'composer.steer')
+                      : activeThread?.cuemeshSessionId?.startsWith('personal_')
                       ? t('composer.steerPersonal')
                       : t('composer.steer')}
                   </span>
@@ -2987,10 +3005,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                   )}
                 </button>
               )}
-            </div>
-          </div>
-          </div>
-          </div>
+          </FocusToolbar>
+          </FocusComposer>
         </div>
         {submitMode && (
           <div className="dc-host-hint mt-1">

@@ -443,6 +443,8 @@ export interface ChatTurn {
   dccRefs: string[];
   dccRun?: DccRunIntent;
   skillChips: string[];
+  scopedSkills?: import('../lib/skillSelection').ScopedSkill[];
+  requiresSkillReselection?: boolean;
   modelUsed?: string;
   effortUsed?: string;
   thoughtText: string;
@@ -534,6 +536,7 @@ export interface QueuedPrompt {
   threadRefs?: AttachedThreadRef[];
   feedRefs?: AttachedFeedRef[];
   skillChips?: string[];
+  scopedSkills?: import('../lib/skillSelection').ScopedSkill[];
   threadId?: string;
   text: string;
   dccRun?: DccRunIntent;

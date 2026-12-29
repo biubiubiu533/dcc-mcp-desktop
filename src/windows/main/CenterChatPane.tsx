@@ -6,12 +6,14 @@ import { useConversationScroll } from '../../hooks/useConversationScroll';
 import { useVirtualWindow } from '../../hooks/useVirtualWindow';
 import { AgentActivityDots } from '@auroraview/agent-ui/streaming-cards';
 import { ConversationGallery } from '../../components/ConversationGallery';
+import { useLinkedReply } from '../../components/LinkedReplyLink';
 import { ImageDownload } from '../../components/chat/ChatAttachments';
 import { attachmentName, canPreviewChatPath, imageCard } from '../../lib/chatAttachments';
 import { SessionImageGallery } from '../../components/SessionImageGallery';
 import '../../vendor/conversation/conversation.css';
 import '../../vendor/conversation/transcript.css';
 import '../../vendor/conversation/dialog.css';
+import '../../vendor/conversation/attachment-drop.css';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -92,12 +94,16 @@ import {
   resolvePersonalSessionId,
 } from '../../config/workspaceModes';
 import {
+  currentRunReview,
   resolveAgentDisplayName,
   resolveCurrentSurfaceSource,
   stripLeadingMetadataBlocks,
   useWorkbenchStore,
+  type WorkbenchState,
 } from '../../stores/useWorkbenchStore';
-import type { ChatSkinId, ChatTurn } from '../../types/workbench';
+import type { ChatSkinId, ChatTurn, WorkbenchThread } from '../../types/workbench';
+import { AttachmentDropHint, useAttachmentDropZone } from '../../vendor/conversation/AttachmentDropZone.js';
+import { FocusChat } from '../../vendor/conversation/FocusChat.js';
 import { AssistantMenu } from './AssistantMenu';
 import './chatLayout.css';
 import { HomeQuestions } from './HomeQuestions';
@@ -116,6 +122,7 @@ import {
 import type { SubmitMode } from '../../platform/dockTheme';
 import { isProactiveTurn } from '../../lib/autonomy';
 import { classifyTurnFailure } from '../../lib/threadLifecycle';
+import { panelSendFailure } from '../../stores/panelSendFailure';
 
 function formatSourceBadge(
   source?: string,
@@ -218,6 +225,7 @@ const TurnItem = memo(function TurnItem({
 }) {
   const { t } = useTranslation();
   const appearance = useWorkbenchStore(useShallow((state) => selectTurnAppearance(state, turn, sessionId)));
+  const linkedReply = useLinkedReply(turn, sessionId);
   const copyReceipt = async () => {
     const owner = useWorkbenchStore.getState().activeThreadId;
     try {
@@ -289,6 +297,7 @@ const TurnItem = memo(function TurnItem({
     reasoningDisplayMode,
   });
   const phase = presentation.phase;
+  const sendFailure = panelSendFailure(turn);
   const [copiedKind, setCopiedKind] = useState<'reply' | 'thought' | 'user' | null>(null);
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
@@ -712,7 +721,7 @@ const TurnItem = memo(function TurnItem({
             >
               <AgentActivityDots variant="typing" />
             </div>
-          ) : presentation.showFailureCard ? (
+          ) : presentation.showFailureCard && !sendFailure ? (
             <div
               role="alert"
               aria-live="polite"
@@ -821,6 +830,7 @@ const TurnItem = memo(function TurnItem({
             {Boolean(turn.replyMarkdown || turn.replyPictures?.length) && (
               <RichMarkdown
                 content={turn.replyMarkdown}
+                linkedReply={linkedReply}
                 pictures={turn.replyPictures}
                 streaming={turn.streaming}
                 onOpenFile={async (filePath, options) => {
@@ -876,13 +886,24 @@ const TurnItem = memo(function TurnItem({
                   <AlertCircle size={15} className="mt-0.5 shrink-0 text-[#ef4444]" />
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="font-medium leading-snug text-[var(--dcc-text)]">
-                      {t(classifiedFailure.titleKey, classifiedFailure.defaultTitle)}
+                      {sendFailure?.unconfirmed ? turn.errorText : sendFailure
+                        ? t('chat.failure.inputRejectedTitle') : t(classifiedFailure.titleKey, classifiedFailure.defaultTitle)}
                     </div>
                     <div className="text-[11.5px] leading-relaxed text-[var(--dcc-secondary)]">
-                      {t(classifiedFailure.hintKey, classifiedFailure.defaultHint)}
+                      {sendFailure?.unconfirmed ? t('chat.failure.panelUnconfirmedHint')
+                        : sendFailure && classifiedFailure.kind !== 'input_rejected' ? turn.errorText
+                          : t(classifiedFailure.hintKey, classifiedFailure.defaultHint)}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                      {requiresRunReview && (
+                      {sendFailure ? (
+                        <button
+                          type="button"
+                          onClick={() => useWorkbenchStore.getState().dismissPanelSendFailure(turn.id)}
+                          className="inline-flex h-[26px] shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--dcc-border-strong)] px-2.5 text-[11.5px] hover:bg-[var(--dcc-active)]"
+                        >
+                          {t(sendFailure.unconfirmed ? 'chat.runReview.confirm' : 'chat.failure.dismissSendFailure')}
+                        </button>
+                      ) : requiresRunReview ? (
                         <button
                           type="button"
                           onClick={() => void reviewRun(turn.id)}
@@ -891,8 +912,7 @@ const TurnItem = memo(function TurnItem({
                           <ShieldCheck size={11.5} className="shrink-0" />
                           <span>{t('chat.failure.reviewBtn', '核对任务状态')}</span>
                         </button>
-                      )}
-                      {classifiedFailure.canRetry && !requiresRunReview && (
+                      ) : classifiedFailure.canRetry && (
                         <button
                           type="button"
                           onClick={() => void retryFailedTurn(turn.id)}
@@ -902,7 +922,7 @@ const TurnItem = memo(function TurnItem({
                           <span>{t('chat.failure.retryBtn', 'Retry')}</span>
                         </button>
                       )}
-                      {classifiedFailure.suggestFreshStart && (
+                      {!sendFailure && classifiedFailure.suggestFreshStart && (
                         <button
                           type="button"
                           onClick={() => void startFreshSession()}
@@ -912,7 +932,7 @@ const TurnItem = memo(function TurnItem({
                         </button>
                       )}
                     </div>
-                    {classifiedFailure.rawDetail && (
+                    {classifiedFailure.rawDetail && (!sendFailure || classifiedFailure.kind === 'input_rejected') && (
                       <details className="pt-1 text-[11px] text-[var(--dcc-muted)]">
                         <summary className="cursor-pointer select-none hover:text-[var(--dcc-secondary)]">
                           {t('chat.failure.detailsToggle', 'Technical details')}
@@ -1179,6 +1199,20 @@ const TurnItem = memo(function TurnItem({
   );
 });
 
+function acceptsAttachmentDrop(state: WorkbenchState, thread: WorkbenchThread | null) {
+  if (state.bootstrapPhase !== 'ready' || !state.cuemeshOnline ||
+      state.liveRosterRevision !== cuemeshClient.getConnectionRevision()) return false;
+  // An empty welcome pane can start a draft. A stale selection cannot target the fallback thread.
+  if (state.activeThreadId && state.activeThreadId !== thread?.id) return false;
+  if (thread && (thread.running || currentRunReview(thread) ||
+      state.pendingApprovalsBySession[thread.cuemeshSessionId]?.length)) return false;
+  const recipient = thread?.agentId || state.activeAgentId || state.leadAgentId;
+  if (!recipient || state.runtimeChangePending || state.pendingModelWrite === recipient ||
+      state.cuemeshAgents.find(agent => agent.id === recipient)?.can_chat === false) return false;
+  return !state.pendingFiles.some(file => file.readState === 'reading') &&
+    !state.pendingImages.some(image => image.uploadState === 'uploading');
+}
+
 export function CenterChatPane({ embedded = false, mobile = false, submitMode, bottomDock, chat, compactHeader: requestedCompact }: {
   chat?: ChatLayout;
   compactHeader?: boolean;
@@ -1188,6 +1222,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   bottomDock?: boolean;
 } = {}) {
   const { t } = useTranslation();
+  const workbench = useWorkbenchStore();
   const {
     workspaceMode,
     layoutOverrides,
@@ -1238,13 +1273,13 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     resolvingApprovalIds,
     refreshSessionApprovals,
     resolvePendingApproval,
-  } = useWorkbenchStore();
+  } = workbench;
   const sidebarCollapsed = chat ? !chat.expanded : storedSidebarCollapsed;
   const showSidebarOpener = sidebarCollapsed && !chat?.compactRail && !chat?.restoreInTitlebar;
   const rightPaneCollapsed = chat ? !chat.rightOpen : storedRightCollapsed;
   const toggleSidebar = chat?.toggleSidebar ?? toggleStoredSidebar;
   const toggleRightPane = chat?.toggleRightPane ?? toggleStoredRight;
-  const headerVisible = !embedded && !mobile && (chat?.headerOpen ?? true);
+  const headerVisible = (!embedded || !!chat) && !mobile && (chat?.headerOpen ?? true);
 
   const effectiveLayout = useMemo(
     () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),
@@ -1300,6 +1335,10 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   const latestTurn = turns.length > 0 ? turns[turns.length - 1] ?? null : null;
   const appearance = useWorkbenchAppearance(chatAgentId);
   const isAgentActive = isBusyActivity(appearance.state);
+  const dropActive = useAttachmentDropZone(paneRef, {
+    enabled: acceptsAttachmentDrop(workbench, activeThread),
+    onFiles: workbench.attachNativeFileList,
+  });
   const museStatus = resolveMuseMicroStatus(appearance.state, isSideChat ? 0 : activeLanes.length);
   const agentDisplayName = resolveAgentDisplayName({
     runtimeConfig,
@@ -1484,7 +1523,8 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
       data-creative-home={landing || undefined}
       data-session-id={activeSessionId || undefined}
       data-session-draft={activeThread?.isDraft ? 'true' : 'false'}
-      className="dcc-chat-pane flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
+      className="dcc-chat-pane relative flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
+      <AttachmentDropHint active={dropActive} />
       {/* Mode-Aware Top Header: Muse Minimal | Grok Bots Identity | Engineering Thread Bar */}
       {!headerVisible ? null : effectiveLayout.minimalPersonalHeader || compactHeader ? (
         <header className="dcc-chat-header grid h-[48px] shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1.5 border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
@@ -2004,11 +2044,13 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
       )}
 
       {/* Keep the same transcript, composer and input nodes through all layout changes. */}
-      <div className="dcc-chat-body contents" data-chat-text-size={!embedded && !mobile ? chatTextSize : undefined}>
-      {landing && !chat.minimal && (
-        <ComposerSnow background empty={!composerText && !callActive && !isAgentActive} />
-      )}
-      <div className="dcc-transcript relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <FocusChat chatTextSize={!embedded && !mobile ? chatTextSize : undefined}
+        backdrop={landing && !chat.minimal &&
+          <ComposerSnow background empty={!composerText && !callActive && !isAgentActive} />}
+        afterThread={turns.length > 0 && !chat?.minimal && <ProactiveAgentCardStrip />}
+        composer={<HybridComposer dccPickerRequest={dccPickerRequest} embedded={embedded} submitMode={submitMode}
+          bottomDock={bottomDock} home={landing} minimal={chat?.minimal} />}
+        shortcuts={landing && !chat.minimal && <HomeActions />}>
         {/* Floating Dynamic Agent Avatar Pill perched calmly above the thread */}
         {showFloatingAgentPill && (
           <FloatingAgentPill
@@ -2157,15 +2199,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
           )}
         </div>
       </div>
-      </div>
-
-      {turns.length > 0 && !chat?.minimal && <ProactiveAgentCardStrip />}
-
-      {/* Bottom Calm Composer */}
-      <HybridComposer dccPickerRequest={dccPickerRequest} embedded={embedded} submitMode={submitMode}
-        bottomDock={bottomDock} home={landing} minimal={chat?.minimal} />
-      {landing && !chat.minimal && <HomeActions />}
-      </div>
+      </FocusChat>
     </main>
   );
 }
