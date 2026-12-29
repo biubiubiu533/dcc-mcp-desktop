@@ -115,10 +115,43 @@ describe('linked DCC chat controls', () => {
     expect(useWorkbenchStore.getState().sendPrompt).not.toHaveBeenCalled();
   });
 
-  it('leaves ordinary web continuation available', () => {
+  it('leaves ordinary web continuation available', async () => {
     window.location.search = '';
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
     act(() => { view = create(createElement(ExternalSessionLiveView)); });
-    expect(view.root.findByProps({ 'data-testid': 'external-continue-input' })).toBeTruthy();
+    const input = view.root.findByProps({ 'data-testid': 'external-continue-input' });
+    expect(input).toBeTruthy();
     expect(view.root.findByProps({ 'data-testid': 'external-continue-send' })).toBeTruthy();
+
+    act(() => { view.root.findByProps({ 'data-testid': 'external-inspector-toggle' }).props.onClick(); });
+    await act(async () => { view.root.findByProps({ 'data-testid': 'external-copy-resume-cmd' }).props.onClick(); });
+    expect(writeText).toHaveBeenCalledWith('example');
+
+    act(() => { view.root.findByProps({ 'data-testid': 'external-space-pill' }).props.onClick(); });
+    const editor = view.root.findByProps({ 'data-testid': 'external-space-editor' });
+    const inputs = editor.findAllByType('input');
+    act(() => {
+      inputs[0].props.onChange({ target: { value: 'demo-space' } });
+      inputs[1].props.onChange({ target: { value: '/fixtures/demo' } });
+    });
+    const editorButtons = editor.findAllByType('button');
+    act(() => { editorButtons[editorButtons.length - 1].props.onClick(); });
+    expect(view.root.findAllByProps({ 'data-testid': 'external-space-editor' })).toHaveLength(0);
+
+    act(() => { view.root.findByProps({ 'data-testid': 'external-space-pill' }).props.onClick(); });
+    await act(async () => {
+      view.root.findByProps({ 'data-testid': 'external-space-editor' }).props.onSubmit({ preventDefault: vi.fn() });
+    });
+
+    act(() => {
+      input.props.onChange({ target: { value: 'hello' } });
+      input.props.onKeyDown({ key: 'a', shiftKey: false, preventDefault: vi.fn() });
+    });
+    const refreshBtn = view.root.findAllByType('button').find(b => String(b.props.title ?? '').startsWith('实时同步'));
+    await act(async () => { refreshBtn?.props.onClick(); });
+
+    const cite = view.root.findByProps({ 'data-testid': 'external-cite-to-chat' });
+    await act(async () => { cite.props.onClick(); });
   });
 });
