@@ -16,6 +16,91 @@ function turn(overrides: Partial<ChatTurn> = {}): ChatTurn {
 }
 
 describe('replayed personal replies', () => {
+  it('keeps viewed media across a text-only poll of the same reply, never a clear or replacement', () => {
+    const live = turn();
+    appendReply(live, { id: 'a', seq: 2, content: 'Done', pictures: [{ src: 'view', alt: 'preview', viewed: true }] });
+    const poll = (id: string, content: string, pictures?: ChatTurn['replyPictures']) => {
+      const row = turn();
+      appendReply(row, { id, seq: 2, content, pictures });
+      return updateLiveHistory(live, row).replyPictures;
+    };
+    expect(poll('a', 'Done')).toEqual(live.replyPictures);
+    expect(poll('a', 'Done', [])).toBeUndefined();
+    expect(poll('a', 'Changed')).toBeUndefined();
+    expect(poll('b', 'Done')).toBeUndefined();
+
+    // Inherited media must survive subsequent pagination merges with an older page.
+    const textOnly = turn();
+    appendReply(textOnly, { id: 'a', seq: 2, content: 'Done' });
+    const polled = updateLiveHistory(live, textOnly);
+    const older = turn({ id: 'older', seq: 1 });
+    recordPrompt(older);
+    appendReply(older, { id: 'a', seq: 2, content: 'Done' });
+    expect(mergeTimelinePages([older], [polled])[0].replyPictures).toEqual(live.replyPictures);
+
+    // Explicit clear must not restore older pictures on pagination merge.
+    const clearedRow = turn();
+    appendReply(clearedRow, { id: 'a', seq: 2, content: 'Done', pictures: [] });
+    const cleared = updateLiveHistory(live, clearedRow);
+    expect(mergeTimelinePages([older], [cleared])[0].replyPictures).toBeUndefined();
+
+    // Enforce the 12-image gallery limit when inheriting across fragments.
+    const liveMany = turn({
+      replyMarkdown: 'Done',
+      replySource: { assistantMessageId: 'a', assistantMessageSeq: 2 },
+      replyPictures: Array.from({ length: 15 }, (_, i) => ({ src: `p${i}`, alt: `p${i}`, viewed: true })),
+    });
+    const polledMany = updateLiveHistory(liveMany, textOnly);
+    expect(polledMany.replyPictures).toHaveLength(12);
+    expect(mergeTimelinePages([older], [polledMany])[0].replyPictures).toHaveLength(12);
+  });
+
+  it('inherits only current gallery pictures when a live snapshot replaces stale fragment media', () => {
+    const oldPic = { id: 'old', src: 'old.png', alt: 'old', viewed: true };
+    const newPic = { id: 'new', src: 'new.png', alt: 'new', viewed: true };
+    const live = turn();
+    recordPrompt(live);
+    appendReply(live, { id: 'a', seq: 2, content: '', pictures: [oldPic] });
+    // Simulate a live snapshot replacing replyMarkdown/replySource/replyPictures
+    // while keeping the symbol-backed fragment metadata from fragment A.
+    const snapshotLive: ChatTurn = {
+      ...live,
+      replyMarkdown: 'Done',
+      replySource: { assistantMessageId: 'b', assistantMessageSeq: 3 },
+      replyPictures: [newPic],
+    };
+
+    const textOnly = turn();
+    recordPrompt(textOnly);
+    appendReply(textOnly, { id: 'a', seq: 2, content: '' });
+    appendReply(textOnly, { id: 'b', seq: 3, content: 'Done' });
+
+    const polled = updateLiveHistory(snapshotLive, textOnly);
+    expect(polled.replyPictures).toEqual([newPic]);
+
+    const older = turn({ id: 'older', seq: 1 });
+    recordPrompt(older);
+    appendReply(older, { id: 'a', seq: 2, content: '' });
+    expect(mergeTimelinePages([older], [polled])[0].replyPictures).toEqual([newPic]);
+
+    // Unclaimed current pictures are appended to the latest fragment even when
+    // an earlier fragment keeps one matching current picture.
+    const keepPic = { id: 'keep', src: 'keep.png', alt: 'keep' };
+    const refreshedKeep = { id: 'keep', src: 'keep-refreshed.png', alt: 'keep', viewed: true };
+    const partialLive = turn();
+    recordPrompt(partialLive);
+    appendReply(partialLive, { id: 'a', seq: 2, content: '', pictures: [oldPic, keepPic] });
+    const partialSnapshot: ChatTurn = {
+      ...partialLive,
+      replyMarkdown: 'Done',
+      replySource: { assistantMessageId: 'b', assistantMessageSeq: 3 },
+      replyPictures: [refreshedKeep, newPic],
+    };
+    const partialPolled = updateLiveHistory(partialSnapshot, textOnly);
+    expect(partialPolled.replyPictures).toEqual([refreshedKeep, newPic]);
+    expect(mergeTimelinePages([older], [partialPolled])[0].replyPictures).toEqual([refreshedKeep, newPic]);
+  });
+
   it('accepts a later unsequenced item only when its order is established by the same history', () => {
     const live = turn({
       streaming: true, replyMarkdown: 'AB',

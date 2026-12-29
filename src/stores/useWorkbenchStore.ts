@@ -9,7 +9,7 @@ import {
   appendReply, hasPersistedReply, mergeTimelinePages, recordPrompt, retainTimelinePrefix,
   sameTimelineOwner, sameTimelinePrompt, timelineInputs, timelineReply, updateLiveHistory,
 } from '../lib/personalTimeline';
-import { chatPictures, sessionImageIds, sessionPictures } from '../lib/conversationMedia';
+import { assistantPictures, chatPictures, sessionImageIds, sessionPictures } from '../lib/conversationMedia';
 import { belongsToRun } from '../lib/assistantExecution';
 import { advanceReply, currentReplyEvents, finalReply, isAssistantSnapshot, sessionMessages } from '../lib/chatTranscript';
 import { commandSummary, publicActivityText, settledSteps } from '../lib/chatActivity';
@@ -765,7 +765,7 @@ export function parsePersistedMessagesToTurns(
         : fallbackUnpairedIdx;
 
       const reply = {
-        id: msg.id, seq: msg.seq, content: msg.content, pictures: chatPictures(msg.images),
+        id: msg.id, seq: msg.seq, content: msg.content, pictures: assistantPictures(msg),
       };
       if (targetIdx === null || targetIdx === undefined || !turns[targetIdx]) {
         if (resolvedRunId) turnIdxByRunId.set(resolvedRunId, turns.length);
@@ -2167,7 +2167,7 @@ function applyLiveCueMeshEventsToTurn(
     ...tr,
     replyMarkdown: reply.text,
     replySource: reply.source,
-    replyPictures: reply.images !== undefined ? chatPictures(reply.images) : pictures,
+    replyPictures: assistantPictures(reply) ?? pictures,
     agentRequestId,
     modelUsed,
     effortUsed,
@@ -8693,7 +8693,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         !active.running &&
         !existingTurns.some(turn => hasReadError(turn) || turn.imageRefs.length || turn.fileRefs.length ||
           turn.referenceImageIds?.length || turn.userPictures?.length || turn.replyPictures?.length) &&
-        !tl.messages.some(message => message.images?.length || message.context?.attrs?.desktop_file_refs ||
+        !tl.messages.some(message => message.images?.length || message.blocks?.length || message.context?.attrs?.desktop_file_refs ||
           message.context?.attrs?.desktop_image_ids || message.context?.attrs?.reference_image_id) &&
         tl.total_messages === stateSnap.personalTotalMessages &&
         tl.event_cursor <= active.eventCursor &&

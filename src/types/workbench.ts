@@ -438,7 +438,7 @@ export interface ChatTurn {
   imageRefs: AttachedImageRef[];
   referenceImageIds?: string[];
   userPictures?: Picture[];
-  replyPictures?: Picture[];
+  replyPictures?: (Picture & { viewed?: boolean })[];
   feedRefs?: AttachedFeedRef[];
   dccRefs: string[];
   dccRun?: DccRunIntent;

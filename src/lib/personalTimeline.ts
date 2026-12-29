@@ -114,7 +114,52 @@ export function timelineReply(live: TimelineTurn, persisted: TimelineTurn) {
   }
   const replySource = { ...source, assistantMessageId: item.id, assistantMessageSeq: item.seq };
   delete replySource.revisedInStream;
-  return { replySource, replyMarkdown: persisted.replyMarkdown, replyPictures: persisted.replyPictures };
+  // The personal timeline can omit the media projection from session history.
+  // Only the unchanged reply can inherit it. An explicit empty list clears it.
+  const omitted = source?.assistantMessageId === item.id && live.replyMarkdown === persisted.replyMarkdown &&
+    replies.every(reply => reply.pictures === undefined);
+  if (!omitted) {
+    return { replySource, replyMarkdown: persisted.replyMarkdown, replyPictures: persisted.replyPictures };
+  }
+  const replyPictures = live.replyPictures?.slice(0, 12);
+  let nextPage: TimelineTurn[typeof page] | undefined;
+  if (replyPictures?.length && persisted[page]) {
+    const priorById = new Map((live[page]?.replies ?? []).map(reply => [reply.id, reply]));
+    const pool = replyPictures.slice();
+    const takePicture = (target: NonNullable<ChatTurn['replyPictures']>[number]) => {
+      const id = target.id?.trim();
+      const idx = id
+        ? pool.findIndex(candidate => candidate.id?.trim() === id)
+        : pool.findIndex(candidate => !candidate.id?.trim() && candidate.src === target.src);
+      return idx >= 0 ? pool.splice(idx, 1)[0] : undefined;
+    };
+    const inheritedReplies = replies.map((reply) => {
+      const prior = priorById.get(reply.id);
+      if (prior?.content === reply.content && prior.pictures?.length && pool.length > 0) {
+        const matched = prior.pictures.flatMap((pic) => {
+          const current = takePicture(pic);
+          return current ? [current] : [];
+        });
+        if (matched.length) return { ...reply, pictures: matched };
+      }
+      return reply;
+    });
+    if (pool.length) {
+      const lastIndex = inheritedReplies.length - 1;
+      const last = inheritedReplies[lastIndex];
+      inheritedReplies[lastIndex] = {
+        ...last,
+        pictures: last.pictures?.length ? [...last.pictures, ...pool] : pool,
+      };
+    }
+    nextPage = { ...persisted[page], replies: inheritedReplies };
+  }
+  return {
+    ...(nextPage ? { [page]: nextPage } : {}),
+    replySource,
+    replyMarkdown: persisted.replyMarkdown,
+    replyPictures,
+  };
 }
 
 /** Keep the stream's live text and identity while advancing the persisted window. */

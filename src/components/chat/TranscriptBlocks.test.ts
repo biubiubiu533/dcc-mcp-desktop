@@ -150,7 +150,11 @@ describe('streamed transcript blocks', () => {
     expect(render('generating', undefined, 37)).toContain('aria-valuenow="37"');
     expect(render('failed')).not.toContain('data-active="true"');
     expect(render('done', 'file:///private.png')).not.toMatch(/<img|private/);
-    expect(render('done', 'https://host.example/img.png')).not.toContain('<img');
+    const linked = render('done', 'https://host.example/img.png');
+    expect(linked).not.toContain('<img');
+    expect(linked).toContain('aria-expanded="false"');
+    expect(render('done', 'https://host.example/img.svg')).not.toContain('dc-record');
+    expect(render('done', 'data:image/png;base64,iVBORw0KGgo=')).toContain('aria-expanded="true"');
     expect(render('done', 'data:image/png;base64,iVBORw0KGgo=')).toContain('download="image.png"');
   });
 });

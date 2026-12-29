@@ -12,6 +12,7 @@ import { publicBotBindings } from '../lib/botBindingView.mjs';
 import { createProjectRegistry, notifyProjectRegistryChanged } from './projectRegistry';
 import type { SessionImage } from '../lib/conversationMedia';
 import type { PublishedImage } from '../vendor/conversation/images';
+import type { TranscriptBlock } from '../vendor/conversation/transcript-types';
 import { eventPageLimit, readEventPage, type SessionEventPosition } from '../lib/cueMeshCursor';
 import { isAssistantSnapshot, sessionMessages } from '../lib/chatTranscript';
 import { resolveApprovalDescription, type ApprovalToolContext } from '../lib/approvalDescription';
@@ -147,6 +148,7 @@ export interface CueMeshRawMessage {
   id: string;
   session_id?: string;
   images?: readonly PublishedImage[];
+  blocks?: readonly TranscriptBlock[];
   role: string;
   content: string;
   run_id?: string;
