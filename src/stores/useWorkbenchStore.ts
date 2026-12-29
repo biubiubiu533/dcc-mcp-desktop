@@ -4590,19 +4590,31 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             turns: t.turns.map((turn) => turn.id === turnId ? { ...turn, runReviewResolved: true } : turn),
           }),
         }));
-        get().showToast('任务状态已确认，可以手动重试。');
+        get().showToast(
+          i18n.t('chat.runReview.statusConfirmed', 'Task status confirmed. You can retry manually.'),
+        );
         return;
       }
       if (pending.length !== 1) {
         set((s) => ({ threads: s.threads.map((t) => t.id !== activeId ? t : { ...t, runReview: inputOwner(t) }) }));
-        get().showToast('仍有多个任务需要逐项核对，暂不允许重试。');
+        get().showToast(
+          i18n.t(
+            'chat.runReview.multiplePending',
+            'Multiple tasks still need individual review. Retry is blocked for now.',
+          ),
+        );
         return;
       }
       const remaining = await cuemeshClient.confirmRunReview(thread.cuemeshSessionId, thread.agentId, pending[0], current);
       if (!current()) return;
       if (remaining.length > 0) {
         set((s) => ({ threads: s.threads.map((t) => t.id !== activeId ? t : { ...t, runReview: inputOwner(t) }) }));
-        get().showToast('仍有未决任务需要核对，暂不允许重试。');
+        get().showToast(
+          i18n.t(
+            'chat.runReview.remainingPending',
+            'Unresolved tasks still need review. Retry is blocked for now.',
+          ),
+        );
         return;
       }
       set((s) => ({
@@ -4612,9 +4624,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           turns: t.turns.map((turn) => turn.id === turnId ? { ...turn, runReviewResolved: true } : turn),
         }),
       }));
-      get().showToast('上一轮任务状态已核对，可以手动重试。');
+      get().showToast(
+        i18n.t('chat.runReview.previousConfirmed', 'Previous task status reviewed. You can retry manually.'),
+      );
     } catch (error) {
-      if (current()) get().showToast(error instanceof Error ? error.message : '任务状态核对失败，请稍后再试。');
+      if (current()) {
+        get().showToast(
+          error instanceof Error
+            ? error.message
+            : i18n.t('chat.runReview.reviewFailed', 'Failed to review task status. Please try again later.'),
+        );
+      }
     }
   },
 

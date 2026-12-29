@@ -830,7 +830,12 @@
       "confirm": "I checked, allow sending",
       "checking": "Checking the interrupted run…",
       "unavailable": "Could not verify the previous run. Check your connection and try again.",
-      "refresh": "Check again"
+      "refresh": "Check again",
+      "statusConfirmed": "Task status confirmed. You can retry manually.",
+      "multiplePending": "Multiple tasks still need individual review. Retry is blocked for now.",
+      "remainingPending": "Unresolved tasks still need review. Retry is blocked for now.",
+      "previousConfirmed": "Previous task status reviewed. You can retry manually.",
+      "reviewFailed": "Failed to review task status. Please try again later."
     },
     "failure": {
       "notReady": "This conversation is not ready. Reopen it before sending.",
