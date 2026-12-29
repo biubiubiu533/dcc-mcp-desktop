@@ -17,7 +17,7 @@
  *   node scripts/bombadil-chaos-verify.mjs --serve-dist --engine bombadil
  */
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -41,6 +41,7 @@ function parseArgs(argv) {
     steps: isCiFlag ? 30 : 45,
     seed: isCiFlag ? 20261217 : (Date.now() & 0x7fffffff) || 1337,
     resize: !argv.includes('--no-resize'),
+    coverageGuided: argv.includes('--coverage-guided'),
     faultRate: 0,
     engine: 'cdp',
     failFast: false,
@@ -67,6 +68,14 @@ function parseArgs(argv) {
     else if (a === '--out' && argv[i + 1]) opts.out = path.resolve(argv[++i]);
     else if (a === '--port' && argv[i + 1]) opts.port = Number(argv[++i]);
   }
+  if (argv.includes('--seed-commit')) {
+    if (argv.includes('--seed')) throw new Error('Use either --seed or --seed-commit.');
+    const commit = execFileSync('git', ['rev-parse', '--verify', 'HEAD'], { encoding: 'utf8' }).trim();
+    if (!/^[0-9a-f]{40,64}$/.test(commit)) throw new Error('Cannot derive seed from the checked-out commit.');
+    opts.seedCommit = commit;
+    opts.coverageGuided = true;
+    opts.seed = Number.parseInt(commit.slice(0, 8), 16);
+  }
   return opts;
 }
 
@@ -80,6 +89,8 @@ function buildReproducerCommand(opts, failingStep) {
   else parts.push(`--url ${JSON.stringify(opts.url)}`);
   parts.push(`--seed ${opts.seed}`);
   parts.push(`--steps ${Math.max(1, failingStep)}`);
+  if (opts.ci) parts.push('--ci');
+  if (opts.coverageGuided) parts.push('--coverage-guided');
   if (opts.resize) parts.push('--resize');
   else parts.push('--no-resize');
   if (opts.faultRate > 0) parts.push(`--fault-rate ${opts.faultRate}`);
@@ -446,6 +457,7 @@ async function main() {
     await checkState(0, 'initial-mount');
 
     let consecutiveModalSteps = 0;
+    const minimumShortcuts = opts.steps >= 20 ? Math.min(5, Math.max(3, Math.floor(opts.steps / 10))) : 0;
 
     for (let step = 1; step <= opts.steps; step += 1) {
       const discovered = await discoverInteractiveControls();
@@ -461,16 +473,36 @@ async function main() {
 
       let actionDesc = '';
       const roll = rng();
+      const remainingSteps = opts.steps - step + 1;
+      const needsInput = opts.coverageGuided && opts.steps >= 20 && coverage.uniqueInputsFuzzed.size < 1;
+      const shortcutDeficit = opts.coverageGuided && opts.steps >= 20
+        ? Math.max(0, minimumShortcuts - coverage.shortcutsDispatched)
+        : 0;
+      const forceShortcut = shortcutDeficit > 0 && remainingSteps <= shortcutDeficit + (needsInput ? 1 : 0);
+      const inputChoice = needsInput && step >= 6 && !forceShortcut
+        ? selectNextChaosTarget(
+            discovered.controls.filter((c) => c.kind === 'input'),
+            visitCounts,
+            rng,
+            contextTag,
+          )
+        : null;
+      // In the commit-derived lane, reserve bounded slots for unvisited
+      // viewports so responsive exploration cannot be starved by chance.
+      const unvisitedViewports = opts.coverageGuided && opts.resize && !forceShortcut && step % 6 === 0
+        ? CHAOS_VIEWPORTS.filter((vp) => !coverage.viewports.has(vp.id))
+        : [];
+      const uncoveredVp = unvisitedViewports[Math.floor(roll * unvisitedViewports.length)];
 
       // 1. Periodic Escape when inside a modal for several steps so exploration never traps itself.
-      if (discovered.hasModal && consecutiveModalSteps >= 4) {
+      if (!uncoveredVp && discovered.hasModal && consecutiveModalSteps >= 4) {
         await dispatchKey('Escape', 'Escape', 0);
         coverage.shortcutsDispatched += 1;
         actionDesc = 'key(Escape:exit-modal)';
       }
       // 2. Responsive viewport resize chaos across AuroraView Dock / Compact / Laptop / Desktop.
-      else if (opts.resize && step >= 4 && roll < 0.12) {
-        const nextVp = CHAOS_VIEWPORTS[Math.floor(rng() * CHAOS_VIEWPORTS.length)];
+      else if (uncoveredVp || (!forceShortcut && opts.resize && step >= 4 && roll < 0.12)) {
+        const nextVp = uncoveredVp ?? CHAOS_VIEWPORTS[Math.floor(rng() * CHAOS_VIEWPORTS.length)];
         activeViewport = nextVp;
         coverage.viewports.add(nextVp.id);
         await cdp.send('Emulation.setDeviceMetricsOverride', {
@@ -482,8 +514,21 @@ async function main() {
         await waitMs(220);
         actionDesc = `resize(${nextVp.id}:${nextVp.width}x${nextVp.height})`;
       }
+      // If random actions have not left the initial rail, schedule a supported
+      // navigation shortcut instead of accepting an under-covered run.
+      else if (opts.coverageGuided && !discovered.hasModal && step >= 8 && step % 5 === 0 && coverage.railViews.size < 2) {
+        await dispatchKey(',', 'Comma', 2);
+        coverage.shortcutsDispatched += 1;
+        actionDesc = 'key(Ctrl+,:explore-rail)';
+      }
+      // Reserve a single guided slot for fuzzing an input when none has been visited yet.
+      else if (inputChoice) {
+        visitCounts.set(inputChoice.key, (visitCounts.get(inputChoice.key) ?? 0) + 1);
+        coverage.uniqueControlsClicked.add(inputChoice.key);
+        actionDesc = await executeControlAction(inputChoice.item, step);
+      }
       // 3. Keyboard shortcut chaos (Settings, Profile Drawer, Back, Escape, Tab).
-      else if (roll < 0.24 || discovered.controls.length === 0) {
+      else if (forceShortcut || roll < 0.24 || discovered.controls.length === 0) {
         const shortcuts = [
           { name: 'Escape', run: () => dispatchKey('Escape', 'Escape', 0) },
           { name: 'Ctrl+,', run: () => dispatchKey(',', 'Comma', 2) },
@@ -540,6 +585,7 @@ async function main() {
         coverageEvaluation.adequate,
       engine: 'autonomous-cdp-chaos',
       seed: opts.seed,
+      ...(opts.seedCommit ? { seedCommit: opts.seedCommit } : {}),
       stepsRequested: opts.steps,
       checkedStates: trace.length,
       faultRate: opts.faultRate,
