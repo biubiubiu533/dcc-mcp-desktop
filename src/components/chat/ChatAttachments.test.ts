@@ -329,6 +329,25 @@ describe('DCC Buddy attachment projection', () => {
     expect(view.root.findAllByType('a')).toHaveLength(0);
   });
 
+  it('hands an expanded movie to the owning workbench only when explicitly requested', () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:qa-movie');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const file = selected('video/mp4', 'take.mp4');
+    const Review = vi.fn(() => null);
+    act(() => { view = create(h(FileAttachment, { file, reviewDialog: Review })); });
+    act(() => view.root.findByProps({ 'aria-label': 'chat.attachments.open: take.mp4' }).props.onClick());
+    expect(Review).not.toHaveBeenCalled();
+    act(() => view.root.findByProps({ 'aria-haspopup': 'dialog' }).props.onClick());
+    const props = view.root.findByType(Review).props;
+    expect(props.url).toBe('blob:qa-movie');
+    expect(props.title).toBe('take.mp4');
+    act(() => props.onClose());
+    expect(view.root.findAllByType(Review)).toHaveLength(0);
+    expect(revoke).not.toHaveBeenCalled();
+    act(() => view.update(h(FileAttachment, { file: { ...file, metadataOnly: true } })));
+    expect(revoke).toHaveBeenCalledWith('blob:qa-movie');
+  });
+
   it('reveals the expanded excerpt in the composer tray without moving the conversation', () => {
     const tray = { scrollTop: 2, getBoundingClientRect: () => ({ top: 10, bottom: 170, height: 160 }) };
     const preview = { closest: vi.fn(() => tray), getBoundingClientRect: () => ({ top: 168, bottom: 210, height: 42 }) };

@@ -757,6 +757,16 @@
       "duration": "Duration"
     },
     "attachments": {
+      "previewVideo": "Preview video",
+      "playVideo": "Play",
+      "pauseVideo": "Pause",
+      "muteVideo": "Mute",
+      "unmuteVideo": "Unmute",
+      "videoProgress": "Playback position",
+      "videoBlocked": "Unable to play. Try again.",
+      "expandVideo": "Expand preview",
+      "loadingVideo": "Loading video…",
+      "closeVideo": "Close video preview",
       "chooseDocument": "Preview is unavailable here. Use Add content in the composer to choose a local file.",
       "documentMissing": "File not found. Check the original workspace.",
       "documentDenied": "File access is unavailable in this workspace. Check your project and permissions.",

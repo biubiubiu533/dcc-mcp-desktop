@@ -1,6 +1,7 @@
 import { ComposerSnow, SnowPreference } from './ComposerSnow';
 import { buildVoiceControlContext, VoiceControlButton } from '../../components/VoiceControlButton';
 import { FileAttachment, ImageAttachment } from '../../components/chat/ChatAttachments';
+import { VideoReviewDialog } from '../../components/chat/VideoReviewDialog';
 import { RunReviewNotice } from '../../components/chat/RunReviewNotice';
 import { ConversationGallery } from '../../components/ConversationGallery';
 import { attachmentCaption, attachmentName } from '../../lib/chatAttachments';
@@ -2092,7 +2093,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                     id: image.id, src: image.dataUrl, alt: attachmentName(image.name),
                   }]} />}
                   onRemove={removePendingImage} onRetry={retryPendingImage} />)}
-                {pendingFiles.map(file => <FileAttachment key={file.id} file={file}
+                {pendingFiles.map(file => <FileAttachment key={file.id} file={file} reviewDialog={VideoReviewDialog}
                   onOpenFile={openFileInRightPane} onRemove={removePendingFile} onRetry={retryPendingFile} />)}
               </div>}
 

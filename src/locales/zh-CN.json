@@ -757,6 +757,16 @@
       "duration": "耗时"
     },
     "attachments": {
+      "previewVideo": "预览视频",
+      "playVideo": "播放",
+      "pauseVideo": "暂停",
+      "muteVideo": "静音",
+      "unmuteVideo": "取消静音",
+      "videoProgress": "播放进度",
+      "videoBlocked": "无法播放，请重试",
+      "expandVideo": "放大预览",
+      "loadingVideo": "正在加载视频…",
+      "closeVideo": "关闭视频预览",
       "chooseDocument": "当前服务无法预览这份文件。请用输入框的「添加内容」选择本机文件。",
       "documentMissing": "找不到文件。请确认文件仍在原工作区。",
       "documentDenied": "当前工作区未允许读取此文件。请检查项目或访问权限。",

@@ -522,14 +522,30 @@ async fn linked_boot_and_refresh_do_not_allocate_a_private_runtime_or_shadow_ses
     let fixture = NativeFixture::new(&core).await;
     let port = Arc::new(AtomicU16::new(41901));
     let current = Arc::clone(&port);
-    fixture.assistant.grants.workbench.publish(move || Some(current.load(Ordering::Acquire)));
+    fixture
+        .assistant
+        .grants
+        .workbench
+        .publish(move || Some(current.load(Ordering::Acquire)));
     let token = fixture.bootstrap(A).await;
     let call = |op: &str, data: Value| fixture.request(A, op, data).bearer_auth(&token);
-    let grant = fixture.assistant.grants.entries.lock().unwrap().get(&token).cloned().unwrap();
+    let grant = fixture
+        .assistant
+        .grants
+        .entries
+        .lock()
+        .unwrap()
+        .get(&token)
+        .cloned()
+        .unwrap();
     assert!(grant.runtime.get().is_none());
     for expected in [41901_u16, 41902] {
         port.store(expected, Ordering::Release);
-        let snapshot = success(call("getSnapshot", json!({"sessionId":null,"handoffVersion":1}))).await;
+        let snapshot = success(call(
+            "getSnapshot",
+            json!({"sessionId":null,"handoffVersion":1}),
+        ))
+        .await;
         assert_eq!(snapshot["workbench"]["port"], expected);
         assert_eq!(snapshot["workbench"]["instanceId"], A);
         assert_eq!(snapshot["workbench"]["hostPid"], std::process::id());
@@ -537,9 +553,18 @@ async fn linked_boot_and_refresh_do_not_allocate_a_private_runtime_or_shadow_ses
         assert_eq!(success(call("status", json!({}))).await["state"], "ready");
         assert!(grant.runtime.get().is_none());
     }
-    rejected(call("getSnapshot", json!({"sessionId":"foreign"})),
-        StatusCode::NOT_FOUND, "conversation_unavailable").await;
-    rejected(call("create", json!({"agentId":"other"})), StatusCode::BAD_REQUEST, "invalid_request").await;
+    rejected(
+        call("getSnapshot", json!({"sessionId":"foreign"})),
+        StatusCode::NOT_FOUND,
+        "conversation_unavailable",
+    )
+    .await;
+    rejected(
+        call("create", json!({"agentId":"other"})),
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+    )
+    .await;
     assert!(grant.runtime.get().is_none());
     // A legacy client may still explicitly request a portable session.
     let created = success(call("create", json!({"agentId":AGENT_ID}))).await;

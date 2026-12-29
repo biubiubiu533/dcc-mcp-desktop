@@ -757,6 +757,16 @@
       "duration": "所要時間"
     },
     "attachments": {
+      "previewVideo": "動画をプレビュー",
+      "playVideo": "再生",
+      "pauseVideo": "一時停止",
+      "muteVideo": "ミュート",
+      "unmuteVideo": "ミュート解除",
+      "videoProgress": "再生位置",
+      "videoBlocked": "再生できません。もう一度お試しください。",
+      "expandVideo": "プレビューを拡大",
+      "loadingVideo": "動画を読み込み中…",
+      "closeVideo": "動画プレビューを閉じる",
       "chooseDocument": "このファイルはプレビューできません。入力欄の「コンテンツを追加」からローカルファイルを選択してください。",
       "documentMissing": "ファイルが見つかりません。元のワークスペースを確認してください。",
       "documentDenied": "このワークスペースではファイルを読み取れません。プロジェクトとアクセス権を確認してください。",
