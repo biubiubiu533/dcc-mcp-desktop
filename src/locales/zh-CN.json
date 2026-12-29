@@ -779,6 +779,7 @@
       "imageTooLarge": "图片超过 10 MiB（{{size}} 字节）。请移除后添加较小的图片。",
       "uploadFailed": "上传失败，消息未发送。",
       "unavailable": "无法预览。",
+      "transferUnavailable": "部分文件无法读取。请拖入文件，或点 + 重新选择。",
       "metadata": "仅发送文件信息，内容保留在本机。",
       "restored": "仅保留文件信息，如需使用请重新选择。",
       "excerpt": "仅发送文本摘录",
