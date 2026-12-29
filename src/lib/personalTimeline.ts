@@ -118,8 +118,36 @@ export function timelineReply(live: TimelineTurn, persisted: TimelineTurn) {
   // Only the unchanged reply can inherit it. An explicit empty list clears it.
   const omitted = source?.assistantMessageId === item.id && live.replyMarkdown === persisted.replyMarkdown &&
     replies.every(reply => reply.pictures === undefined);
-  return { replySource, replyMarkdown: persisted.replyMarkdown,
-    replyPictures: omitted ? live.replyPictures : persisted.replyPictures };
+  if (!omitted) {
+    return { replySource, replyMarkdown: persisted.replyMarkdown, replyPictures: persisted.replyPictures };
+  }
+  const replyPictures = live.replyPictures?.slice(0, 12);
+  let nextPage: TimelineTurn[typeof page] | undefined;
+  if (replyPictures?.length && persisted[page]) {
+    const priorById = new Map((live[page]?.replies ?? []).map(reply => [reply.id, reply]));
+    let remaining = 12;
+    let carried = false;
+    const inheritedReplies = replies.map((reply) => {
+      const prior = priorById.get(reply.id);
+      if (prior?.content === reply.content && prior.pictures?.length && remaining > 0) {
+        const pictures = prior.pictures.slice(0, remaining);
+        remaining -= pictures.length;
+        carried = true;
+        return { ...reply, pictures };
+      }
+      return reply;
+    });
+    if (!carried) {
+      inheritedReplies[inheritedReplies.length - 1] = { ...item, pictures: replyPictures };
+    }
+    nextPage = { ...persisted[page], replies: inheritedReplies };
+  }
+  return {
+    ...(nextPage ? { [page]: nextPage } : {}),
+    replySource,
+    replyMarkdown: persisted.replyMarkdown,
+    replyPictures,
+  };
 }
 
 /** Keep the stream's live text and identity while advancing the persisted window. */

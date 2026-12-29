@@ -319,19 +319,28 @@ export function linkedPicture(raw: unknown): Picture | null {
   return src ? { src, alt: attachmentName(path) } : null;
 }
 
+const INLINE_LINK_CONTAINERS = new Set(['strong', 'em', 'del']);
+
 // Only inspect rendered inline links, never fenced code or link display text.
 function linkedImages(node: ExtraProps['node']) {
   if (!node) return null;
   const pictures = new Map<string, Picture>();
-  for (const child of node.children) {
-    if (child.type !== 'element') continue;
-    const raw = child.tagName === 'img' ? child.properties.src
-      : child.tagName === 'a' ? child.properties.href
-      : child.tagName === 'code' && child.children[0]?.type === 'text' ? child.children[0].value : null;
-    const picture = linkedPicture(raw);
-    if (picture) pictures.set(picture.src, picture);
-    if (pictures.size === attachmentLimit) break;
-  }
+  const visit = (children: NonNullable<ExtraProps['node']>['children']) => {
+    for (const child of children) {
+      if (pictures.size === attachmentLimit) break;
+      if (child.type !== 'element') continue;
+      if (INLINE_LINK_CONTAINERS.has(child.tagName)) {
+        visit(child.children);
+        continue;
+      }
+      const raw = child.tagName === 'img' ? child.properties.src
+        : child.tagName === 'a' ? child.properties.href
+        : child.tagName === 'code' && child.children[0]?.type === 'text' ? child.children[0].value : null;
+      const picture = linkedPicture(raw);
+      if (picture) pictures.set(picture.src, picture);
+    }
+  };
+  visit(node.children);
   if (!pictures.size) return null;
   // A new link in a streaming update needs a new explicit expansion.
   return <ImagePreviewGroup key={JSON.stringify([...pictures.keys()])}

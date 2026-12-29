@@ -28,6 +28,31 @@ describe('replayed personal replies', () => {
     expect(poll('a', 'Done', [])).toBeUndefined();
     expect(poll('a', 'Changed')).toBeUndefined();
     expect(poll('b', 'Done')).toBeUndefined();
+
+    // Inherited media must survive subsequent pagination merges with an older page.
+    const textOnly = turn();
+    appendReply(textOnly, { id: 'a', seq: 2, content: 'Done' });
+    const polled = updateLiveHistory(live, textOnly);
+    const older = turn({ id: 'older', seq: 1 });
+    recordPrompt(older);
+    appendReply(older, { id: 'a', seq: 2, content: 'Done' });
+    expect(mergeTimelinePages([older], [polled])[0].replyPictures).toEqual(live.replyPictures);
+
+    // Explicit clear must not restore older pictures on pagination merge.
+    const clearedRow = turn();
+    appendReply(clearedRow, { id: 'a', seq: 2, content: 'Done', pictures: [] });
+    const cleared = updateLiveHistory(live, clearedRow);
+    expect(mergeTimelinePages([older], [cleared])[0].replyPictures).toBeUndefined();
+
+    // Enforce the 12-image gallery limit when inheriting across fragments.
+    const liveMany = turn({
+      replyMarkdown: 'Done',
+      replySource: { assistantMessageId: 'a', assistantMessageSeq: 2 },
+      replyPictures: Array.from({ length: 15 }, (_, i) => ({ src: `p${i}`, alt: `p${i}`, viewed: true })),
+    });
+    const polledMany = updateLiveHistory(liveMany, textOnly);
+    expect(polledMany.replyPictures).toHaveLength(12);
+    expect(mergeTimelinePages([older], [polledMany])[0].replyPictures).toHaveLength(12);
   });
 
   it('accepts a later unsequenced item only when its order is established by the same history', () => {

@@ -140,6 +140,22 @@ describe('chat attachments and identity', () => {
     expect(renderToStaticMarkup(createElement(RichMarkdown, { content: '', pictures: publishedPictures([sample]) }))).toContain('dc-gallery');
   });
 
+  it('finds linked image previews inside inline formatting containers while excluding link text and code blocks', () => {
+    const content = [
+      '**[Bold](https://example.org/bold.png)**',
+      '*[Italic](https://example.org/italic.png)*',
+      '~~[Strike](https://example.org/strike.png)~~',
+      '[https://example.org/display.png](https://example.org/page)',
+      '```txt\nhttps://example.org/code.png\n```',
+    ].join('\n\n');
+    const html = renderToStaticMarkup(createElement(RichMarkdown, { content, onZoomImage: () => {} }));
+    expect(html.match(/dcc-image-previews/g)).toHaveLength(3);
+    expect(html.match(/aria-expanded="false"/g)).toHaveLength(3);
+    expect(html).not.toContain('<img ');
+    expect(html).not.toContain('display.png"');
+    expect(html).not.toContain('code.png"');
+  });
+
   it('loads a scoped reference through CueMesh and rejects mismatched response IDs', async () => {
     const client = new CueMeshClient('http://localhost', 'http://localhost');
     const request = vi.fn().mockResolvedValueOnce(Response.json({ ...sample, id, mime_type: 'image/png' }))
