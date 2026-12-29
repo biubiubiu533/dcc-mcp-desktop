@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Check, Copy, Layers } from 'lucide-react';
+import { Check, Copy, Layers, Link2, RefreshCw } from 'lucide-react';
 import { extractCloudRelayNodePrefix, resolveCueMeshOrigin } from '../../../platform/platformAdapter';
 
 // This card describes the configured CueMesh endpoint, never a login link.
@@ -18,25 +18,44 @@ function artifactEndpoint(raw: string): string | null {
   }
 }
 
-export function MagpieMcpCard({ onOpenMagpie }: { onOpenMagpie?: () => void }) {
+export function MagpieMcpCard({
+  onOpenMagpie,
+  onBindLeadAgent,
+}: {
+  onOpenMagpie?: () => void;
+  onBindLeadAgent?: () => Promise<void>;
+}) {
   const endpoint = artifactEndpoint(resolveCueMeshOrigin());
   // Discard pending clipboard results and confirmations when connections change.
-  return <ArtifactSettings key={endpoint} endpoint={endpoint} onOpenMagpie={onOpenMagpie} />;
+  return <ArtifactSettings key={endpoint} endpoint={endpoint} onOpenMagpie={onOpenMagpie} onBindLeadAgent={onBindLeadAgent} />;
 }
 
 function ArtifactSettings({
   endpoint,
   onOpenMagpie,
+  onBindLeadAgent,
 }: {
   endpoint: string | null;
   onOpenMagpie?: () => void;
+  onBindLeadAgent?: () => Promise<void>;
 }) {
   const { t } = useTranslation();
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [binding, setBinding] = useState(false);
   const snippet = endpoint && JSON.stringify({
     mcpServers: { 'cuemesh-artifacts': { type: 'http', url: endpoint } },
   }, null, 2);
   const copied = status === 'copied';
+
+  const bindToLeadAgent = async () => {
+    if (!onBindLeadAgent) return;
+    setBinding(true);
+    try {
+      await onBindLeadAgent();
+    } finally {
+      setBinding(false);
+    }
+  };
 
   const copyConfig = async () => {
     if (!endpoint || !snippet) return;
@@ -70,6 +89,31 @@ function ArtifactSettings({
         </div>
       ) : <p role="status">{t('cueMeshArtifacts.invalid')}</p>}
       <p className="text-[var(--dcc-secondary)]">{t('cueMeshArtifacts.help')}</p>
+      {onBindLeadAgent && <div className="space-y-2 rounded-xl border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2 text-[12px] font-medium">
+            <Link2 size={14} aria-hidden="true" className="shrink-0 text-[var(--dcc-secondary)]" />
+            <span className="truncate">主 Agent 能力绑定</span>
+          </div>
+          <button
+            type="button"
+            disabled={!endpoint || binding}
+            onClick={() => void bindToLeadAgent()}
+            className="inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] hover:border-[var(--dcc-border-strong)] disabled:cursor-wait disabled:opacity-50"
+          >
+            {binding ? <RefreshCw size={12} className="animate-spin" aria-hidden="true" /> : <Link2 size={12} aria-hidden="true" />}
+            <span>{binding ? '绑定中…' : '绑定当前主 Agent'}</span>
+          </button>
+        </div>
+        <p className="text-[11px] leading-relaxed text-[var(--dcc-muted)]">
+          保存当前服务地址与主 Agent ID 的绑定元数据；不会自动授予文件、终端或外部网络权限。
+        </p>
+        <div className="flex flex-wrap gap-1.5 text-[10px] text-[var(--dcc-muted)]">
+          {['发布交互产物', '读取版本', '评论与评审', '资料空间索引'].map((capability) => (
+            <span key={capability} className="rounded-full border border-[var(--dcc-card-border)] px-2 py-0.5">{capability}</span>
+          ))}
+        </div>
+      </div>}
       {onOpenMagpie && (
         <a
           href="#magpie"

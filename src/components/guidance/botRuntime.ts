@@ -109,8 +109,10 @@ export async function readBotDirectory(signal: AbortSignal) {
 // Only a per-template catalog can authorize a model override. Global preferences,
 // a different session's ACP options and platform example lists are not substitutes.
 export async function readBotModels(choice: BotRuntime, signal: AbortSignal): Promise<ModelOptionItem[]> {
-  if (choice.status !== 'ready' || !choice.offersModels) return [];
+  if (choice.status !== 'ready') return [];
   const request = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+  // Only template-scoped authoritative reads may authorize model overrides.
+  // Do not fall back to the shared host catalog when a template returns empty.
   const rows = await cuemeshClient.listAgentModels(choice.templateId, request);
   request.throwIfAborted();
   const seen = new Set<string>();

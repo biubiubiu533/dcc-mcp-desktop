@@ -43,7 +43,7 @@ import {
 } from '../../../components/guidance/OnboardingChecklistCard';
 import { DESKTOP_OFFICIAL_DOWNLOAD_URL } from '../../../config/platformDownloads';
 import { getAvailableLocales } from '../../../i18n';
-import { detectPlatformCapabilities } from '../../../platform/platformAdapter';
+import { detectPlatformCapabilities, resolveCueMeshOrigin } from '../../../platform/platformAdapter';
 import { useGuidanceStore } from '../../../stores/useGuidanceStore';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import {
@@ -1002,7 +1002,19 @@ export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: ()
               </div>
               <DccMcpBindingCard />
               <StudioDiscoveryAndDeployCard />
-              <MagpieMcpCard onOpenMagpie={openMagpieTab} />
+              <MagpieMcpCard
+                onOpenMagpie={openMagpieTab}
+                onBindLeadAgent={async () => {
+                  const store = useWorkbenchStore.getState();
+                  const saved = await store.savePluginConfiguration('cuemesh-magpie-artifacts', {
+                    endpoint: resolveCueMeshOrigin().replace(/\/$/, '') + '/mcp',
+                    boundAgentIds: [store.leadAgentId],
+                  });
+                  if (saved) {
+                    store.showToast('已保存当前主 Agent 的 Magpie 绑定配置');
+                  }
+                }}
+              />
             </div>
           )}
 

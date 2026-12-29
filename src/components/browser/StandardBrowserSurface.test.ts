@@ -124,3 +124,92 @@ it('handles native embedded browser downloads and toolbar download requests clea
   await act(async () => { revealBtn.props.onClick(); });
   expect(browser.reveal).toHaveBeenCalledWith('C:/Users/demo/Downloads/GuideKit.zip');
 });
+
+it('shows a timeout alert after 10 seconds, supports reload, and clears on nav-state load completion', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', {
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+  });
+  try {
+    const createNodeMock = (el: React.ReactElement) =>
+      el.type === 'div'
+        ? { getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }) }
+        : null;
+    await act(async () => { tree = create(page('https://example.test/slow'), { createNodeMock }); });
+    expect(tree.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
+    expect(browser.sync).toHaveBeenLastCalledWith(expect.objectContaining({ visible: true }));
+
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    const alert = tree.root.findByProps({ role: 'alert' });
+    expect(browser.sync).toHaveBeenLastCalledWith(expect.objectContaining({ visible: false }));
+    const reloadBtn = alert.findByType('button');
+    expect(reloadBtn.children).toEqual(['重新加载']);
+
+    browser.action.mockClear();
+    await act(async () => { reloadBtn.props.onClick(); });
+    expect(browser.action).toHaveBeenCalledWith('reload');
+    expect(tree.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
+    expect(browser.sync).toHaveBeenLastCalledWith(expect.objectContaining({ visible: true }));
+
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    expect(tree.root.findAllByProps({ role: 'alert' })).toHaveLength(1);
+    expect(browser.sync).toHaveBeenLastCalledWith(expect.objectContaining({ visible: false }));
+
+    await act(async () => {
+      browser.events.get('embedded-browser://nav-state')!({
+        payload: {
+          location: 'https://example.test/slow',
+          canGoBack: false,
+          canGoForward: false,
+          loading: false,
+        },
+      });
+    });
+    expect(tree.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
+    expect(browser.sync).toHaveBeenLastCalledWith(expect.objectContaining({ visible: true }));
+
+    // Reload and finish early: timer must be cancelled so alert never appears.
+    await act(async () => { button('重新加载').props.onClick(); });
+    await act(async () => {
+      browser.events.get('embedded-browser://nav-state')!({
+        payload: {
+          location: 'https://example.test/slow',
+          canGoBack: false,
+          canGoForward: false,
+          loading: false,
+        },
+      });
+    });
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    expect(tree.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('does not time out when returning to an already-loaded retained native page', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', {
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+  });
+  browser.sync.mockResolvedValue(false);
+  try {
+    const createNodeMock = (el: React.ReactElement) =>
+      el.type === 'div'
+        ? { getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }) }
+        : null;
+    await act(async () => { tree = create(page('https://example.test/cached'), { createNodeMock }); });
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    expect(tree.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
+    expect(browser.sync).toHaveBeenLastCalledWith(expect.objectContaining({ visible: true }));
+  } finally {
+    browser.sync.mockReset();
+    vi.useRealTimers();
+  }
+});

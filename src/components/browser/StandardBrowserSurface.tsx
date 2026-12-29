@@ -118,6 +118,7 @@ export function StandardBrowserSurface({
   const [authStatus, setAuthStatus] = useState<BrowserAuthLiveStatus | null>(null);
   const [pickerActive, setPickerActive] = useState(false);
   const [pageLoading, setPageLoading] = useState(true);
+  const [pageLoadTimedOut, setPageLoadTimedOut] = useState(false);
   const [recentDownloads, setRecentDownloads] = useState<BrowserDownloadEventPayload[]>([]);
   const [activeDownloadBanner, setActiveDownloadBanner] =
     useState<BrowserDownloadEventPayload | null>(null);
@@ -187,6 +188,14 @@ export function StandardBrowserSurface({
   const themeRef = useRef(theme);
   themeRef.current = theme;
 
+  const loadTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearLoadTimeout = useCallback(() => {
+    if (loadTimeoutRef.current !== null) {
+      clearTimeout(loadTimeoutRef.current);
+      loadTimeoutRef.current = null;
+    }
+  }, []);
+
   // Hide native child WebView2 only when StandardBrowserSurface actually unmounts,
   // never on in-place URL navigation or theme toggles (which caused flicker & multi-second stalls).
   useEffect(() => {
@@ -209,6 +218,7 @@ export function StandardBrowserSurface({
     if (!isTauriRuntime()) return;
 
     let rafId = 0;
+    let cancelled = false;
     const syncBounds = () => {
       const el = containerRef.current;
       if (!el || !shouldMountNativeKernel) {
@@ -224,14 +234,22 @@ export function StandardBrowserSurface({
         return;
       }
       const rect = el.getBoundingClientRect();
-      void syncEmbeddedBrowser({
-        url: activeUrl,
-        x: Math.round(rect.left),
-        y: Math.round(rect.top),
-        width: Math.max(0, Math.round(rect.width)),
-        height: Math.max(0, Math.round(rect.height)),
-        visible: rect.width > 40 && rect.height > 40,
-        theme: themeRef.current,
+      void Promise.resolve(
+        syncEmbeddedBrowser({
+          url: activeUrl,
+          x: Math.round(rect.left),
+          y: Math.round(rect.top),
+          width: Math.max(0, Math.round(rect.width)),
+          height: Math.max(0, Math.round(rect.height)),
+          visible: !pageLoadTimedOut && rect.width > 40 && rect.height > 40,
+          theme: themeRef.current,
+        }),
+      ).then((nativeLoading) => {
+        if (!cancelled && nativeLoading === false) {
+          clearLoadTimeout();
+          setPageLoadTimedOut(false);
+          setPageLoading(false);
+        }
       });
     };
 
@@ -248,11 +266,12 @@ export function StandardBrowserSurface({
     if (containerRef.current) ro.observe(containerRef.current);
     window.addEventListener('resize', scheduleSync);
     return () => {
+      cancelled = true;
       if (rafId) window.cancelAnimationFrame(rafId);
       ro.disconnect();
       window.removeEventListener('resize', scheduleSync);
     };
-  }, [shouldMountNativeKernel, activeUrl, rightPaneCollapsed]);
+  }, [shouldMountNativeKernel, activeUrl, rightPaneCollapsed, pageLoadTimedOut, clearLoadTimeout]);
 
   // Sync live color scheme immediately when the user toggles Light / Dark theme.
   useEffect(() => {
@@ -314,10 +333,15 @@ export function StandardBrowserSurface({
 
   // Show loading shimmer + skeleton backdrop while navigating or mounting WebView2.
   useEffect(() => {
+    clearLoadTimeout();
     setPageLoading(true);
-    const fallback = window.setTimeout(() => setPageLoading(false), 3200);
-    return () => window.clearTimeout(fallback);
-  }, [activeUrl, reloadNonce]);
+    setPageLoadTimedOut(false);
+    loadTimeoutRef.current = setTimeout(() => {
+      loadTimeoutRef.current = null;
+      setPageLoadTimedOut(true);
+    }, 10_000);
+    return clearLoadTimeout;
+  }, [activeUrl, reloadNonce, clearLoadTimeout]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return undefined;
@@ -326,7 +350,13 @@ export function StandardBrowserSurface({
       'embedded-browser://nav-state',
       ({ payload }) => {
         if (!mounted) return;
-        if (typeof payload?.loading === 'boolean') setPageLoading(payload.loading);
+        if (typeof payload?.loading === 'boolean') {
+          setPageLoading(payload.loading);
+          if (!payload.loading) {
+            clearLoadTimeout();
+            setPageLoadTimedOut(false);
+          }
+        }
         const {location, canGoBack, canGoForward} = payload ?? {};
         if (typeof location === 'string' && /^https?:\/\//i.test(location)
             && typeof canGoBack === 'boolean' && typeof canGoForward === 'boolean') {
@@ -338,7 +368,7 @@ export function StandardBrowserSurface({
       mounted = false;
       void unlistenPromise.then((fn) => fn());
     };
-  }, []);
+  }, [clearLoadTimeout]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return undefined;
@@ -837,9 +867,9 @@ export function StandardBrowserSurface({
         className="relative min-h-0 flex-1 overflow-hidden bg-[var(--dcc-canvas)]"
       >
         {/* Matte Webpage Skeleton + Mascot Backdrop (shown while WebView2 cold-mounts or during occlusion) */}
-        {!isVideoUrl && !isImageUrl && (
+        {!isVideoUrl && !isImageUrl && pageLoading && !pageLoadTimedOut && (
           <div
-            aria-hidden={!pageLoading}
+            aria-hidden="true"
             className="pointer-events-none absolute inset-0 flex flex-col gap-4 bg-[var(--dcc-canvas)] p-6 select-none"
           >
             <div className="flex items-center gap-3">
@@ -861,6 +891,32 @@ export function StandardBrowserSurface({
               <div className="dcc-skeleton-bar h-[12px] w-full rounded" />
               <div className="dcc-skeleton-bar h-[12px] w-5/6 rounded" />
               <div className="dcc-skeleton-bar h-[12px] w-2/3 rounded" />
+            </div>
+          </div>
+        )}
+        {!isVideoUrl && !isImageUrl && pageLoading && pageLoadTimedOut && (
+          <div
+            role="alert"
+            className="absolute inset-0 z-20 flex items-center justify-center bg-[var(--dcc-canvas)]/95 p-6"
+          >
+            <div className="max-w-[420px] space-y-3 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-5 text-center shadow-lg">
+              <div className="text-[13px] font-medium text-[var(--dcc-text)]">
+                {t('browser.loadingTimeout', '网页加载时间较长')}
+              </div>
+              <p className="text-[11.5px] leading-relaxed text-[var(--dcc-secondary)]">
+                {t('browser.loadingTimeoutHint', '页面没有在预期时间内完成加载，可以重新加载或继续等待。')}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setPageLoadTimedOut(false);
+                  setPageLoading(true);
+                  handleReload();
+                }}
+                className="inline-flex h-8 items-center rounded-full bg-[var(--dcc-ink-btn)] px-3.5 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)]"
+              >
+                {t('browser.reload', '重新加载')}
+              </button>
             </div>
           </div>
         )}
@@ -896,7 +952,11 @@ export function StandardBrowserSurface({
                 key={`${activeUrl}-${reloadNonce}`}
                 src={standardFrameSrc}
                 title={tab.title}
-                onLoad={() => setPageLoading(false)}
+                onLoad={() => {
+                  clearLoadTimeout();
+                  setPageLoadTimedOut(false);
+                  setPageLoading(false);
+                }}
                 allow="autoplay; clipboard-read; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
                 className="relative z-10 h-full w-full border-0 bg-[var(--dcc-canvas)]"
               />

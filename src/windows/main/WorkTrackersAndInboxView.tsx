@@ -7,6 +7,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Trash2 } from 'lucide-react';
 import {
   WorkItemsWorkspace,
   type CreateWorkItemDraft,
@@ -23,6 +24,7 @@ import {
 import {
   commentOnIssue,
   createIssue,
+  deleteIssue,
   decidePolicyApproval,
   dispatchIssueAgent,
   dispatchTrackerItem,
@@ -202,13 +204,13 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
   }, [source, projectFilter, liveRosterRevision, leadAgentId]);
 
   const serverQuery = searchQuery.includes(':') ? searchQuery.trim() : undefined;
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async (): Promise<string | null> => {
     const current = ++request.current;
     setLoadError(false);
     setLoading(true);
     try {
       const fresh = await loadCollaborationData(serverQuery);
-      if (current !== request.current) return;
+      if (current !== request.current) return null;
       setData(fresh);
       setExternalItems([]);
       const extTrackers = fresh.sources.filter((t) => t.id !== 'local' && connected(t));
@@ -227,13 +229,16 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
       } else {
         setExternalItems([]);
       }
+      return null;
     } catch (err) {
-      if (current !== request.current) return;
+      if (current !== request.current) return null;
+      const message = err instanceof Error ? err.message : '加载工单与审批数据失败';
       setData(emptyCollaboration);
       setExternalItems([]);
       setSelectedIssueId(null);
       setLoadError(true);
-      if (!collaboration) showToast(err instanceof Error ? err.message : '加载工单与审批数据失败');
+      if (!collaboration) showToast(message);
+      return message;
     } finally {
       if (current === request.current) setLoading(false);
     }
@@ -388,6 +393,26 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
       showToast(`已更新 ${res.issue.key}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '更新工单失败');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDeleteItem = async (item: AgentWorkItem) => {
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function' &&
+        !window.confirm(`删除工单「${item.title}」？其子任务也会一起删除，外部平台记录不会被修改。`)) {
+      return;
+    }
+    setBusyKey(`delete:${item.id}`);
+    try {
+      const result = await deleteIssue(item.id);
+      setSelectedIssueId((current) => (current === item.id ? null : current));
+      setSyncPreview((current) => (current?.issueId === item.id ? null : current));
+      const reloadError = await loadAll();
+      const deletedMsg = result.count > 1 ? `已删除工单及 ${result.count - 1} 个子任务` : '已删除工单';
+      showToast(reloadError ? `${deletedMsg}，但刷新列表失败：${reloadError}` : deletedMsg);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '删除工单失败');
     } finally {
       setBusyKey(null);
     }
@@ -734,9 +759,10 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
           <button type="button" className="mx-4 h-8 shrink-0 self-start whitespace-nowrap text-sm text-[var(--dcc-link)]"
             onClick={() => setFocus(null)}>{ZH_WORK_TRACKER_LABELS.clearFilters}</button>
         )}
-        <WorkItemsWorkspace
-          key={source}
-          items={mappedItems}
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          <WorkItemsWorkspace
+            key={source}
+            items={mappedItems}
           prs={focus?.reviewId ? scoped.prs.filter((row) =>
             row.id === focus.reviewId && row.issueId === focus.issueId) : scoped.prs}
           projects={mappedProjects}
@@ -778,8 +804,22 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
           onAddComment={handleAddComment}
           onOpenUrl={(url) => openBrowserTab(url, 'External')}
           onImportExternal={handleImportExternal}
-          onDispatchExternal={handleDispatchExternal}
-        />
+            onDispatchExternal={handleDispatchExternal}
+          />
+          {selectedItem && (
+            <button
+              type="button"
+              data-testid="btn-delete-issue"
+              aria-label="删除工单"
+              title="删除工单"
+              disabled={busyKey === `delete:${selectedItem.id}`}
+              onClick={() => void handleDeleteItem(selectedItem)}
+              className="dcc-work-item-delete absolute right-12 top-2 z-40 inline-flex h-7 w-7 items-center justify-center rounded-md border border-[var(--dcc-failed)]/40 bg-[var(--dcc-card)] text-[var(--dcc-failed)] shadow-lg hover:bg-[var(--dcc-failed)]/10 disabled:cursor-wait disabled:opacity-50"
+            >
+              <Trash2 size={13} aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

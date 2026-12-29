@@ -1761,7 +1761,7 @@ export interface WorkbenchState {
   savePluginConfiguration: (
     pluginId: string,
     params: { endpoint?: string; secretValue?: string; boundAgentIds?: string[] },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 
   // Personal Agent Infinite Timeline, Shared Memory & Feed Actions
   syncPersonalTimeline: () => Promise<void>;
@@ -8140,9 +8140,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const updated = await cuemeshClient.configurePlugin(pluginId, params);
       const item = updated.find((p) => p.id === pluginId);
       set({ plugins: updated });
-      get().showToast(i18n.t('pluginsMarket.toastConfigured', { name: item?.name || pluginId }));
+      if (!item) {
+        get().showToast(
+          i18n.t('pluginsMarket.toastConfigureMissing', {
+            name: pluginId,
+            defaultValue: `Plugin "${pluginId}" was not found in the updated catalog.`,
+          }),
+        );
+        return false;
+      }
+      get().showToast(i18n.t('pluginsMarket.toastConfigured', { name: item.name || pluginId }));
+      return true;
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));
+      return false;
     }
   },
 
