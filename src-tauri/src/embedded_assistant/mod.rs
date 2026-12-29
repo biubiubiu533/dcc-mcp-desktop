@@ -23,10 +23,10 @@ mod preview_input;
 mod run_input;
 mod runtime;
 mod skill_reads;
-mod workbench;
-mod workbench_input;
 #[cfg(test)]
 mod tests;
+mod workbench;
+mod workbench_input;
 mod workspace;
 
 use std::collections::HashMap;
@@ -492,7 +492,10 @@ impl Assistant {
                 return Err(Failure::Conflict);
             }
             grant.retire_workbench();
-            grant.runtime.prepare(&grant.scope, self.grants.start_runtime).await?;
+            grant
+                .runtime
+                .prepare(&grant.scope, self.grants.start_runtime)
+                .await?;
         } else if grant.runtime.get().is_none() {
             let selection = match request.operation {
                 Operation::GetSnapshot => Some(payload::<Selection>(request.payload)?),
@@ -502,7 +505,9 @@ impl Assistant {
                 }
                 _ => return Err(Failure::ConversationUnavailable),
             };
-            return grant.linked_read(&request.operation, selection, &self.grants.workbench).await;
+            return grant
+                .linked_read(&request.operation, selection, &self.grants.workbench)
+                .await;
         }
         // Cancellation must remain available when the editor is closing.
         if request.operation == Operation::Dictation {
@@ -624,9 +629,10 @@ impl Assistant {
                 let cancel: Cancel = payload(request.payload)?;
                 runtime.cancel(&cancel.session_id, &cancel.run_key).await
             }
-            Operation::Bootstrap | Operation::Revoke | Operation::Dictation | Operation::WorkbenchInput => {
-                Err(Failure::InvalidRequest)
-            }
+            Operation::Bootstrap
+            | Operation::Revoke
+            | Operation::Dictation
+            | Operation::WorkbenchInput => Err(Failure::InvalidRequest),
         }?;
         request.operation.authorize_reply(&grant.scope)?;
         Ok(result)
