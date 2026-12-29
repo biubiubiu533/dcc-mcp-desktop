@@ -156,6 +156,7 @@ describe('Muse draft composer focus', () => {
     const input = view!.root.findByProps({ 'data-testid': 'composer-input' }).props;
     const file = new File(['text'], 'local.txt');
     const paste = (items: object[], text = '', types: string[] = []) => input.onPaste({
+      nativeEvent: { isTrusted: true },
       preventDefault: vi.fn(), clipboardData: { files: [], items, types, getData: () => text },
     });
     act(() => paste([{ kind: 'file', getAsFile: () => file }], 'caption'));
@@ -184,7 +185,7 @@ describe('Muse draft composer focus', () => {
     vi.spyOn(clipboard, 'readNativeClipboardFiles').mockResolvedValue({ files: [], rejected: ['Access denied'] });
     Object.assign(window, { __TAURI_INTERNALS__: {} });
     await act(async () => input.onPaste({
-      preventDefault: vi.fn(), clipboardData: {
+      nativeEvent: { isTrusted: true }, preventDefault: vi.fn(), clipboardData: {
         files: [], items: [], types: ['Files'], getData: () => 'C:/private/secret.exe',
       },
     }));
@@ -222,7 +223,7 @@ describe('Muse draft composer focus', () => {
     const input = view!.root.findByProps({ 'data-testid': 'composer-input' }).props;
     const preventDefault = vi.fn();
     await act(async () => input.onPaste({
-      preventDefault, clipboardData: {
+      nativeEvent: { isTrusted: true }, preventDefault, clipboardData: {
         files: [], items: [], types: ['Files'], getData: () => 'C:/safe/notes.txt',
       },
     }));
@@ -231,6 +232,77 @@ describe('Muse draft composer focus', () => {
     expect(attachNativeFilePaths).toHaveBeenCalledExactlyOnceWith([
       { name: 'notes.txt', path: 'C:/safe/notes.txt', sizeBytes: 5 },
     ]);
+  });
+
+  it('imports paste-owned entries in the linked workbench without touching the system clipboard', async () => {
+    const attachNativeFileList = vi.fn(), showToast = vi.fn();
+    const native = vi.spyOn(clipboard, 'readNativeClipboardFiles');
+    useWorkbenchStore.setState({ attachNativeFileList, showToast, composerText: 'Draft ' });
+    mountComposer(vi.fn());
+    const input = view!.root.findByProps({ 'data-testid': 'composer-input' }).props;
+    const shot = new File(['x'], 'shot.png'), note = new File(['y'], '剧本.txt');
+    const preventDefault = vi.fn();
+    await act(async () => input.onPaste({
+      preventDefault, nativeEvent: { isTrusted: true }, clipboardData: {
+        files: [], types: ['Files'], items: [
+          { kind: 'file', getAsFile: () => null, getAsFileSystemHandle: async () =>
+            ({ kind: 'file', getFile: async () => shot }) },
+          { kind: 'file', getAsFile: () => note },
+        ], getData: () => 'C:/private/shot.png\n说明',
+      },
+    }));
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(attachNativeFileList).toHaveBeenCalledExactlyOnceWith([shot, note]);
+    expect(native).not.toHaveBeenCalled();
+    expect(showToast).not.toHaveBeenCalled();
+    expect(useWorkbenchStore.getState().composerText).toBe('Draft 说明');
+  });
+
+  it('discards delayed files when a draft is replaced, including under the same thread id', async () => {
+    const attachNativeFileList = vi.fn(), showToast = vi.fn();
+    useWorkbenchStore.setState({ attachNativeFileList, showToast, composerText: 'Original' });
+    mountComposer(vi.fn());
+    const input = view!.root.findByProps({ 'data-testid': 'composer-input' }).props;
+    let finish!: (file: File) => void;
+    act(() => input.onPaste({
+      preventDefault: vi.fn(), clipboardData: {
+        files: [], types: ['Files'], getData: () => 'old caption', items: [{
+          kind: 'file', getAsFile: () => null, webkitGetAsEntry: () => ({
+            isFile: true, file(resolve: typeof finish) { finish = resolve; },
+          }),
+        }],
+      },
+    }));
+    await act(async () => {
+      const generation = useWorkbenchStore.getState().draftGeneration;
+      useWorkbenchStore.setState({ draftGeneration: generation + 1, composerText: 'Replaced' });
+      finish(new File(['x'], 'old.mov'));
+    });
+    expect(attachNativeFileList).not.toHaveBeenCalled();
+    expect(showToast).not.toHaveBeenCalled();
+    expect(useWorkbenchStore.getState().composerText).toBe('Replaced');
+  });
+
+  it('never exposes a raw file path when only a Files marker is available', async () => {
+    const native = vi.spyOn(clipboard, 'readNativeClipboardFiles');
+    const showToast = vi.fn();
+    useWorkbenchStore.setState({ showToast, composerText: 'Safe' });
+    mountComposer(vi.fn());
+    const input = view!.root.findByProps({ 'data-testid': 'composer-input' }).props;
+    const preventDefault = vi.fn();
+    const paste = (isTrusted: boolean) => input.onPaste({
+      preventDefault, nativeEvent: { isTrusted }, clipboardData: {
+        files: [], items: [], types: ['Files'], getData: () => 'C:/private/secret.txt',
+      },
+    });
+    act(() => paste(true));
+    Object.assign(window, { __TAURI_INTERNALS__: {} });
+    act(() => paste(false));
+    expect(native).not.toHaveBeenCalled();
+    expect(preventDefault).toHaveBeenCalledTimes(2);
+    expect(showToast).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(showToast.mock.calls)).not.toContain('secret');
+    expect(useWorkbenchStore.getState().composerText).toBe('Safe');
   });
 
   it('keeps picker popovers unclipped in the leading row and send in the trailing row', () => {
