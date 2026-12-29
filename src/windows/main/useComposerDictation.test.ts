@@ -165,6 +165,18 @@ describe('linked workbench dictation', () => {
     expect(state().composerText).toBe(cause === 'edit' ? 'Edited' : 'Draft');
     expect(state().composerVoiceMeta).toBeNull();
   });
+
+  it('reports native recognition errors and ignores stale errors after cancellation', async () => {
+    connect(['en-US']);
+    await listen();
+    const recording = options();
+    act(() => { recording.onError('permission_denied'); });
+    expect(dictation.error).toBeTruthy();
+    expect(state().voiceListening).toBe(false);
+    expect(state().composerText).toBe('Draft');
+    act(() => { recording.onError('unavailable'); });
+    expect(state().voiceListening).toBe(false);
+  });
 });
 
 describe('dictation while Muse assigns the new conversation ID', () => {
