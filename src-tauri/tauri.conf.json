@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "dragDropEnabled": false,
         "focus": false,
         "title": "DCC Buddy",
         "theme": "Dark",
@@ -127,6 +128,8 @@
         "installerHooks": "installer/hooks.nsh"
       },
       "wix": {
+        "fragmentPaths": ["installer/protocol.wxs"],
+        "componentGroupRefs": ["DccBuddyProtocol"],
         "bannerPath": "installer/wix-banner.bmp",
         "dialogImagePath": "installer/wix-dialog.bmp"
       }

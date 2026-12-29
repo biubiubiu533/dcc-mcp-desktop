@@ -54,6 +54,7 @@ import {
   type LiveCallPermission, type LiveCallRunOptionsSync, type LiveOptionState,
 } from './liveCallOptions';
 export type { LiveCallRunOptionsSync } from './liveCallOptions';
+import { dialModels, type DialModels, type ResumeModel } from './liveCallModels';
 import { describeLiveCallError } from '@dcc-mcp/live-call';
 import { isLiveCallActive, type LiveCallPhase, type LiveDccTarget } from '@dcc-mcp/live-call/types';
 import type { CallBinding } from '../lib/liveCallBinding';
@@ -127,6 +128,7 @@ type DisconnectReason =
 
 interface DialAttempt {
   controller: AbortController;
+  modelDefaults?: Pick<ResumeModel, 'configured' | 'composer'>;
   policy?: LiveCallPermission;
   options: StartCallOptions;
   previous: RetryContext | null;
@@ -141,6 +143,7 @@ interface DialAttempt {
 
 interface RetryContext {
   options: StartCallOptions;
+  resume?: ResumeModel;
   recovery: LiveStartRecovery;
   connection?: LiveCallConnection | string;
   callId: string | null;
@@ -252,15 +255,18 @@ function disconnect(reason: DisconnectReason, remoteClosed = false, message?: st
   const mediaIssue = isLiveCallMediaIssue(reason) ? reason : null;
   const state = useLiveCallStore.getState();
   const callId = activeCallId;
-  const { options, connected, agentId, previous, recovery } = attempt;
+  const { options, connected, agentId, previous, recovery, modelDefaults } = attempt;
   const connection = activeConnection ?? recovery.connection;
   const sessionId = state.activeSessionId ?? options.sessionId;
   const saved: StartCallOptions = {
     ...options, sessionId, agentId: agentId ?? options.agentId,
     ...(callId && {
-      model: state.activeModel, modelLabel: state.activeModelLabel,
-      effort: state.activeEffort, permissionMode: state.activePermissionMode,
-      voice: state.voice, voiceModel: state.voiceModel,
+      // A transport receipt describes the old connection, not an explicit
+      // voice preference. Read the current defaults again on a redial.
+      ...(options.callModels === undefined && {
+        model: state.activeModel, modelLabel: state.activeModelLabel, effort: state.activeEffort,
+      }),
+      permissionMode: state.activePermissionMode,
     }),
   };
   releaseCallMedia();
@@ -269,6 +275,9 @@ function disconnect(reason: DisconnectReason, remoteClosed = false, message?: st
     meta: { reason, remoteClosed },
   });
   const cleanup = callId && !remoteClosed ? cleanupRemote(callId, connection) : Promise.resolve(true);
+  const resume = callId && connected && modelDefaults && state.activeModel && !state.modelFeedback &&
+    options.sessionId === sessionId && options.agentId === agentId
+    ? { ...modelDefaults, model: state.activeModel } : undefined;
   if (!callId || remoteClosed) {
     logTelemetry({ category: 'live-call', action: 'live.cleanup', ok: true, meta: { outcome: 'local' } });
   }
@@ -276,7 +285,7 @@ function disconnect(reason: DisconnectReason, remoteClosed = false, message?: st
   // cleanup result separate from the media we just released.
   retry = !callId && previous
     ? { ...previous, connection: previous.connection ?? connection }
-    : { options: saved, connection, callId, cleanup, recovery };
+    : { options: saved, connection, callId, cleanup, recovery, resume };
   useLiveCallStore.setState({
     ...idleCall,
     phase: remoteClosed ? 'ended' : 'error',
@@ -334,18 +343,13 @@ function startElapsedTimer() {
   }, 1000);
 }
 
-export interface StartCallOptions {
+export interface StartCallOptions extends DialModels {
   resolvePolicy?: (sessionId: string | null, agentId?: string | null) => Promise<LiveCallPermission>;
   /** Explicit dials can never toggle a call already started by another entry. */
   binding?: CallBinding;
   sessionId?: string | null;
   agentId?: string | null;
   context?: string | null;
-  voice?: string | null;
-  voiceModel?: string | null;
-  model?: string | null;
-  modelLabel?: string | null;
-  effort?: string | null;
   permissionMode?: string | null;
   channelNotOpenMessage?: string;
 }
@@ -404,7 +408,7 @@ interface LiveCallStoreState extends LiveOptionState {
   activeAgentId: string | null;
   retrySessionId: string | null;
   mediaIssue: LiveCallMediaIssue | null;
-  retryCall: (options?: LiveCallRunOptionsSync) => Promise<void>;
+  retryCall: (options?: LiveCallRunOptionsSync & Pick<DialModels, 'callModels'>) => Promise<void>;
   dismissDisconnect: () => void;
   phase: LiveCallPhase;
   interruptStatus: LiveInterruptStatus;
@@ -423,6 +427,7 @@ interface LiveCallStoreState extends LiveOptionState {
   provider: string | null;
   voice: string | null;
   voiceModel: string | null;
+  voiceModelVerified: boolean;
   heard: string;
   caption: string;
   progressLabel: string;
@@ -835,6 +840,7 @@ const idleCall = {
   provider: null,
   voice: null,
   voiceModel: null,
+  voiceModelVerified: false,
   heard: '',
   caption: '',
   progressLabel: '',
@@ -1187,18 +1193,16 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           : new CueMeshLiveError('runtime_unreachable', 'Voice service is unavailable.', 0);
       });
       if (cancelled()) return;
-      const requestedModel =
-        options.model && options.model.trim() && options.model.trim().toLowerCase() !== 'default'
-          ? options.model.trim()
-          : null;
-      const effectiveModel = requestedModel || liveCfg?.execution_model?.trim() || null;
-      const requestedLabel =
-        effectiveModel && effectiveModel === requestedModel
-          ? options.modelLabel?.trim() || effectiveModel
-          : effectiveModel;
-      const effectiveEffort = options.effort?.trim() || liveCfg?.execution_effort?.trim() || null;
-      const effectiveVoice = options.voice?.trim() || liveCfg?.voice?.trim() || null;
-      const effectiveVoiceModel = options.voiceModel?.trim() || liveCfg?.voice_model?.trim() || null;
+      const {
+        model: effectiveModel, label: requestedLabel, effort: effectiveEffort,
+        voice: effectiveVoice, voiceModel: effectiveVoiceModel, configured, composer,
+      } = dialModels(options, liveCfg, previous?.resume);
+      owner.modelDefaults = { configured, composer };
+      // Omitting the model on the wire would still apply the account default.
+      if (options.callModels === null && configured) {
+        fail('start', false, [i18n.t('liveCall.model.unavailable'), i18n.t('voiceSettings.execModelFollow')].join(' '));
+        return;
+      }
 
       let previousCallId: string | undefined;
       if (previous?.callId && !(await previous.cleanup)) {
@@ -1312,6 +1316,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         provider: started.provider,
         voice: started.voice ?? null,
         voiceModel: started.voiceModel ?? null,
+        voiceModelVerified: !!started.voiceModel && started.voiceModelVerified === true,
         activeAgentId: owner.agentId ?? null,
         activeSessionId: started.sessionId,
         liveModelRevision: started.modelRevision ?? null,
