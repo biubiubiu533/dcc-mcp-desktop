@@ -7368,14 +7368,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
       // Resolve relative and ellipsis-truncated paths against the originating workspace root or exact workspace files.
       const relativeMedia = !normalizedReq.isEllipsisTruncated && isRelativeMediaPath(rawInput, { isDecodedPath });
+      const lookupMediaKind = !desktopHtml && !documentPreview
+        ? detectMediaKind(rawInput, { isDecodedPath }) ?? detectMediaKind(trimmed, { isDecodedPath })
+        : null;
       if (!desktopHtml && !documentPreview && (relativeMedia || normalizedReq.isEllipsisTruncated || !/^(?:[a-zA-Z]:\/|\/)/.test(trimmed))) {
         if (!origin.root && origin.session) {
+          if (lookupMediaKind) {
+            requestedMediaPath = trimmed;
+            requestedMediaKind = lookupMediaKind;
+            mediaRequestToken = ++nextMediaRequestToken;
+            latestMediaRequestByPath.set(requestedMediaPath, mediaRequestToken);
+          }
           try {
             // Session metadata is the authoritative workspace binding for native
             // CueMesh media. Recover it before rejecting a relative media link.
             const remote = await cuemeshClient.getSessionMeta(origin.session, AbortSignal.timeout(10_000));
             const current = mediaOrigin(get());
             if (
+              (mediaRequestToken && latestMediaRequestByPath.get(requestedMediaPath) !== mediaRequestToken) ||
               revision !== cuemeshClient.getConnectionRevision() ||
               current.id !== origin.id ||
               current.session !== origin.session ||
@@ -7408,6 +7418,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             // be read or the connection changed.
             const current = mediaOrigin(get());
             if (
+              (mediaRequestToken && latestMediaRequestByPath.get(requestedMediaPath) !== mediaRequestToken) ||
               revision !== cuemeshClient.getConnectionRevision() ||
               current.id !== origin.id ||
               current.session !== origin.session ||
@@ -7480,10 +7491,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
 
+      const previousMediaPath = requestedMediaPath;
+      const previousMediaToken = mediaRequestToken;
       requestedMediaPath = trimmed;
       requestedMediaKind = desktopHtml ? null :
         detectMediaKind(rawInput, { isDecodedPath }) ??
         detectMediaKind(trimmed, { isDecodedPath });
+      if (previousMediaToken && previousMediaPath !== requestedMediaPath) {
+        if (latestMediaRequestByPath.get(previousMediaPath) === previousMediaToken) {
+          latestMediaRequestByPath.delete(previousMediaPath);
+        }
+        mediaRequestToken = 0;
+      }
       if (requestedMediaKind && requestedMediaPath) {
         mediaRequestToken = ++nextMediaRequestToken;
         latestMediaRequestByPath.set(requestedMediaPath, mediaRequestToken);
@@ -8927,6 +8946,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               interrupted: !isLaneActive && !recovered && existing.interrupted,
               errorText: isLaneActive || recovered ? undefined : lt.errorText ?? existing.errorText,
               failedAtMs: isLaneActive || recovered ? undefined : existing.failedAtMs,
+              runReviewResolved:
+                isLaneActive ||
+                recovered ||
+                (lt.errorText !== undefined && lt.errorText !== existing.errorText)
+                  ? undefined
+                  : existing.runReviewResolved,
               dccRun: existing.dccRun,
               streaming: isLaneActive,
               thoughtDurationSec:

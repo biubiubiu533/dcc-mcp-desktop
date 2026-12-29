@@ -597,4 +597,75 @@ describe('chat relative media link routing to right pane', () => {
     await older;
     expect(useWorkbenchStore.getState().rightTabs).toEqual([recovered]);
   });
+
+  it('ignores a stale getSessionMeta lookup that finishes after a newer media open', async () => {
+    const resolvedPath = '/project/renders/clip.mp4';
+    const loaded = {
+      path: resolvedPath,
+      name: 'clip.mp4',
+      ext: '.mp4',
+      exists: true,
+      sizeBytes: 2000,
+      mediaKind: 'video' as const,
+      mediaUrl: 'http://localhost:7474/api/v1/files/stream?path=%2Fproject%2Frenders%2Fclip.mp4',
+      updatedAt: '',
+      content: '',
+      language: 'binary',
+    };
+    let resolveFirstMeta!: (meta: { id: string; project_dir: string }) => void;
+    let resolveSecondMeta!: (meta: { id: string; project_dir: string }) => void;
+    const firstMeta = new Promise<{ id: string; project_dir: string }>((resolve) => {
+      resolveFirstMeta = resolve;
+    });
+    const secondMeta = new Promise<{ id: string; project_dir: string }>((resolve) => {
+      resolveSecondMeta = resolve;
+    });
+
+    vi.spyOn(cuemeshClient, 'hasDistinctStudioBridge').mockReturnValue(true);
+    const metaSpy = vi
+      .spyOn(cuemeshClient, 'getSessionMeta')
+      .mockReturnValueOnce(firstMeta as never)
+      .mockReturnValueOnce(secondMeta as never);
+    const readSpy = vi
+      .spyOn(cuemeshClient, 'readWorkspaceFile')
+      .mockResolvedValueOnce(loaded)
+      .mockRejectedValueOnce(Object.assign(new Error('HTTP 503'), { status: 503 }));
+
+    useWorkbenchStore.setState({
+      activeThreadId: 'thread-meta-race',
+      activeAgentId: 'agent-1',
+      threads: [
+        {
+          id: 'thread-meta-race',
+          cuemeshSessionId: 'session-meta-race',
+          title: 'Meta race',
+          agentId: 'agent-1',
+          updatedAt: '',
+          running: false,
+          eventCursor: -1,
+          turns: [],
+        },
+      ],
+      draftWorktreePath: '',
+      draftProjectDir: '',
+      rightTabs: [],
+      activeRightTabId: '',
+    });
+
+    const older = useWorkbenchStore.getState().openFileInRightPane('renders/clip.mp4');
+    const newer = useWorkbenchStore.getState().openFileInRightPane('renders/clip.mp4');
+
+    resolveSecondMeta({ id: 'session-meta-race', project_dir: '/project' });
+    await newer;
+    const recovered = useWorkbenchStore.getState().rightTabs[0];
+    expect(recovered?.url).toBe(loaded.mediaUrl);
+    expect(recovered?.mediaError).toBeUndefined();
+
+    resolveFirstMeta({ id: 'session-meta-race', project_dir: '/project' });
+    await older;
+
+    expect(metaSpy).toHaveBeenCalledTimes(2);
+    expect(readSpy).toHaveBeenCalledTimes(1);
+    expect(useWorkbenchStore.getState().rightTabs).toEqual([recovered]);
+  });
 });
