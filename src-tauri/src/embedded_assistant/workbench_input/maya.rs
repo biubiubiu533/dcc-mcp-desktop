@@ -96,23 +96,55 @@ fn guarded_target<'a>(
     Ok(dag)
 }
 
-fn context(mut reply: Value, id: Uuid, pid: u32, tool: &str) -> Result<Value, Failure> {
+fn context(
+    mut reply: Value,
+    id: Uuid,
+    pid: u32,
+    tool: &str,
+    request_id: &str,
+    requires_proof: bool,
+) -> Result<Value, Failure> {
     let meta = &reply["_meta"]["dcc"];
-    let body = &reply["structuredContent"];
+    // A sidecar can return MCP structured content or the Gateway's REST
+    // envelope. Never mix a request ID, result or proof from different bodies.
+    let key = match (reply.get("structuredContent"), reply.get("output")) {
+        (Some(result), None)
+            if reply["isError"] == false
+                && result["request_id"] == request_id
+                && reply.get("request_id").is_none_or(|v| v == request_id) =>
+        {
+            "structuredContent"
+        }
+        (None, Some(result))
+            if reply["slug"] == tool
+                && reply["request_id"] == request_id
+                && result.get("request_id").is_none_or(|v| v == request_id)
+                && reply.get("isError").is_none_or(|v| v == false)
+                && (tool != SET || reply["validation_skipped"] == false) =>
+        {
+            "output"
+        }
+        _ => return Err(Failure::GatewayUnavailable),
+    };
+    let body = &reply[key];
     if meta["instance_id"] != json!(id)
         || meta["dcc_type"] != "maya"
         || meta.get("host_pid").is_some_and(|host| host != pid)
         || meta.get("backend_tool").is_some_and(|name| name != tool)
-        || reply["isError"] != false
+        || request_id.is_empty()
         || body["success"] != true
-        || !body["request_id"]
-            .as_str()
-            .is_some_and(|s| !s.trim().is_empty())
+        || !body["error"].is_null()
         || !body["context"].is_object()
     {
         return Err(Failure::GatewayUnavailable);
     }
-    Ok(reply["structuredContent"]["context"].take())
+    // Core puts effect verification beside context. An echo of the input
+    // or a successful dispatch is insufficient evidence of a selection.
+    let proof = &body["postcondition"];
+    if requires_proof && (proof["verified"] != true || proof["method"] != "selection_readback") {
+        return Err(Failure::Conflict);
+    }
+    Ok(reply[key]["context"].take())
 }
 
 fn unique_transform(list: &Value, name: &str, total: Option<u64>) -> bool {
@@ -187,22 +219,18 @@ impl<'a> Maya<'a> {
                 )
             }
         };
-        let reply = self.request(endpoint, body).await?;
-        if requires_proof {
-            // Core puts effect verification beside context. Never infer it
-            // from the requested name or from the setter's success alone.
-            let proof = &reply["structuredContent"]["postcondition"];
-            if proof["verified"] != true || proof["method"] != "selection_readback" {
-                return Err(Failure::Conflict);
-            }
-        }
+        let (reply, request_id) = self.request(endpoint, body).await?;
         match tool {
-            Some(tool) => context(reply, id, instance.pid, tool),
+            Some(tool) => context(reply, id, instance.pid, tool, &request_id, requires_proof),
             None => Ok(reply),
         }
     }
 
-    async fn request(&self, endpoint: &'static str, body: Value) -> Result<Value, Failure> {
+    async fn request(
+        &self,
+        endpoint: &'static str,
+        body: Value,
+    ) -> Result<(Value, String), Failure> {
         let scope = &self.grant.scope;
         let request_id = Uuid::new_v4().to_string();
         let request = self
@@ -235,7 +263,7 @@ impl<'a> Maya<'a> {
         }
         .await;
         self.frame.validate().await?;
-        reply
+        Ok((reply?, request_id))
     }
 
     pub(super) async fn require_tools(&self, selection: bool) -> Result<(), Failure> {
@@ -281,7 +309,7 @@ impl<'a> Maya<'a> {
         // Discover support before writing. A timeout or an invalid schema is
         // never grounds for retrying the operation without the scene guard.
         let id = self.grant.scope.instance.instance_id;
-        let description = self
+        let (description, _) = self
             .request(
                 "describe",
                 json!({

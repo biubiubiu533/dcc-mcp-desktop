@@ -252,7 +252,12 @@ impl Core {
         Json(result)
     }
 
-    async fn call(State(core): State<Arc<Self>>, Json(body): Json<Value>) -> Json<Value> {
+    async fn call(
+        State(core): State<Arc<Self>>,
+        headers: HeaderMap,
+        Json(body): Json<Value>,
+    ) -> Json<Value> {
+        let request_id = headers["x-request-id"].to_str().unwrap();
         let slug = body["tool_slug"].as_str().unwrap();
         let name = slug.strip_prefix(&format!("maya.{}.", core.id)).unwrap();
         let index = TOOLS.iter().position(|&tool| name == tool).unwrap();
@@ -314,7 +319,7 @@ impl Core {
         let mut reply = json!({
             "_meta":{"dcc":{"instance_id":id,"dcc_type":"maya"}},
             "isError":index == 2 && core.fault == "failed",
-            "structuredContent":{"success":true,"request_id":"host-receipt","context":context}
+            "structuredContent":{"success":true,"request_id":request_id,"context":context}
         });
         if index == 2 && core.fault.starts_with("guard_") {
             if core.fault == "guard_context_only" {
@@ -327,8 +332,37 @@ impl Core {
             "wrong_host" => reply["_meta"]["dcc"]["dcc_type"] = json!("blender"),
             "bad_pid" => reply["_meta"]["dcc"]["host_pid"] = json!(999),
             "no_receipt" => reply["structuredContent"]["request_id"] = Value::Null,
+            "guard_other_receipt" if index == 2 => {
+                reply["structuredContent"]["request_id"] = json!(Uuid::new_v4())
+            }
             "write_error" if index == 2 => reply["structuredContent"]["success"] = json!(false),
             _ => {}
+        }
+        if core.fault.starts_with("guard_rest") {
+            let mut result = reply["structuredContent"].take();
+            result.as_object_mut().unwrap().remove("request_id");
+            reply = json!({
+                "_meta": reply["_meta"], "request_id":request_id,
+                "validation_skipped": index == 0 || index == 3,
+                "slug":name, "output":result
+            });
+            if index == 2 {
+                match core.fault {
+                    "guard_rest_duplicate" => {
+                        reply["structuredContent"] = reply["output"].clone();
+                        reply["structuredContent"]["request_id"] = json!(request_id);
+                        reply["isError"] = json!(false);
+                    }
+                    "guard_rest_missing_proof" => reply["output"]["postcondition"] = Value::Null,
+                    "guard_rest_skipped" => reply["validation_skipped"] = json!(true),
+                    "guard_rest_wrong_tool" => reply["slug"] = json!(TOOLS[3]),
+                    "guard_rest_conflict" => reply["output"]["request_id"] = json!("another"),
+                    "guard_rest_wrong_request" => reply["request_id"] = json!(Uuid::new_v4()),
+                    "guard_rest_error" => reply["isError"] = json!(true),
+                    "guard_rest_failed" => reply["output"]["success"] = json!(false),
+                    _ => {}
+                }
+            }
         }
         Json(reply)
     }
@@ -405,6 +439,16 @@ async fn a_late_scene_skill_does_not_require_a_new_panel_or_an_automatic_retry()
 async fn scene_guard_is_negotiated_before_selection_and_never_downgraded_after_a_write() {
     for (fault, writes, ok) in [
         ("guard_verified", 1, true),
+        ("guard_other_receipt", 1, false),
+        ("guard_rest", 1, true),
+        ("guard_rest_duplicate", 1, false),
+        ("guard_rest_missing_proof", 1, false),
+        ("guard_rest_skipped", 1, false),
+        ("guard_rest_wrong_tool", 1, false),
+        ("guard_rest_conflict", 1, false),
+        ("guard_rest_wrong_request", 1, false),
+        ("guard_rest_error", 1, false),
+        ("guard_rest_failed", 1, false),
         ("guard_switched", 1, false),
         ("guard_alias", 1, false),
         ("guard_legacy_echo", 1, false),
