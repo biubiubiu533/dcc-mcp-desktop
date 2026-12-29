@@ -93,6 +93,23 @@ describe('standard follow-up delivery #341', () => {
     expect(store.getState().queuedPrompts).toEqual([]);
   });
 
+  it('requires one verified unresolved run before clearing the review card', async () => {
+    const client = (await import('../api/cuemeshClient')).cuemeshClient;
+    const currentOwner = { ...owner, connection: client.getConnectionRevision() };
+    const confirm = vi.spyOn(client, 'confirmRunReview').mockResolvedValue(undefined);
+    vi.spyOn(client, 'getUnresolvedRuns').mockResolvedValue([run.id]);
+    store.setState({
+      threads: [{ ...thread(), running: false, activeRunId: undefined, runReview: currentOwner,
+        turns: [{ ...inputTurn(), inputOwner: currentOwner, streaming: false, errorText: 'needs_reconciliation' }] }],
+    });
+
+    await store.getState().reviewRun('turn-341');
+
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(owner.sessionId, owner.agentId, run.id, expect.any(Function));
+    expect(store.getState().threads[0].runReview).toBeUndefined();
+    expect(store.getState().threads[0].turns[0].errorText).toBeUndefined();
+  });
+
   it('does not drain a queued follow-up after a failed predecessor', async () => {
     const client = (await import('../api/cuemeshClient')).cuemeshClient;
     vi.spyOn(client, 'startSessionRun').mockResolvedValue({ ...run, status: 'queued' });
