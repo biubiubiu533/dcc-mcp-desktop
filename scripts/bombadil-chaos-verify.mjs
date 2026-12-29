@@ -223,6 +223,7 @@ async function main() {
             role,
             kind,
             inModal: Boolean(modalRoot && modalRoot.contains(el)),
+            hasPopup: el.getAttribute('aria-haspopup') === 'dialog',
             testId: el.getAttribute('data-testid') || '',
             ariaLabel: el.getAttribute('aria-label') || '',
             title: el.getAttribute('title') || '',
@@ -449,9 +450,11 @@ async function main() {
     }
 
     let consecutiveModalSteps = 0;
+    let lastObservedHasModal = false;
 
     for (let step = 1; step <= opts.steps && (baselineOk || !opts.failFast); step += 1) {
       const discovered = await discoverInteractiveControls();
+      lastObservedHasModal = Boolean(discovered.hasModal);
       if (discovered.hasModal) {
         coverage.modalsEncountered += 1;
         consecutiveModalSteps += 1;
@@ -464,12 +467,13 @@ async function main() {
 
       let actionDesc = '';
       const roll = rng();
-      const { needsInput, forceShortcut } = computeCoverageSchedule({
+      const { needsInput, needsModal, forceShortcut, forceModal } = computeCoverageSchedule({
         steps: opts.steps,
         step,
         coverageGuided: opts.coverageGuided,
         inputsFuzzed: coverage.uniqueInputsFuzzed.size,
         shortcutsDispatched: coverage.shortcutsDispatched,
+        modalsEncountered: coverage.modalsEncountered,
       });
       const inputChoice = needsInput && step >= 6 && !forceShortcut
         ? selectNextChaosTarget(
@@ -479,9 +483,17 @@ async function main() {
             contextTag,
           )
         : null;
+      const modalChoice = needsModal && !discovered.hasModal && (forceModal || step >= 10) && !forceShortcut
+        ? selectNextChaosTarget(
+            discovered.controls.filter((c) => c.hasPopup),
+            visitCounts,
+            rng,
+            contextTag,
+          )
+        : null;
       // In the commit-derived lane, reserve bounded slots for unvisited
       // viewports so responsive exploration cannot be starved by chance.
-      const unvisitedViewports = opts.coverageGuided && opts.resize && !forceShortcut && step % 6 === 0
+      const unvisitedViewports = opts.coverageGuided && opts.resize && !forceShortcut && !forceModal && step % 6 === 0
         ? CHAOS_VIEWPORTS.filter((vp) => !coverage.viewports.has(vp.id))
         : [];
       const uncoveredVp = unvisitedViewports[Math.floor(roll * unvisitedViewports.length)];
@@ -508,10 +520,17 @@ async function main() {
       }
       // If random actions have not left the initial rail, schedule a supported
       // navigation shortcut instead of accepting an under-covered run.
-      else if (opts.coverageGuided && !discovered.hasModal && step >= 8 && step % 5 === 0 && coverage.railViews.size < 2) {
+      else if (opts.coverageGuided && !discovered.hasModal && !(forceModal && modalChoice) && step >= 8 && step % 5 === 0 && coverage.railViews.size < 2) {
         await dispatchKey(',', 'Comma', 2);
         coverage.shortcutsDispatched += 1;
         actionDesc = 'key(Ctrl+,:explore-rail)';
+      }
+      // Reserve a guided slot for opening a safe dialog trigger before shortcut
+      // forcing consumes the remaining budget.
+      else if (modalChoice) {
+        visitCounts.set(modalChoice.key, (visitCounts.get(modalChoice.key) ?? 0) + 1);
+        coverage.uniqueControlsClicked.add(modalChoice.key);
+        actionDesc = await executeControlAction(modalChoice.item, step);
       }
       // Reserve a single guided slot for fuzzing an input when none has been visited yet.
       else if (inputChoice) {
@@ -550,6 +569,13 @@ async function main() {
       const stepOk = await checkState(step, actionDesc);
       console.error(`[chaos] ${step}/${opts.steps} ${stepOk ? 'ok' : 'FAIL'} ${activeViewport.id} ${actionDesc}`);
       if (!stepOk && opts.failFast) break;
+    }
+
+    if (!lastObservedHasModal && (baselineOk || !opts.failFast)) {
+      const finalDiscovered = await discoverInteractiveControls();
+      if (finalDiscovered.hasModal) {
+        coverage.modalsEncountered += 1;
+      }
     }
 
     const coverageSummary = {

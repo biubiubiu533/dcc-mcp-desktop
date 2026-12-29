@@ -183,20 +183,26 @@ export function computeCoverageSchedule({
   coverageGuided = false,
   inputsFuzzed = 0,
   shortcutsDispatched = 0,
+  modalsEncountered = 0,
 }) {
   const minimumShortcuts = steps >= 20 ? Math.min(5, Math.max(3, Math.floor(steps / 10))) : 0;
   const remainingSteps = steps - step + 1;
   const needsInput = Boolean(coverageGuided && steps >= 20 && inputsFuzzed < 1);
+  const needsModal = Boolean(coverageGuided && steps >= 20 && modalsEncountered < 1);
   const shortcutDeficit = coverageGuided && steps >= 20
     ? Math.max(0, minimumShortcuts - shortcutsDispatched)
     : 0;
-  const forceShortcut = shortcutDeficit > 0 && remainingSteps <= shortcutDeficit + (needsInput ? 1 : 0);
+  const reserveForInput = needsInput ? 1 : 0;
+  const forceShortcut = shortcutDeficit > 0 && remainingSteps <= shortcutDeficit;
+  const forceModal = needsModal && !forceShortcut && remainingSteps <= shortcutDeficit + reserveForInput + 2;
   return {
     minimumShortcuts,
     remainingSteps,
     needsInput,
+    needsModal,
     shortcutDeficit,
     forceShortcut,
+    forceModal,
   };
 }
 
