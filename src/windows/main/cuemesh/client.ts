@@ -36,6 +36,12 @@ export interface DccAssignmentSource extends DccReadScope {
 
 export interface AgentRuntime {
   agent_id: string;
+  capabilities?: {
+    reference_images?: boolean;
+    max_reference_images?: number;
+    max_reference_image_bytes?: number;
+    max_attachments?: number;
+  };
   entrypoints: Record<string, RuntimeEntrypoint>;
   runtime_provider?: RuntimeProvider | null;
   runtime_contract?: RuntimeProvider | null;

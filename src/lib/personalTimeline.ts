@@ -67,6 +67,7 @@ export function timelineInputs(previous: TimelineTurn, next: TimelineTurn) {
       userPictures: previous.userPictures, referenceImageIds: previous.referenceImageIds,
       fileRefs: previous.fileRefs, imageRefs: previous.imageRefs, inputOwner: previous.inputOwner,
       dccRefs: previous.dccRefs, feedRefs: previous.feedRefs, skillChips: previous.skillChips,
+      scopedSkills: previous.scopedSkills, requiresSkillReselection: previous.requiresSkillReselection,
       threadRefs: previous.threadRefs, quotedText: previous.quotedText,
     };
   }
@@ -88,6 +89,8 @@ export function timelineInputs(previous: TimelineTurn, next: TimelineTurn) {
     }),
     inputOwner: samePrompt ? previous.inputOwner ?? next.inputOwner : next.inputOwner,
     dccRefs: next.dccRefs, feedRefs: next.feedRefs, skillChips: next.skillChips,
+    scopedSkills: samePrompt ? previous.scopedSkills ?? next.scopedSkills : next.scopedSkills,
+    requiresSkillReselection: samePrompt && previous.scopedSkills?.length ? false : next.requiresSkillReselection,
     threadRefs: samePrompt ? previous.threadRefs : undefined,
     quotedText: samePrompt ? previous.quotedText : undefined,
   };
@@ -188,6 +191,7 @@ function join(previous: TimelineTurn, next: TimelineTurn): TimelineTurn {
       source: previous.source ?? next.source, userPictures: previous.userPictures,
       referenceImageIds: previous.referenceImageIds, dccRefs: previous.dccRefs,
       feedRefs: previous.feedRefs, skillChips: previous.skillChips,
+      scopedSkills: previous.scopedSkills, requiresSkillReselection: previous.requiresSkillReselection,
       imageRefs: previous.imageRefs, fileRefs: previous.fileRefs,
     });
   }

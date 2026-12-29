@@ -220,6 +220,11 @@ jobs:
           else
             vx node scripts/ci/check-version.mjs "$TAG"
           fi
+      - name: Stage the pinned Assistant ZIP for Windows installers
+        if: runner.os == 'Windows'
+        env:
+          GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN || github.token }}
+        run: vx python -B scripts/packaging/windows_assistant.py --from-ci
       - name: Build signed Tauri bundles
         shell: bash
         env:
@@ -239,12 +244,24 @@ jobs:
           if [[ -z "${APPLE_SIGNING_IDENTITY:-}" ]]; then
             unset APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
           fi
-          vx just desktop-bundle ${{ matrix.platform }} ${{ matrix.bundles }}
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            vx just desktop-smoke ${{ matrix.platform }}
+            vx node node_modules/@tauri-apps/cli/tauri.js bundle --target ${{ matrix.platform }} \
+              --bundles ${{ matrix.bundles }} --config src-tauri/tauri.windows-release.conf.json
+          else
+            vx just desktop-bundle ${{ matrix.platform }} ${{ matrix.bundles }}
+          fi
       - name: Start all pinned sidecars on the target OS
         if: matrix.platform != 'x86_64-apple-darwin'
         run: vx node scripts/ci/smoke-sidecars.mjs ${{ matrix.platform }}
       - name: Verify bundle outputs & updater signatures
         run: vx just verify-bundle ${{ matrix.validation }} ${{ matrix.platform }}
+      - name: Verify the embedded Assistant ZIP in NSIS and MSI
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          vx python -B scripts/packaging/windows_assistant.py --verify-bundles \
+            "${CARGO_TARGET_DIR:-src-tauri/target}/${{ matrix.platform }}/release/bundle"
       - name: Verify macOS Developer ID signature and Gatekeeper acceptance
         if: runner.os == 'macOS'
         env:

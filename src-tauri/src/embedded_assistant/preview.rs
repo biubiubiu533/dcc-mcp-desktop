@@ -10,7 +10,7 @@ use std::{
 
 use super::preview_activity::PendingTurn;
 use super::preview_assets::{mime, PreviewAssets};
-use super::preview_input::{InputScope, WebInput};
+use super::preview_input::{current_session, InputScope, ModelScope, WebInput, WorkbenchInput};
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -33,7 +33,7 @@ const TYPE_ENV: &str = "DCC_BUDDY_ASSISTANT_PREVIEW_DCC_TYPE";
 const INSTANCE_ENV: &str = "DCC_BUDDY_ASSISTANT_PREVIEW_INSTANCE_ID";
 const PID_ENV: &str = "DCC_BUDDY_ASSISTANT_PREVIEW_PID";
 const MAX_RPC_BYTES: usize = super::composer::MAX_COMPOSER_REQUEST;
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; frame-src http://127.0.0.1:*";
 type ProtocolResponse = Response<Vec<u8>>;
 
 pub fn register(builder: Builder<Wry>) -> Builder<Wry> {
@@ -99,11 +99,13 @@ fn open_window(
     instance
         .validate()
         .map_err(|_| "Invalid preview DCC identity".to_string())?;
-    let assets = PreviewAssets::open(path)?;
+    let snapshot = PreviewAssets::open_snapshot(path)?;
+    drop(snapshot.zip);
     let preview = Arc::new(Preview {
         instance,
         assistant,
-        assets,
+        assets: snapshot.assets,
+        web_sha256: snapshot.sha256,
         closed: AtomicBool::new(false),
         session: Mutex::new(PreviewSession::default()),
     });
@@ -112,6 +114,7 @@ fn open_window(
         return Err("The preview window has already been configured".into());
     }
     let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::CustomProtocol(url))
+        .disable_drag_drop_handler()
         .use_https_scheme(true)
         .devtools(false)
         .title("DCC Buddy Preview")
@@ -181,6 +184,7 @@ struct Preview {
     instance: Instance,
     assistant: Arc<Assistant>,
     assets: PreviewAssets,
+    web_sha256: String,
     closed: AtomicBool,
     session: Mutex<PreviewSession>,
 }
@@ -191,7 +195,18 @@ struct PreviewSession {
     selected: Option<String>,
     pending: Option<PendingTurn>,
     input: Option<InputScope>,
+    models: Option<ModelScope>,
     idle_cursor: Option<(String, i64)>,
+}
+
+impl PreviewSession {
+    fn headers(&self) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        if let Some(authorization) = &self.authorization {
+            headers.insert(header::AUTHORIZATION, authorization.clone());
+        }
+        headers
+    }
 }
 
 #[derive(Deserialize)]
@@ -211,8 +226,12 @@ struct ProgressRead {
     deny_unknown_fields
 )]
 enum Intent {
+    SelectModel(super::model_options::Selection),
     PostRunInput {
         request: WebInput,
+    },
+    WorkbenchInput {
+        request: WorkbenchInput,
     },
     Dictation {
         action: String,
@@ -295,14 +314,53 @@ impl Preview {
                 Err(_) => Err(Failure::InvalidRequest),
             },
             "/dispatch" => match serde_json::from_slice(request.body()) {
+                Ok(intent @ Intent::WorkbenchInput { .. }) => {
+                    if super::single_header(request.headers(), header::ORIGIN) != Some(ORIGIN) {
+                        return response(StatusCode::FORBIDDEN, "text/plain", Vec::new());
+                    }
+                    if session.selected.is_some() || session.pending.is_some() {
+                        return json_response(
+                            StatusCode::CONFLICT,
+                            json!({"error":preview_error(Failure::Conflict)}),
+                        );
+                    }
+                    // The picker can stay open for minutes. Let close, revoke and
+                    // a portable-session transition proceed while native input waits.
+                    let mut sender = PreviewSession {
+                        authorization: session.authorization.clone(),
+                        ..Default::default()
+                    };
+                    drop(session);
+                    let result = self.dispatch(&mut sender, intent).await;
+                    let frame = self
+                        .bound_grant(&sender)
+                        .ok()
+                        .and_then(|g| g.workbench_frame());
+                    session = self.session.lock().await;
+                    if session.authorization != sender.authorization
+                        || session.selected.is_some()
+                        || session.pending.is_some()
+                        || (result.is_ok() && !frame.is_some_and(|current| current.current()))
+                    {
+                        return json_response(
+                            StatusCode::CONFLICT,
+                            json!({"error":preview_error(Failure::Conflict)}),
+                        );
+                    }
+                    result
+                }
                 Ok(intent) => self.dispatch(&mut session, intent).await,
                 Err(_) => Err(Failure::InvalidRequest),
             },
             _ => return response(StatusCode::NOT_FOUND, "text/plain", Vec::new()),
         };
+        if self.closed.load(Ordering::Acquire) {
+            return response(StatusCode::GONE, "text/plain", Vec::new());
+        }
         match result {
             Ok(data) => json_response(StatusCode::OK, data),
             Err(error) => {
+                session.models = None;
                 if matches!(error, Failure::Unauthorized | Failure::Expired) {
                     *session = PreviewSession::default();
                 }
@@ -332,19 +390,22 @@ impl Preview {
         .into_bytes()
     }
 
+    fn bound_grant(&self, session: &PreviewSession) -> Result<Arc<super::Grant>, Failure> {
+        let headers = session.headers();
+        self.assistant
+            .grants
+            .get(super::bearer_grant(&headers)?, &self.instance)
+    }
+
     async fn call(
         &self,
         session: &PreviewSession,
         operation: Operation,
         payload: Value,
     ) -> Result<Value, Failure> {
-        let mut headers = HeaderMap::new();
-        if let Some(authorization) = &session.authorization {
-            headers.insert(header::AUTHORIZATION, authorization.clone());
-        }
         Arc::clone(&self.assistant)
             .dispatch(
-                headers,
+                session.headers(),
                 Envelope {
                     version: VERSION,
                     instance: self.instance.clone(),
@@ -356,6 +417,7 @@ impl Preview {
     }
 
     async fn connect(&self, session: &mut PreviewSession) -> Result<Value, Failure> {
+        session.models = None;
         if session.authorization.is_some() {
             // Validate the retained grant before reporting success. A stale
             // grant must not clear a visible read failure; preserve it so a
@@ -376,8 +438,9 @@ impl Preview {
     }
 
     async fn read(&self, session: &mut PreviewSession) -> Result<Value, Failure> {
-        // Only a successful full snapshot may re-enable follow-ups.
+        // Only a successful full snapshot may re-enable follow-ups and model changes.
         session.input = None;
+        session.models = None;
         let instance_id = self.instance.instance_id;
         if session.authorization.is_none() {
             return Ok(json!({"instanceId": instance_id, "connected": false,
@@ -391,7 +454,11 @@ impl Preview {
             )
             .await?;
         let run = &snapshot["runs"][0];
-        if !run.is_null() && run["sessionId"] != snapshot["sessionId"] {
+        let selected = current_session(session.selected.as_deref(), &snapshot);
+        if selected != session.selected.as_deref()
+            || (selected.is_none() && !snapshot["sessionId"].is_null())
+            || (!run.is_null() && run["sessionId"] != snapshot["sessionId"])
+        {
             return Err(Failure::ConversationUnavailable);
         }
         let active = matches!(
@@ -407,12 +474,22 @@ impl Preview {
             "messages": snapshot["messages"],
             "composer": snapshot["composer"],
             "workspace": snapshot["workspace"],
-            "dictation": snapshot["dictation"],
             "preferences": snapshot["preferences"],
+            "workbench": snapshot["workbench"],
             "canCreate": !active,
             "canSend": session.selected.is_some() && !active,
             "canCancel": active && run["status"] != "cancel_requested",
         });
+        if selected.is_some() {
+            if let Some(capability) = snapshot.get("dictation") {
+                view["dictation"] = capability.clone();
+            }
+            if snapshot.get("modelSelection").is_some() {
+                let grant = self.bound_grant(session)?;
+                session.models = ModelScope::project(&grant.scope, selected, &snapshot, &mut view)
+                    .filter(|_| !grant.dictation.busy());
+            }
+        }
         if !active {
             session.idle_cursor = session.selected.clone().zip(snapshot["after"].as_i64());
             let previous = session.pending.take();
@@ -470,6 +547,7 @@ impl Preview {
         query: ProgressRead,
     ) -> Result<Value, Failure> {
         session.input = None;
+        session.models = None;
         self.require_selected(session, &query.session_id)?;
         let Some(turn) = session
             .pending
@@ -506,7 +584,29 @@ impl Preview {
             return Err(Failure::Unauthorized);
         }
         let input = session.input.take();
+        let models = session.models.take();
         match intent {
+            Intent::WorkbenchInput { request } => {
+                let payload = request.payload(
+                    session.selected.as_deref(),
+                    session.pending.is_some(),
+                    &self.web_sha256,
+                )?;
+                return self.call(session, Operation::WorkbenchInput, payload).await;
+            }
+            Intent::SelectModel(selection) => {
+                self.require_selected(session, &selection.session_id)?;
+                if session.pending.is_some() {
+                    return Err(Failure::Conflict);
+                }
+                let grant = self.bound_grant(session)?;
+                let payload = models.ok_or(Failure::Conflict)?.payload(
+                    &grant.scope,
+                    session.selected.as_deref(),
+                    selection,
+                )?;
+                self.call(session, Operation::SelectModel, payload).await?;
+            }
             Intent::PostRunInput { request } => {
                 let payload = input
                     .ok_or(Failure::Conflict)?
@@ -735,7 +835,23 @@ connect.addEventListener('click', connectLocal);
 void connectLocal();
 
 const dispose = mountHostAssistant(root, root.dataset.instanceId, {
+  selectModel: (sessionId, modelId, expectedModelId) =>
+    request('/dispatch', {type: 'selectModel', sessionId, modelId, expectedModelId}),
   postRunInput: input => request('/dispatch', {type: 'postRunInput', request: input}),
+  workbenchInput: wire => {
+    // The pinned parent validates message origin, source and frame identity.
+    // Only the two interactive operations consume an active user gesture.
+    if (window.top !== window) throw new Error('Top-level preview required');
+    if (wire?.action === 'pickFolder' || wire?.action === 'start') {
+      const frame = document.activeElement;
+      if (!(frame instanceof HTMLIFrameElement) || !document.hasFocus() ||
+          document.visibilityState !== 'visible' || navigator.userActivation?.isActive !== true ||
+          new URL(frame.src).origin !== 'http://127.0.0.1:' + wire.port) {
+        throw new Error('Activate the linked workbench first');
+      }
+    }
+    return request('/dispatch', {type: 'workbenchInput', request: wire});
+  },
   dictation: async intent => {
     if (intent?.type !== 'dictation') throw new Error('Invalid dictation request');
     return request('/dispatch', intent);
@@ -756,6 +872,8 @@ const dispose = mountHostAssistant(root, root.dataset.instanceId, {
     }
   },
   async dispatch(intent) {
+    if (intent?.type === 'workbenchInput') throw new Error('Use the linked workbench input');
+    if (intent?.type === 'selectModel') throw new Error('Use the session model selector');
     await request('/dispatch', intent);
   },
 }, { surface: root.dataset.surface });
@@ -798,6 +916,70 @@ mod tests {
     }
 
     #[test]
+    fn model_intent_accepts_only_the_three_conversation_fields() {
+        let request = json!({"type":"selectModel","sessionId":"s",
+            "modelId":"hy-eval/hy4-flash","expectedModelId":"@default"});
+        assert!(matches!(
+            serde_json::from_value::<Intent>(request.clone()),
+            Ok(Intent::SelectModel(_))
+        ));
+        for key in [
+            "instanceId",
+            "pid",
+            "dccType",
+            "grant",
+            "agentId",
+            "provider",
+            "global",
+            "method",
+            "path",
+            "request",
+            "options",
+        ] {
+            let mut extra = request.clone();
+            extra[key] = json!("other");
+            assert!(serde_json::from_value::<Intent>(extra).is_err(), "{key}");
+        }
+        for key in ["sessionId", "modelId", "expectedModelId"] {
+            let mut missing = request.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert!(serde_json::from_value::<Intent>(missing).is_err());
+        }
+    }
+
+    #[test]
+    fn workbench_relay_only_accepts_the_pinned_empty_preview() {
+        let sha = "a".repeat(64);
+        let wire = json!({"version":1,"action":"capabilities","frameId":Uuid::new_v4(),
+            "port":41990,"webSha256":sha});
+        let envelope = json!({"type":"workbenchInput","request":wire});
+        let input = || {
+            let Intent::WorkbenchInput { request } =
+                serde_json::from_value::<Intent>(envelope.clone()).unwrap()
+            else {
+                panic!("unexpected preview operation");
+            };
+            request
+        };
+        assert_eq!(input().payload(None, false, &sha).unwrap(), wire);
+        assert!(input().payload(Some("selected"), false, &sha).is_err());
+        assert!(input().payload(None, true, &sha).is_err());
+        assert!(input().payload(None, false, &"b".repeat(64)).is_err());
+        for key in ["grant", "sessionId", "path", "invoke", "url"] {
+            let mut extra = envelope.clone();
+            extra[key] = json!("forbidden");
+            assert!(serde_json::from_value::<Intent>(extra).is_err());
+            let mut extra = envelope.clone();
+            extra["request"][key] = Value::Null;
+            assert!(serde_json::from_value::<Intent>(extra).is_err());
+        }
+        assert!(MOUNT.contains("workbenchInput: wire =>"));
+        assert!(MOUNT.contains("{type: 'workbenchInput', request: wire}"));
+        assert!(MOUNT.contains("navigator.userActivation?.isActive"));
+        assert!(MOUNT.contains("document.hasFocus()"));
+    }
+
+    #[test]
     fn preview_rejects_wrong_origins_and_unscoped_intents() {
         let mut request = local_request(Method::POST, "/dispatch", json!({}));
         assert!(preview_uri(request.uri()));
@@ -831,10 +1013,11 @@ mod tests {
             "test-grant".into(),
             Arc::new(Grant {
                 dictation: Default::default(),
+                workbench_input: Default::default(),
                 peer: Default::default(),
                 progress: Default::default(),
                 scope,
-                runtime: Mutex::new(runtime),
+                runtime: Mutex::new(runtime).into(),
                 expires_at: String::new(),
             }),
         );
@@ -847,6 +1030,7 @@ mod tests {
             }),
             instance,
             assets: PreviewAssets::default(),
+            web_sha256: String::new(),
             closed: AtomicBool::new(false),
             session: Mutex::new(PreviewSession {
                 authorization: Some("Bearer test-grant".parse().unwrap()),
@@ -994,10 +1178,11 @@ mod tests {
             });
             let grant = Arc::new(Grant {
                 dictation: Default::default(),
+                workbench_input: Default::default(),
                 peer: Default::default(),
                 progress: Default::default(),
                 scope,
-                runtime: Mutex::new(runtime),
+                runtime: Mutex::new(runtime).into(),
                 expires_at: String::new(),
             });
             let credential = "native-test-credential";
@@ -1014,6 +1199,7 @@ mod tests {
                 assistant,
                 instance,
                 assets: assets.unwrap_or_default(),
+                web_sha256: String::new(),
                 closed: AtomicBool::new(false),
                 session: Mutex::new(PreviewSession {
                     authorization: Some(
@@ -1041,6 +1227,12 @@ mod tests {
             assert!(document.contains("data-surface=\"maya\""));
             assert!(MOUNT.contains("surface: root.dataset.surface"));
             assert!(MOUNT.contains("postRunInput:"));
+            assert!(MOUNT.contains("selectModel: (sessionId, modelId, expectedModelId)"));
+            let initial = read(Method::POST, "/read", json!({})).await;
+            let initial: Value = serde_json::from_slice(initial.body()).unwrap();
+            assert_eq!(initial["connected"], true);
+            assert!(initial.get("modelSelection").is_none());
+            assert!(initial.get("dictation").is_none());
             let denied = read(
                 Method::POST,
                 "/dispatch",
@@ -1085,6 +1277,59 @@ mod tests {
             assert_eq!(view["instanceId"], json!(id));
             assert_eq!(view["canSend"], true);
             assert!(!view.to_string().contains(credential));
+            assert_eq!(
+                view.get("dictation"),
+                super::super::dictation::capability().as_ref()
+            );
+            // The unscheduled provider explicitly advertises no models. A
+            // stale menu must not manufacture an option or permit a retry.
+            assert!(view.get("modelSelection").is_none());
+            let id = view["sessionId"].as_str().unwrap();
+            let change = json!({"type":"selectModel", "sessionId":id,
+                "expectedModelId":"@default", "modelId":"previous-model"});
+            let previous = json!({"agent":{"id":AGENT_ID}, "sessionId":id,
+                "sessions":[{"id":id, "agent_id":AGENT_ID}], "runs":[],
+                "modelSelection":{"current":"@default","models":["previous-model"]}});
+            let previous_menu = || {
+                ModelScope::project(
+                    &grant.scope,
+                    Some(id),
+                    &previous,
+                    &mut json!({"canSend":true}),
+                )
+                .unwrap()
+            };
+            assert_eq!(
+                read(Method::POST, "/dispatch", change.clone())
+                    .await
+                    .status(),
+                StatusCode::CONFLICT
+            );
+            preview.session.lock().await.models = Some(previous_menu());
+            // The native operation must refetch the live empty run-options
+            // list even if the previous preview snapshot offered a model.
+            assert_eq!(
+                read(Method::POST, "/dispatch", change.clone())
+                    .await
+                    .status(),
+                StatusCode::CONFLICT
+            );
+            assert!(preview.session.lock().await.models.is_none());
+            preview.session.lock().await.models = Some(previous_menu());
+            let mut foreign = change.clone();
+            foreign["sessionId"] = json!("foreign");
+            assert_ne!(
+                read(Method::POST, "/dispatch", foreign).await.status(),
+                StatusCode::OK
+            );
+            assert!(preview.session.lock().await.models.is_none());
+            preview.session.lock().await.models = Some(previous_menu());
+            grant.dictation.simulate_recording();
+            assert_eq!(
+                read(Method::POST, "/dispatch", change).await.status(),
+                StatusCode::CONFLICT
+            );
+            assert!(preview.session.lock().await.models.is_none());
             preview.revoke().await;
             assert!(grant.scope.revoked.load(Ordering::Acquire));
             let disconnected = read(Method::POST, "/read", json!({})).await;
