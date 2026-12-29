@@ -34,7 +34,7 @@ html.dcc-theme-switching *::after {
   --dcc-chat-text: #f2f2f4;
   --dcc-secondary: #b4b4bc;
   --dcc-muted: #8e8e93;
-  --dcc-chat-activity: #85858d;
+  --dcc-chat-activity: #8e8e93;
   --dcc-subtle: #5c5c62;
   --dcc-connected: #22c55e;
   --dcc-running: #3b82f6;

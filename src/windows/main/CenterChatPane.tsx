@@ -321,7 +321,11 @@ const TurnItem = memo(function TurnItem({
       turn.approvalExpiresAtMs,
     ],
   );
-  const requiresRunReview = Boolean(turn.errorText && /needs_reconciliation|unconfirmed prompt outcome/i.test(turn.errorText));
+  const requiresRunReview = Boolean(
+    turn.errorText &&
+      !turn.runReviewResolved &&
+      /needs_reconciliation|unconfirmed prompt outcome/i.test(turn.errorText),
+  );
 
   const currentSurface = useMemo(() => resolveCurrentSurfaceSource(), []);
   const sourceBadge = formatSourceBadge(turn.source, currentSurface);

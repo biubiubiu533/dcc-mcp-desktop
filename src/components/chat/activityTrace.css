@@ -11,6 +11,10 @@
   overflow-wrap: anywhere;
 }
 
+[data-dcc-host] .dcc-activity-trace {
+  --dcc-chat-activity: var(--dcc-muted);
+}
+
 .dcc-activity-trace :is(.av-agent-streaming-card, .av-agent-activity-card, .av-agent-sources-card) {
   margin: 0;
   overflow: visible;

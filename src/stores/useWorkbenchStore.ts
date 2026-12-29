@@ -2518,6 +2518,7 @@ function sameFailedTurn(before: ChatTurn, after: ChatTurn) {
     shallow(before.inputOwner, after.inputOwner) &&
     before.agentId === after.agentId && before.replySource?.attempt === after.replySource?.attempt &&
     before.errorText === after.errorText && before.failedAtMs === after.failedAtMs &&
+    before.runReviewResolved === after.runReviewResolved &&
     hasReadError(before) === hasReadError(after) && before.userText === after.userText &&
     before.quotedText === after.quotedText && before.dccRun === after.dccRun &&
     sameRetryItems(before.referenceImageIds, after.referenceImageIds) &&
@@ -4586,7 +4587,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           threads: s.threads.map((t) => t.id !== activeId ? t : {
             ...t,
             runReview: undefined,
-            turns: t.turns.map((turn) => turn.id === turnId ? { ...turn, errorText: undefined, failedAtMs: undefined } : turn),
+            turns: t.turns.map((turn) => turn.id === turnId ? { ...turn, runReviewResolved: true } : turn),
           }),
         }));
         get().showToast('任务状态已确认，可以手动重试。');
@@ -4597,13 +4598,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         get().showToast('仍有多个任务需要逐项核对，暂不允许重试。');
         return;
       }
-      await cuemeshClient.confirmRunReview(thread.cuemeshSessionId, thread.agentId, pending[0], current);
+      const remaining = await cuemeshClient.confirmRunReview(thread.cuemeshSessionId, thread.agentId, pending[0], current);
       if (!current()) return;
+      if (remaining.length > 0) {
+        set((s) => ({ threads: s.threads.map((t) => t.id !== activeId ? t : { ...t, runReview: inputOwner(t) }) }));
+        get().showToast('仍有未决任务需要核对，暂不允许重试。');
+        return;
+      }
       set((s) => ({
         threads: s.threads.map((t) => t.id !== activeId ? t : {
           ...t,
           runReview: undefined,
-          turns: t.turns.map((turn) => turn.id === turnId ? { ...turn, errorText: undefined, failedAtMs: undefined } : turn),
+          turns: t.turns.map((turn) => turn.id === turnId ? { ...turn, runReviewResolved: true } : turn),
         }),
       }));
       get().showToast('上一轮任务状态已核对，可以手动重试。');
@@ -4690,7 +4696,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             ? {
                 ...t,
                 turns: t.turns.map((tr) =>
-                  tr.id === turnId ? { ...tr, errorText: undefined } : tr,
+                  tr.id === turnId ? { ...tr, errorText: undefined, runReviewResolved: undefined } : tr,
                 ),
               }
             : t,
@@ -7325,37 +7331,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return { id: state.activeThreadId, session: thread?.cuemeshSessionId, agent: state.activeAgentId, root };
     };
     let origin = mediaOrigin(get());
-    if (!origin.root && origin.session) {
-      try {
-        // Session metadata is the authoritative workspace binding for native
-        // CueMesh media. Recover it before rejecting a relative media link.
-        const remote = await cuemeshClient.getSessionMeta(origin.session);
-        const current = mediaOrigin(get());
-        if (
-          revision !== cuemeshClient.getConnectionRevision() ||
-          current.id !== origin.id ||
-          current.session !== origin.session ||
-          current.agent !== origin.agent
-        ) {
-          return;
-        }
-        const projectDir = remote.project_dir?.trim() || undefined;
-        const worktreePath = remote.worktree_path?.trim() || undefined;
-        if (projectDir || worktreePath) {
-          set((state) => ({
-            threads: state.threads.map((thread) => thread.cuemeshSessionId !== origin.session ? thread : {
-              ...thread,
-              projectDir: projectDir ?? thread.projectDir,
-              worktreePath: worktreePath ?? thread.worktreePath,
-            }),
-          }));
-          origin = { ...origin, root: worktreePath || projectDir };
-        }
-      } catch {
-        // Keep the existing fail-closed behavior when the session binding cannot
-        // be read or the connection changed.
-      }
-    }
     const currentMedia = () => {
       const current = mediaOrigin(get());
       return (
@@ -7394,6 +7369,54 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       // Resolve relative and ellipsis-truncated paths against the originating workspace root or exact workspace files.
       const relativeMedia = !normalizedReq.isEllipsisTruncated && isRelativeMediaPath(rawInput, { isDecodedPath });
       if (!desktopHtml && !documentPreview && (relativeMedia || normalizedReq.isEllipsisTruncated || !/^(?:[a-zA-Z]:\/|\/)/.test(trimmed))) {
+        if (!origin.root && origin.session) {
+          try {
+            // Session metadata is the authoritative workspace binding for native
+            // CueMesh media. Recover it before rejecting a relative media link.
+            const remote = await cuemeshClient.getSessionMeta(origin.session, AbortSignal.timeout(10_000));
+            const current = mediaOrigin(get());
+            if (
+              revision !== cuemeshClient.getConnectionRevision() ||
+              current.id !== origin.id ||
+              current.session !== origin.session ||
+              current.agent !== origin.agent
+            ) {
+              return;
+            }
+            const projectDir = remote.project_dir?.trim() || undefined;
+            const worktreePath = remote.worktree_path?.trim() || undefined;
+            const existingThread = get().threads.find((thread) => thread.id === origin.id);
+            const existingRoot = existingThread?.worktreePath?.trim() || existingThread?.projectDir?.trim();
+            if (existingRoot) {
+              origin = { ...origin, root: existingRoot };
+            } else if (projectDir || worktreePath) {
+              set((state) => ({
+                threads: state.threads.map((thread) =>
+                  thread.cuemeshSessionId !== origin.session || thread.worktreePath?.trim() || thread.projectDir?.trim()
+                    ? thread
+                    : {
+                        ...thread,
+                        projectDir: projectDir ?? thread.projectDir,
+                        worktreePath: worktreePath ?? thread.worktreePath,
+                      },
+                ),
+              }));
+              origin = { ...origin, root: worktreePath || projectDir };
+            }
+          } catch {
+            // Keep the existing fail-closed behavior when the session binding cannot
+            // be read or the connection changed.
+            const current = mediaOrigin(get());
+            if (
+              revision !== cuemeshClient.getConnectionRevision() ||
+              current.id !== origin.id ||
+              current.session !== origin.session ||
+              current.agent !== origin.agent
+            ) {
+              return;
+            }
+          }
+        }
         const state = get();
         const workspaceRoot = origin.root;
         const normalizedRel = trimmed.replace(/\\/g, '/');
@@ -7485,6 +7508,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           summary: 'Opened file via CueMesh media stream',
           data: { mediaKind: requestedMediaKind },
         });
+        if (!currentMedia()) return;
         get().openMediaInRightPane(streamUrl, displayName, requestedMediaKind, trimmed);
         return;
       }

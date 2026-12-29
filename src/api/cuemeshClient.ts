@@ -894,9 +894,10 @@ export class CueMeshClient {
     return data;
   }
 
-  async getSessionMeta(sessionId: string): Promise<CueMeshRawSession> {
+  async getSessionMeta(sessionId: string, signal?: AbortSignal): Promise<CueMeshRawSession> {
     const { data } = await this.requestJson<CueMeshRawSession>(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
+      signal ? { signal } : undefined,
     );
     return data;
   }

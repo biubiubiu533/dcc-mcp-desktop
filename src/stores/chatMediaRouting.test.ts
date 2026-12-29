@@ -193,8 +193,70 @@ describe('chat relative media link routing to right pane', () => {
 
     await useWorkbenchStore.getState().openFileInRightPane('renders/demo.mp4');
 
-    expect(cuemeshClient.getSessionMeta).toHaveBeenCalledWith('session-media');
+    expect(cuemeshClient.getSessionMeta).toHaveBeenCalledWith('session-media', expect.any(AbortSignal));
     expect(useWorkbenchStore.getState().rightTabs[0]?.filePath).toBe('P:/resolved-workspace/renders/demo.mp4');
+  });
+
+  it('drops media when getSessionMeta fails after switching threads', async () => {
+    useWorkbenchStore.setState({
+      threads: [
+        { ...makeThread('thread-a', ''), cuemeshSessionId: 'session-a' },
+        { ...makeThread('thread-b', 'P:/other-workspace'), cuemeshSessionId: 'session-b' },
+      ],
+      activeThreadId: 'thread-a',
+      workspaceFiles: [],
+    });
+    vi.spyOn(cuemeshClient, 'getSessionMeta').mockImplementationOnce(async () => {
+      useWorkbenchStore.setState({ activeThreadId: 'thread-b' });
+      throw new Error('session meta timeout');
+    });
+    vi.spyOn(cuemeshClient, 'hasDistinctStudioBridge').mockReturnValue(false);
+
+    await useWorkbenchStore.getState().openFileInRightPane('renders/demo.mp4');
+
+    expect(useWorkbenchStore.getState().rightTabs).toEqual([]);
+  });
+
+  it('preserves concurrent workspace binding instead of overwriting with stale getSessionMeta', async () => {
+    useWorkbenchStore.setState({
+      threads: [{ ...makeThread('thread-ws', ''), cuemeshSessionId: 'session-media' }],
+      activeThreadId: 'thread-ws',
+      workspaceFiles: [],
+    });
+    vi.spyOn(cuemeshClient, 'getSessionMeta').mockImplementationOnce(async () => {
+      useWorkbenchStore.setState({
+        threads: [{ ...makeThread('thread-ws', 'P:/concurrent-project'), worktreePath: 'P:/concurrent-wt', cuemeshSessionId: 'session-media' }],
+      });
+      return {
+        id: 'session-media', agent_id: 'voxy-lead', title: 'Media',
+        project_dir: 'P:/stale-workspace', worktree_path: null,
+        updated_at: '',
+      };
+    });
+    vi.spyOn(cuemeshClient, 'hasDistinctStudioBridge').mockReturnValue(false);
+
+    await useWorkbenchStore.getState().openFileInRightPane('renders/demo.mp4');
+
+    const thread = useWorkbenchStore.getState().threads.find((t) => t.id === 'thread-ws');
+    expect(thread?.projectDir).toBe('P:/concurrent-project');
+    expect(thread?.worktreePath).toBe('P:/concurrent-wt');
+    expect(useWorkbenchStore.getState().rightTabs[0]?.filePath).toBe('P:/concurrent-wt/renders/demo.mp4');
+  });
+
+  it('skips getSessionMeta for direct URLs and absolute paths even when workspace root is empty', async () => {
+    useWorkbenchStore.setState({
+      threads: [{ ...makeThread('thread-ws', ''), cuemeshSessionId: 'session-media' }],
+      activeThreadId: 'thread-ws',
+      workspaceFiles: [],
+    });
+    const metaSpy = vi.spyOn(cuemeshClient, 'getSessionMeta');
+    vi.spyOn(cuemeshClient, 'hasDistinctStudioBridge').mockReturnValue(false);
+
+    await useWorkbenchStore.getState().openFileInRightPane('http://127.0.0.1:7474/api/media?path=P%3A%2Fdirect%2Fdemo.mp4');
+    await useWorkbenchStore.getState().openFileInRightPane('P:/direct/renders/demo.mp4');
+
+    expect(metaSpy).not.toHaveBeenCalled();
+    expect(useWorkbenchStore.getState().rightTabs.length).toBeGreaterThanOrEqual(2);
   });
 
   it('drops recovered session workspace binding if the active thread changed during lookup', async () => {
