@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { isNativeCommandApprovalTitle, isPersistentGrantOption, resolveApprovalDescription } from '../../../lib/approvalDescription';
+import {
+  isNativeCommandApprovalContext,
+  isPersistentGrantOption,
+  isRejectApprovalOption,
+  resolveApprovalDescription,
+} from '../../../lib/approvalDescription';
 import { useTranslation } from 'react-i18next';
 import type { RunApproval } from './client';
 import {
@@ -77,6 +82,13 @@ export default function StructuredApproval({
   const scope: StructuredApprovalScope | undefined = validation.ok ? validation.scope : undefined;
   // A validated structured projection carries the authoritative title/detail;
   // the legacy approval event may only hold a generic fallback label.
+  const isNativeCommand = useMemo(() => isNativeCommandApprovalContext({
+    title: approval.title,
+    detail: approval.detail,
+    approvalKind: approval.approval_kind,
+    commandExecution: approval.command_execution,
+    t: (key, fallback) => t(key, fallback),
+  }), [approval.approval_kind, approval.command_execution, approval.detail, approval.title, t]);
   const description = useMemo(() => resolveApprovalDescription({
     title: approval.title,
     detail: approval.detail,
@@ -84,6 +96,8 @@ export default function StructuredApproval({
     runId: approval.run_id,
     sessionId,
     nativeCommandIdentified: approval.native_command_identified,
+    approvalKind: approval.approval_kind,
+    commandExecution: approval.command_execution,
     t: (key, fallback) => t(key, fallback),
   }, approval.options), [approval, sessionId, t]);
   const rawOptionsById = useMemo(() => {
@@ -100,16 +114,22 @@ export default function StructuredApproval({
   const advertisedOptions = structured
     ? structured.options
     : textual ? textualFallback.options : [];
-  // Filter persistent grants whenever the operation is unidentified or a native command,
-  // checking both the structured projection option and the original advertised approval option.
-  const allowPersistentGrant = description.identified && !isNativeCommandApprovalTitle(description.title);
-  const options = allowPersistentGrant
-    ? advertisedOptions
-    : advertisedOptions.filter((option) => {
-      if (isPersistentGrantOption(option)) return false;
+  // Unidentified native command approvals only permit reject/decline actions;
+  // identified native command approvals omit persistent grants. Always cross-check
+  // both the structured projection option and the original advertised option.
+  const options = !description.identified && isNativeCommand
+    ? advertisedOptions.filter((option) => {
+      if (!isRejectApprovalOption(option)) return false;
       const rawOption = rawOptionsById.get(option.id);
-      return !(rawOption && isPersistentGrantOption(rawOption));
-    });
+      return rawOption ? isRejectApprovalOption(rawOption) : true;
+    })
+    : description.identified && !isNativeCommand
+      ? advertisedOptions
+      : advertisedOptions.filter((option) => {
+        if (isPersistentGrantOption(option)) return false;
+        const rawOption = rawOptionsById.get(option.id);
+        return !(rawOption && isPersistentGrantOption(rawOption));
+      });
   const canDispatch = !!textualFallback.decisionScope && mode === 'live' && !expired && !pending
     && !submittedOptionId && !dispatchLocked.current;
   const busy = pending || !!submittedOptionId;

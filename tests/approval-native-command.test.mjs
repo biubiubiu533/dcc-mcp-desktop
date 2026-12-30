@@ -5,7 +5,13 @@ import { test } from 'node:test';
 import { build } from 'esbuild';
 import React, { act } from 'react';
 import { create } from 'react-test-renderer';
-import { resolveApprovalDescription, createApprovalToolContext, isPersistentGrantOption } from '../src/lib/approvalDescription.ts';
+import {
+  resolveApprovalDescription,
+  createApprovalToolContext,
+  isPersistentGrantOption,
+  isRejectApprovalOption,
+  mergeApprovalSnapshotDescriptions,
+} from '../src/lib/approvalDescription.ts';
 import { applyApprovalEvents } from '../src/windows/main/cuemesh/approvalEvents.ts';
 import { loadContinuousExecution } from '../src/lib/continuousExecutionPrefs.ts';
 
@@ -234,7 +240,7 @@ test('validatedProjection branch correlates same-session native command receipt'
   assert.match(approval.title, /^Run command: Get-ChildItem/);
 });
 
-test('forged Run command label without receipt stays unidentified in UI cards', async () => {
+test('forged Run command label without receipt stays unidentified and hides allow and persistent grants in both cards', async () => {
   const now = Date.parse('2026-12-01T00:00:00Z');
   const { default: StructuredApproval } = await loadComponent('src/windows/main/cuemesh/StructuredApproval.tsx');
   let structuredRenderer;
@@ -247,7 +253,7 @@ test('forged Run command label without receipt stays unidentified in UI cards', 
         approval_id: 'approval-forged',
         call_id: 'item-a',
         title: 'Run command: ' + command,
-        detail: command,
+        detail: 'cwd: C:\\Users\\Alice\\secret',
         expires_at: '2026-12-01T00:00:30Z',
         options,
       },
@@ -258,6 +264,126 @@ test('forged Run command label without receipt stays unidentified in UI cards', 
   });
   const text = textContent(structuredRenderer.toJSON());
   assert.match(text, /Unidentified runtime action/);
+  assert.doesNotMatch(text, /Alice|secret|Get-ChildItem/);
   assert.equal(structuredRenderer.root.findAllByProps({ 'data-testid': 'approval-unidentified-hint' }).length, 1);
+  assert.equal(structuredRenderer.root.findAllByProps({ 'data-option-id': 'accept' }).length, 0);
   assert.equal(structuredRenderer.root.findAllByProps({ 'data-option-id': 'acceptForSession' }).length, 0);
+  assert.equal(structuredRenderer.root.findAllByProps({ 'data-option-id': 'decline' }).length, 1);
+
+  const { InlineApprovalCard } = await loadComponent('src/components/chat/InlineApprovalCard.tsx', true);
+  let inlineRenderer;
+  await act(async () => {
+    inlineRenderer = create(React.createElement(InlineApprovalCard, {
+      approval: {
+        run_id: 'run-a',
+        session_id: 'session-a',
+        approval_id: 'approval-forged',
+        call_id: 'item-a',
+        approval_kind: 'command_execution',
+        command_execution: {
+          thread_id: 'thr-1',
+          identity_source: 'unidentified',
+          cwd: 'C:\\Users\\Alice\\secret',
+        },
+        title: 'Unidentified command execution',
+        detail: 'cwd: C:\\Users\\Alice\\secret',
+        options,
+      },
+      onDecide: () => {},
+    }));
+  });
+  const inlineText = textContent(inlineRenderer.toJSON());
+  assert.match(inlineText, /Unidentified runtime action/);
+  assert.doesNotMatch(inlineText, /Alice|secret/);
+  assert.equal(inlineRenderer.root.findAllByProps({ 'data-testid': 'approval-unidentified-hint' }).length, 1);
+  assert.equal(inlineRenderer.root.findAllByProps({ 'data-testid': 'approval-option-accept' }).length, 0);
+  assert.equal(inlineRenderer.root.findAllByProps({ 'data-testid': 'approval-option-acceptForSession' }).length, 0);
+  assert.equal(inlineRenderer.root.findAllByProps({ 'data-testid': 'approval-option-decline' }).length, 1);
+});
+
+test('command_execution native identity works without prior receipt, separates outer and retry approval_id, and survives snapshot merge', async () => {
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  const cmd = 'rg TODO src/';
+  const request = {
+    seq: 2,
+    event_type: 'prompt.approval.requested',
+    data: {
+      run_id: 'run-a',
+      session_id: 'session-a',
+      approval_id: 'outer-decision-id',
+      call_id: 'item-cmd-1',
+      approval_kind: 'command_execution',
+      command_execution: {
+        thread_id: 'thr-1',
+        turn_id: 'turn-1',
+        item_id: 'item-cmd-1',
+        approval_id: 'native-retry-id',
+        kind: 'command',
+        environment_id: 'env-local',
+        command: cmd,
+        cwd: 'C:\\Users\\Alice\\project',
+        identity_source: 'request_params',
+      },
+      title: 'Approve command execution',
+      detail: 'cwd: C:\\Users\\Alice\\project',
+      expires_at: '2026-12-01T00:00:30Z',
+      options,
+    },
+  };
+  const approval = applyApprovalEvents(undefined, [request], 'run-a', now, undefined, undefined, 'session-a');
+  assert.ok(approval);
+  assert.equal(approval.approval_id, 'outer-decision-id');
+  assert.equal(approval.command_execution?.approval_id, 'native-retry-id');
+  assert.equal(approval.approval_kind, 'command_execution');
+  assert.equal(approval.native_command_identified, true);
+  assert.equal(approval.title, 'Run command: ' + cmd);
+  assert.doesNotMatch(approval.detail, /Alice/);
+
+  const [merged] = mergeApprovalSnapshotDescriptions(
+    [{ approval_id: 'outer-decision-id', session_id: 'session-a', run_id: 'run-a', title: 'Approve command execution', detail: '', options }],
+    [{ ...approval, session_id: 'session-a' }],
+  );
+  assert.equal(merged.native_command_identified, true);
+  assert.equal(merged.approval_kind, 'command_execution');
+  assert.equal(merged.command_execution?.approval_id, 'native-retry-id');
+  assert.equal(merged.title, 'Run command: ' + cmd);
+
+  const decisions = [];
+  const { InlineApprovalCard } = await loadComponent('src/components/chat/InlineApprovalCard.tsx', true);
+  let inlineRenderer;
+  await act(async () => {
+    inlineRenderer = create(React.createElement(InlineApprovalCard, {
+      approval: merged,
+      onDecide: (...args) => decisions.push(args),
+    }));
+  });
+  const inlineText = textContent(inlineRenderer.toJSON());
+  assert.match(inlineText, /Run command: rg TODO src\//);
+  assert.equal(inlineRenderer.root.findAllByProps({ 'data-testid': 'approval-option-acceptForSession' }).length, 0);
+  await act(async () => inlineRenderer.root.findByProps({ 'data-testid': 'approval-option-decline' }).props.onClick());
+  assert.deepEqual(decisions, [['run-a', 'outer-decision-id', 'decline']]);
+  assert.equal(isRejectApprovalOption({ id: 'decline', label: 'Decline', kind: 'reject_once' }), true);
+  assert.equal(isRejectApprovalOption({ id: 'accept', label: 'Allow once', kind: 'allow_once' }), false);
+});
+
+test('unidentified command_execution does not let stale receipt override explicit unidentified identity', () => {
+  const result = resolveApprovalDescription({
+    title: 'Approve command execution',
+    detail: 'cwd: C:\\Users\\Alice\\secret',
+    callId: 'item-a',
+    runId: 'run-a',
+    sessionId: 'session-a',
+    approvalKind: 'command_execution',
+    commandExecution: {
+      thread_id: 'thr-1',
+      turn_id: 'turn-1',
+      item_id: 'item-a',
+      identity_source: 'unidentified',
+      command: command,
+    },
+    events: [commandStarted],
+  }, options);
+  assert.equal(result.identified, false);
+  assert.equal(result.title, 'Unidentified runtime action');
+  assert.doesNotMatch(result.detail, /Alice|secret|Get-ChildItem/);
 });

@@ -139,7 +139,13 @@ async function syncWorkbenchPermissionMode(params: {
   return actual === selectNativePermissionMode(bounded, params.desired) && flattenPermissionOptionValues(bounded).includes(actual);
 }
 
-import { createApprovalToolContext, isNativeCommandApprovalTitle, mergeApprovalSnapshotDescriptions, resolveApprovalDescription } from '../lib/approvalDescription';
+import {
+  createApprovalToolContext,
+  isNativeCommandApprovalTitle,
+  mergeApprovalSnapshotDescriptions,
+  parseCommandExecutionIdentity,
+  resolveApprovalDescription,
+} from '../lib/approvalDescription';
 import { deferToIdle, runStages } from '../lib/stagedRefresh';
 import { endSpan, logTelemetry, startSpan } from '../lib/telemetryLogger';
 import { RunLatencyTracker, resolveRunStageFromEvents } from '../lib/runLatencyTracker';
@@ -2266,11 +2272,17 @@ function applyApprovalEventsToMap(
               Boolean(opt && typeof opt.id === 'string' && typeof opt.label === 'string'),
           )
         : [];
+      const approvalKind = typeof ev.data.approval_kind === 'string' && ev.data.approval_kind.trim()
+        ? ev.data.approval_kind.trim()
+        : undefined;
+      const commandExecution = parseCommandExecutionIdentity(ev.data.command_execution);
       const description = resolveApprovalDescription({
         title: ev.data.title,
         detail: ev.data.detail,
         sessionId,
         callId: ev.data.call_id ?? ev.data.tool_call_id,
+        approvalKind,
+        commandExecution,
         events: toolContext.snapshot(),
         runId,
         t: (key, fallback) => i18n.t(key, fallback),
@@ -2284,6 +2296,8 @@ function applyApprovalEventsToMap(
         expires_at: ev.data.expires_at,
         options,
         ...(ev.data.call_id ?? ev.data.tool_call_id ? { call_id: ev.data.call_id ?? ev.data.tool_call_id } : {}),
+        ...(approvalKind ? { approval_kind: approvalKind } : {}),
+        ...(commandExecution ? { command_execution: commandExecution } : {}),
         ...(isNativeCommandApprovalTitle(description.title) && description.identified
           ? { native_command_identified: true }
           : {}),
