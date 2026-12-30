@@ -72,6 +72,11 @@ describe('DCC Buddy semantic navigation', () => {
 
     nav.handle({ tab: workbenchTarget, revision: before.revision }, open, reply);
     expect(open).toHaveBeenCalledOnce();
+    expect(nav.initialTab).toBeUndefined();
+    expect(reply).not.toHaveBeenCalled();
+
+    // A ready signal before the rail leaves settings must not settle early.
+    nav.commitWorkbenchReady();
     expect(reply).not.toHaveBeenCalled();
 
     nav.commitRail('home');
@@ -93,10 +98,11 @@ describe('DCC Buddy semantic navigation', () => {
 
     nav.handle({ tab: workbenchTarget, revision: before.revision }, vi.fn(), reply);
     expect(reply).not.toHaveBeenCalled();
+    const observedWhilePending = state(nav);
     await Promise.resolve();
     expect(reply).toHaveBeenCalledExactlyOnceWith({
       accepted: true,
-      snapshot: expect.objectContaining({ active: workbenchTarget }),
+      snapshot: { active: workbenchTarget, revision: observedWhilePending.revision },
     });
   });
 
