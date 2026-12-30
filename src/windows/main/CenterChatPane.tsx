@@ -1,5 +1,6 @@
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { requestDetails } from '../../lib/turnReceipt';
+import { copyTextToClipboard } from '../../lib/copyTextToClipboard';
 import { isBusyActivity } from '../../lib/assistantExecution';
 import { AgentInputModalityBadge } from '@auroraview/agent-ui/composer-controls';
 import { useConversationScroll } from '../../hooks/useConversationScroll';
@@ -234,7 +235,7 @@ const TurnItem = memo(function TurnItem({
       if (state.activeThreadId !== owner ||
           !state.threads.some(thread => thread.id === owner && thread.cuemeshSessionId === sessionId &&
             thread.turns.some(row => row.id === turn.id && row.runId === turn.runId))) return;
-      await navigator.clipboard.writeText(payload);
+      await copyTextToClipboard(payload);
       state.showToast(t('chat.receiptCopied'));
     } catch {
       useWorkbenchStore.getState().showToast(t('chat.receiptFailed'));
@@ -339,8 +340,8 @@ const TurnItem = memo(function TurnItem({
   const currentSurface = useMemo(() => resolveCurrentSurfaceSource(), []);
   const sourceBadge = formatSourceBadge(turn.source, currentSurface);
   const cleanUserText = useMemo(
-    () => stripLeadingMetadataBlocks(turn.userText || ''),
-    [turn.userText],
+    () => (turn.rawUserText ? turn.userText : stripLeadingMetadataBlocks(turn.userText || '')),
+    [turn.rawUserText, turn.userText],
   );
 
   const inlinePictures = useMemo(() => turn.imageRefs.length
@@ -434,10 +435,7 @@ const TurnItem = memo(function TurnItem({
 
   const copyText = async (text: string, kind: 'reply' | 'thought' | 'user') => {
     try {
-      if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
-        throw new Error('Clipboard API unavailable');
-      }
-      await navigator.clipboard.writeText(text);
+      await copyTextToClipboard(text);
       if (copyResetTimerRef.current !== null) {
         clearTimeout(copyResetTimerRef.current);
         copyResetTimerRef.current = null;
@@ -648,7 +646,8 @@ const TurnItem = memo(function TurnItem({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void copyText(cleanUserText, 'user')}
+                    onMouseDown={event => event.preventDefault()}
+                    onClick={() => copyText(cleanUserText, 'user')}
                     title={copiedKind === 'user' ? t('chat.copied') : t('chat.copyMessage', 'Copy')}
                     aria-label={copiedKind === 'user' ? t('chat.copied') : t('chat.copyMessage', 'Copy')}
                     data-testid="user-message-copy"
@@ -1022,7 +1021,8 @@ const TurnItem = memo(function TurnItem({
             data-active={moreMenuOpen || speakingReply || !!copiedKind || undefined}>
             <button
               type="button"
-              onClick={() => void copyText(turn.replyMarkdown || turn.errorText || '', 'reply')}
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => copyText(turn.replyMarkdown || turn.errorText || '', 'reply')}
               aria-label={copiedKind === 'reply' ? t('chat.copied') : t('chat.copyReply')}
               title={copiedKind === 'reply' ? t('chat.copied') : t('chat.copyReply')}
             >
@@ -1137,6 +1137,7 @@ const TurnItem = memo(function TurnItem({
                   <button
                     type="button"
                     data-testid="turn-copy-request-id"
+                    onMouseDown={event => event.preventDefault()}
                     onClick={() => {
                       setMoreMenuOpen(false);
                       void copyReceipt();
@@ -1337,7 +1338,9 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   const isAgentActive = isBusyActivity(appearance.state);
   const dropActive = useAttachmentDropZone(paneRef, {
     enabled: acceptsAttachmentDrop(workbench, activeThread),
+    owner: JSON.stringify([activeThread?.id, chatAgentId, workbench.draftGeneration]),
     onFiles: workbench.attachNativeFileList,
+    onUnavailable: () => showToast(t('chat.attachments.transferUnavailable')),
   });
   const museStatus = resolveMuseMicroStatus(appearance.state, isSideChat ? 0 : activeLanes.length);
   const agentDisplayName = resolveAgentDisplayName({
@@ -1419,12 +1422,25 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     }
   };
 
+  const copyConversationText = async (text: string, successKey: 'toast.copied' | 'handoffs.digestCopied') => {
+    try {
+      await copyTextToClipboard(text);
+    } catch {
+      showToast(t('toast.copyFailed'));
+      return;
+    }
+    showToast(t(successKey));
+  };
+
   const handleCopyFullTranscript = async () => {
     const md = turns
       .map((item) => {
         const parts: string[] = [];
-        if (item.userText?.trim()) parts.push(`## User\n\n${item.userText.trim()}`);
-        if (item.replyMarkdown?.trim()) parts.push(`## ${agentDisplayName}\n\n${item.replyMarkdown.trim()}`);
+        const userText = item.rawUserText
+          ? item.userText
+          : stripLeadingMetadataBlocks(item.userText || '');
+        if (userText.trim()) parts.push(`## User\n\n${userText}`);
+        if (item.replyMarkdown?.trim()) parts.push(`## ${agentDisplayName}\n\n${item.replyMarkdown}`);
         return parts.join('\n\n');
       })
       .filter(Boolean)
@@ -1433,8 +1449,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
       showToast('当前会话暂无可复制内容');
       return;
     }
-    await navigator.clipboard.writeText(md).catch(() => undefined);
-    showToast(t('toast.copied'));
+    await copyConversationText(md, 'toast.copied');
   };
 
   useEffect(() => {
@@ -1866,6 +1881,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                 )}
                 <button
                   type="button"
+                  onMouseDown={event => event.preventDefault()}
                   onClick={() => {
                     setHeaderMoreOpen(false);
                     void handleCopyFullTranscript();
@@ -2092,10 +2108,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                 });
               }
             }}
-            onCopySnapshotDigest={(digest) => {
-              void navigator.clipboard?.writeText(digest).catch(() => undefined);
-              showToast(t('handoffs.digestCopied', 'Copied read-only snapshot digest'));
-            }}
+            onCopySnapshotDigest={digest => copyConversationText(digest, 'handoffs.digestCopied')}
           />
           {activeThread?.cuemeshSessionId === 'personal_voxy-lead' && (personalHasMore || (personalEpisodes?.length ?? 0) > 0) && (
             <div className="flex flex-col items-center gap-2 pb-1">

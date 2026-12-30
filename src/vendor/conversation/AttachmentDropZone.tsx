@@ -1,30 +1,39 @@
-// File extraction adapted from Desktop HybridComposer, Copyright (c) 2026 Long Hao, MIT.
 import { Paperclip } from 'lucide-react';
 import { useEffectEvent, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { attachmentBatch, attachmentFiles, hasAttachmentFiles, type AttachmentBatch } from './attachment-files.js';
 
-/** Read once during drop or paste. The two lists often represent the same files. */
-export function attachmentFiles(data: DataTransfer): File[] {
-  if (data.files?.length) return Array.from(data.files);
-  return Array.from(data.items ?? [])
-    .filter(item => item.kind === 'file')
-    .map(item => item.getAsFile())
-    .filter((file): file is File => file !== null);
-}
-
-function hasFiles(data: DataTransfer) {
-  // The file list is protected until drop in most WebViews.
-  return data.types?.includes('Files') || !!data.files?.length ||
-    Array.from(data.items ?? []).some(item => item.kind === 'file');
-}
+export { attachmentFiles };
 
 /** Bind one mounted conversation. The caller owns permissions, validation and queuing. */
 export function useAttachmentDropZone(ref: RefObject<HTMLElement | null>, {
-  enabled, onFiles,
-}: { enabled: boolean; onFiles: (files: File[]) => void }): boolean {
+  enabled, onFiles, owner, onUnavailable,
+}: {
+  enabled: boolean;
+  owner?: string | number;
+  onFiles: (files: File[]) => void;
+  onUnavailable?: () => void;
+}): boolean {
   const [active, setActive] = useState(false);
-  const deliver = useEffectEvent(onFiles);
+  const transferRef = useRef<AbortController | null>(null);
+  const deliver = useEffectEvent(({ files, unavailable }: AttachmentBatch) => {
+    if (!enabled) {
+      if (files.length || unavailable) onUnavailable?.();
+      return;
+    }
+    if (files.length) onFiles(files);
+    if (unavailable) onUnavailable?.();
+  });
   // A local drag can outlast a change of permissions or a running turn.
   const localDrag = useRef<DragEvent | null>(null);
+
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    transferRef.current = controller;
+    return () => {
+      controller.abort();
+      if (transferRef.current === controller) transferRef.current = null;
+    };
+  }, [ref, owner]);
 
   useLayoutEffect(() => {
     const zone = ref.current;
@@ -48,7 +57,8 @@ export function useAttachmentDropZone(ref: RefObject<HTMLElement | null>, {
       const data = event.dataTransfer;
       const source = localDrag.current;
       if (event.type === 'drop') cancel();
-      if (!data || (source && !source.defaultPrevented) || !hasFiles(data)) return;
+      if (!data || (source && !source.defaultPrevented)) return;
+      if (!hasAttachmentFiles(data)) return;
 
       // Never let an external file navigate the conversation, even while offline.
       event.preventDefault();
@@ -58,8 +68,13 @@ export function useAttachmentDropZone(ref: RefObject<HTMLElement | null>, {
       if (event.type === 'drop') {
         event.stopPropagation();
         if (!accept) return;
-        const files = attachmentFiles(data);
-        if (files.length) deliver(files);
+        const batch = attachmentBatch(data);
+        if (batch instanceof Promise) {
+          const transfer = transferRef.current;
+          void batch.then(value => {
+            if (!transfer?.signal.aborted) deliver(value);
+          });
+        } else deliver(batch);
       } else if (!accept) {
         clear();
       } else if (event.type === 'dragenter' || !depth) {
@@ -87,7 +102,7 @@ export function useAttachmentDropZone(ref: RefObject<HTMLElement | null>, {
     doc.addEventListener('visibilitychange', cancel, capture);
     doc.defaultView?.addEventListener('blur', cancel, { signal: controller.signal });
     return () => controller.abort();
-  }, [ref, enabled]);
+  }, [ref, enabled, owner]);
 
   return enabled && active;
 }

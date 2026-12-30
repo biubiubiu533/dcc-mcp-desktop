@@ -6,7 +6,9 @@ import { currentLinkedDcc, linkedDcc, type LinkedDcc } from '../platform/linkedD
 import { currentLinkedInput, requiresLinkedInput, useLinkedInput, type LinkedInput } from '../platform/linkedInput';
 import { resolveWorkbenchHost, useWorkbenchStore, type WorkbenchState } from '../stores/useWorkbenchStore';
 import type { ChatTurn } from '../types/workbench';
-import type { ReplyTarget } from './linkedReplyTargets';
+import { projectVideoUrl, type ReplyTarget } from './linkedReplyTargets';
+import { VideoReviewDialog } from './chat/VideoReviewDialog';
+import { Film } from 'lucide-react';
 import type { ReplyEvidence } from './remarkLinkedReply';
 
 export function embeddedReader() {
@@ -15,6 +17,7 @@ export function embeddedReader() {
 
 export interface LinkedReply extends ReplyEvidence {
   input: LinkedInput;
+  project?: string;
   current: () => boolean;
 }
 
@@ -42,23 +45,31 @@ function activeScene(state: WorkbenchState, panel: LinkedDcc, turn: ChatTurn, se
   return row.scene;
 }
 
+function projectRoot(thread: { worktreePath?: string; projectDir?: string } | undefined): string | undefined {
+  return thread?.worktreePath?.trim() || thread?.projectDir?.trim() || undefined;
+}
+
 /** Opt-in is restricted to the main assistant turn. Other Markdown readers are unscoped. */
 export function useLinkedReply(turn: ChatTurn, sessionId: string): LinkedReply | undefined {
   const input = useLinkedInput();
   const panel = useMemo(() => input?.capabilities.links?.length ? linkedDcc() : undefined, [input]);
   const liveScene = useWorkbenchStore(state => panel ? activeScene(state, panel, turn, sessionId) : undefined);
+  const project = useWorkbenchStore(state => panel && turn.dccRun
+    ? projectRoot(state.threads.find(thread => thread.id === state.activeThreadId && thread.cuemeshSessionId === sessionId))
+    : undefined);
   return useMemo(() => {
     if (!panel || !input || liveScene === undefined || !currentLinkedDcc(panel, cuemeshClient.getBaseUrl())) return;
     return {
-      input, panel, liveScene, recordedRun: !!turn.dccRun,
+      input, panel, liveScene, recordedRun: !!turn.dccRun, project,
       current() {
         const state = useWorkbenchStore.getState();
         return input === currentLinkedInput() && currentLinkedDcc(panel, cuemeshClient.getBaseUrl()) &&
           activeScene(state, panel, turn, sessionId) === liveScene &&
-          state.threads.some(thread => thread.id === state.activeThreadId && thread.turns.includes(turn));
+          state.threads.some(thread => thread.id === state.activeThreadId && thread.turns.includes(turn) &&
+            (!turn.dccRun || projectRoot(thread) === project));
       },
     };
-  }, [input, panel, turn, sessionId, liveScene]);
+  }, [input, panel, turn, sessionId, liveScene, project]);
 }
 
 const copy = {
@@ -92,6 +103,8 @@ export function LinkedReplyLink({ reply, target, children }: {
   const [status, setStatus] = useState('');
   const inFlight = useRef(false);
   if (!reply.input.capabilities.links?.includes(target.action)) return <>{children}</>;
+  const video = reply.recordedRun && target.action === 'revealFile'
+    ? projectVideoUrl(reply.panel.origin, reply.project, target.path) : undefined;
 
   async function activate(event: MouseEvent<HTMLButtonElement>) {
     if (!event?.nativeEvent?.isTrusted || event.nativeEvent.view !== window || event.button !== 0 ||
@@ -124,9 +137,31 @@ export function LinkedReplyLink({ reply, target, children }: {
       className="max-w-full min-w-0 whitespace-normal text-left align-baseline text-[var(--dcc-link)] underline underline-offset-2 [overflow-wrap:anywhere] hover:decoration-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dc-focus,var(--dcc-link))]">
       {children}
     </button>
+    {video && target.action === 'revealFile' && <LinkedVideoAction key={video} reply={reply}
+      url={video} title={target.path.split(/[\\/]/).at(-1) || target.path} />}
     <span role="status" className="text-[12px] leading-4 [overflow-wrap:anywhere]"
       style={{ color: status === success ? 'var(--dcc-connected)' : status === pending ? 'var(--dcc-secondary)' : 'var(--dcc-danger)' }}>
       {status && ' · ' + status}
     </span>
+  </>;
+}
+
+// Keep the open state inside the scoped action. Revoking and then restoring
+// the same project must never reopen a previously loaded video.
+function LinkedVideoAction({ url, title, reply }: { url: string; title: string; reply: LinkedReply }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return <>
+    <button type="button" aria-haspopup="dialog" aria-label={t('chat.attachments.previewVideo') + ' · ' + title}
+      className="inline-flex min-h-8 max-w-full items-center gap-1 whitespace-nowrap px-1 text-xs text-[var(--dcc-link)] hover:underline [@media(pointer:coarse)]:min-h-11"
+      onClick={event => {
+        event.stopPropagation();
+        if (event.nativeEvent.isTrusted && event.nativeEvent.view === window && event.button === 0 &&
+            !event.defaultPrevented && !event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey &&
+            reply.current()) setOpen(true);
+      }}>
+      <Film size={13} aria-hidden />{t('chat.attachments.previewVideo')}
+    </button>
+    {open && <VideoReviewDialog url={url} title={title} onClose={() => setOpen(false)} />}
   </>;
 }

@@ -1,6 +1,7 @@
 import { ComposerSnow, SnowPreference } from './ComposerSnow';
 import { buildVoiceControlContext, VoiceControlButton } from '../../components/VoiceControlButton';
 import { FileAttachment, ImageAttachment } from '../../components/chat/ChatAttachments';
+import { VideoReviewDialog } from '../../components/chat/VideoReviewDialog';
 import { RunReviewNotice } from '../../components/chat/RunReviewNotice';
 import { ConversationGallery } from '../../components/ConversationGallery';
 import { attachmentCaption, attachmentName } from '../../lib/chatAttachments';
@@ -110,7 +111,7 @@ import { AudioLines, Crosshair, GitPullRequest, Globe, History, PhoneCall } from
 import { extractStandaloneComposerHyperlink } from '../../lib/markdownLinks';
 import { readNativeClipboardFiles } from '../../api/clipboardClient';
 import { currentRuntime } from './composer/modelChoices';
-import { attachmentFiles } from '../../vendor/conversation/AttachmentDropZone.js';
+import { attachmentBatch, hasAttachmentFiles, type AttachmentBatch } from '../../vendor/conversation/attachment-files.js';
 import { FocusComposer, FocusToolbar } from '../../vendor/conversation/FocusComposer.js';
 import '../../vendor/conversation/focus-composer.css';
 import { ComposerBuddy } from './composer/ComposerBuddy';
@@ -1148,11 +1149,22 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
 
   const handlePaste = (ev: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const clipboard = ev.clipboardData;
-    if (!clipboard) return;
-    const fileList = attachmentFiles(clipboard);
+    // Text and native undo stay with the focused editor. A file transfer can
+    // also carry absolute file paths as text, which must not enter a message.
+    if (ev.defaultPrevented || !clipboard || !hasAttachmentFiles(clipboard)) return;
+    ev.preventDefault();
+    const transfer = attachmentBatch(clipboard);
+    const owner = useWorkbenchStore.getState();
+    const isCurrent = captureDraftGuard(owner);
+    const input = textareaRef.current;
+    const cursorStart = input?.selectionStart;
+    const cursorEnd = input?.selectionEnd;
     const clipboardText = clipboard.getData('text/plain');
     const insertText = (text: string) => {
-      if (!text) return;
+      if (!text || !isCurrent(useWorkbenchStore.getState()) ||
+          owner.composerText !== useWorkbenchStore.getState().composerText ||
+          input !== textareaRef.current || cursorStart !== input?.selectionStart ||
+          cursorEnd !== input?.selectionEnd) return;
       dictation.cancel();
       const textarea = textareaRef.current;
       const current = useWorkbenchStore.getState().composerText;
@@ -1162,45 +1174,40 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
       setComposerText(next);
       window.requestAnimationFrame(() => {
         const nextTextarea = textareaRef.current;
-        if (!nextTextarea) return;
+        if (!nextTextarea || nextTextarea !== input || !isCurrent(useWorkbenchStore.getState()) ||
+            nextTextarea.ownerDocument?.activeElement !== nextTextarea ||
+            useWorkbenchStore.getState().composerText !== next) return;
         const caret = start + text.length;
         nextTextarea.setSelectionRange(caret, caret);
         nextTextarea.focus({ preventScroll: true });
       });
     };
 
-    if (fileList.length > 0) {
-      ev.preventDefault();
-      if (clipboardText) insertText(attachmentCaption(clipboardText, fileList));
-      void attachNativeFileList(fileList);
+    const attach = ({ files, unavailable }: AttachmentBatch) => {
+      if (textareaRef.current !== input || !isCurrent(useWorkbenchStore.getState())) return;
+      if (clipboardText) insertText(attachmentCaption(clipboardText, files));
+      if (files.length) void attachNativeFileList(files);
+      if (unavailable) showToast(t('chat.attachments.transferUnavailable'));
+    };
+    if (transfer instanceof Promise) {
+      // Do not consult the system clipboard after asynchronous work. Its
+      // contents may already belong to a different copy operation.
+      void transfer.then(attach);
+      return;
+    }
+    if (transfer.files.length || typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window) ||
+        ev.nativeEvent?.isTrusted !== true) {
+      attach(transfer);
       return;
     }
 
-    // WebView2 can receive a real paste event while omitting CF_HDROP from the
-    // DOM DataTransfer object. Query the native clipboard only during this
-    // explicit paste, then manually insert text so ordinary paste semantics
-    // remain intact while the native result is pending.
-    const nativeFileHint = clipboard.types?.includes('Files') ||
-      Array.from(clipboard.items ?? []).some(item => item.kind === 'file');
-    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && nativeFileHint) {
-      ev.preventDefault();
-      const isCurrent = captureDraftGuard(useWorkbenchStore.getState());
-      void readNativeClipboardFiles().then((nativeResult) => {
-        if (!isCurrent(useWorkbenchStore.getState())) return;
-        if (nativeResult.files.length > 0) {
-          if (clipboardText) insertText(attachmentCaption(clipboardText, nativeResult.files));
-          void attachNativeFilePaths(nativeResult.files);
-          if (nativeResult.rejected.length > 0) showToast(t('chat.attachments.unavailable'));
-          return;
-        }
-        if (nativeResult.rejected.length > 0) {
-          showToast(t('chat.attachments.unavailable'));
-          insertText(attachmentCaption(clipboardText, []));
-          return;
-        }
-        insertText(clipboardText);
-      });
-    }
+    // Tauri alone can supply CF_HDROP when WebView2 exposes no readable item.
+    void readNativeClipboardFiles().then(({ files, rejected }) => {
+      if (textareaRef.current !== input || !isCurrent(useWorkbenchStore.getState())) return;
+      if (clipboardText) insertText(attachmentCaption(clipboardText, files));
+      if (files.length) void attachNativeFilePaths(files);
+      if (rejected.length || !files.length) showToast(t('chat.attachments.transferUnavailable'));
+    });
   };
 
   const currentModelObj =
@@ -2092,7 +2099,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                     id: image.id, src: image.dataUrl, alt: attachmentName(image.name),
                   }]} />}
                   onRemove={removePendingImage} onRetry={retryPendingImage} />)}
-                {pendingFiles.map(file => <FileAttachment key={file.id} file={file}
+                {pendingFiles.map(file => <FileAttachment key={file.id} file={file} reviewDialog={VideoReviewDialog}
                   onOpenFile={openFileInRightPane} onRemove={removePendingFile} onRetry={retryPendingFile} />)}
               </div>}
 

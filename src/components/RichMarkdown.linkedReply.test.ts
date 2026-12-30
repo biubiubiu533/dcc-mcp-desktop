@@ -2,6 +2,8 @@ import { act, createElement } from 'react';
 import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../api/cuemeshClient';
+import { projectVideoUrl } from './linkedReplyTargets';
+import { VideoReviewDialog } from './chat/VideoReviewDialog';
 import i18n from '../i18n';
 import { liveDccInstances } from '../lib/dccRunTarget';
 import { linkedDcc, panelInstances } from '../platform/linkedDcc';
@@ -229,6 +231,80 @@ it('never assigns another turn, external reader, stale session or mismatching id
   render(content);
   act(() => { store.setState({ activeThreadId: 'different' }); });
   expect(buttons()).toHaveLength(0);
+});
+
+it('keeps a verified Maya name readable and sends exactly one scoped selection for the saved scene', async () => {
+  const { click, last, receipt, port } = connect(['selectObject'], '');
+  const uri = 'dcc://maya/select/' + object + '?scene=' + encodeURIComponent(scene);
+  render('场景中的方块为 [' + object + '](' + uri + ')。');
+  expect(titles()).toEqual(['在 Maya 中选中 · ' + object + ' · ' + scene]);
+  click(0);
+  expect(last().input).toEqual({ action: 'selectObject', object, scene });
+  await receipt({ action: 'selectObject', selected: object });
+  expect(shown()).toContain('已选中');
+  act(() => { store.setState({ instances: store.getState().instances.map(row => ({ ...row, scene: 'D:/other.ma' })) }); });
+  expect(titles()).toEqual([]);
+  expect(port.postMessage).toHaveBeenCalledTimes(1);
+});
+
+it('offers a viewer only within the current project and closes it on a project change', () => {
+  const { click, port } = connect(['revealFile']);
+  const path = 'D:/项目/shot 01/turntable.mp4';
+  render(code(path));
+  const project = (projectDir: string) => act(() => {
+    store.setState({ threads: store.getState().threads.map(thread => ({ ...thread, projectDir })) });
+  });
+  expect(buttons()).toHaveLength(1);
+  project('D:/项目/shot 01');
+  expect(buttons()).toHaveLength(2);
+  expect(tree.root.findAllByType(VideoReviewDialog)).toHaveLength(0);
+  click(1, { trusted: false });
+  expect(tree.root.findAllByType(VideoReviewDialog)).toHaveLength(0);
+  click(1);
+  expect(tree.root.findByType(VideoReviewDialog).props.url).toBe(
+    'http://127.0.0.1:7474/api/v1/files/stream?path=' + encodeURIComponent(path));
+  expect(port.postMessage).not.toHaveBeenCalled();
+  project('D:/项目/shot 02');
+  expect(tree.root.findAllByType(VideoReviewDialog)).toHaveLength(0);
+  project('D:/项目/shot 01');
+  expect(tree.root.findAllByType(VideoReviewDialog)).toHaveLength(0);
+});
+
+it('prefers worktreePath over projectDir when offering and validating a video viewer', () => {
+  const { click, port } = connect(['revealFile']);
+  const worktreePath = 'D:/trees/review';
+  const videoPath = worktreePath + '/take.mp4';
+  render(code(videoPath));
+  const setRoots = (projectDir: string, nextWorktreePath?: string) => act(() => {
+    store.setState({
+      threads: store.getState().threads.map(thread => ({
+        ...thread, projectDir, worktreePath: nextWorktreePath,
+      })),
+    });
+  });
+  setRoots('D:/repo', undefined);
+  expect(buttons()).toHaveLength(1);
+  setRoots('D:/repo', worktreePath);
+  expect(buttons()).toHaveLength(2);
+  click(1);
+  expect(tree.root.findByType(VideoReviewDialog).props.url).toBe(
+    'http://127.0.0.1:7474/api/v1/files/stream?path=' + encodeURIComponent(videoPath));
+  expect(port.postMessage).not.toHaveBeenCalled();
+  setRoots('D:/repo', 'D:/trees/other');
+  expect(tree.root.findAllByType(VideoReviewDialog)).toHaveLength(0);
+});
+
+it('never loads a URL, another project or a path suffix as a video', () => {
+  const origin = 'http://127.0.0.1:7474';
+  const folder = 'C:/studio/project';
+  for (const path of ['https://example.org/media.mp4', 'C:/studio/project2/a.mp4', folder + '/../a.mp4',
+    folder + '/clip.mp4?path=other.webm', folder + '/name.mp4.exe', folder + '/x%2Fy.webm']) {
+    expect(projectVideoUrl(origin, folder, path)).toBeUndefined();
+  }
+  expect(projectVideoUrl('http://localhost:7474', folder, folder + '/movie.mp4')).toBeUndefined();
+  expect(projectVideoUrl(origin, undefined, folder + '/movie.mp4')).toBeUndefined();
+  expect(projectVideoUrl(origin, folder, folder + '/cut & A.MOV')).toBe(
+    origin + '/api/v1/files/stream?path=' + encodeURIComponent(folder + '/cut & A.MOV'));
 });
 
 it('resolves only literal paths and unique scene names, with no lookup from earlier replies', async () => {

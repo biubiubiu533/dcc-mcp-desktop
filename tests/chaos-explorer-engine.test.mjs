@@ -383,3 +383,55 @@ test('selectNextChaosTarget selects safe aria-haspopup dialog trigger when sched
   );
   assert.equal(choice?.item.testId, 'dialog-trigger');
 });
+
+test('computeCoverageSchedule reserves control clicks when random actions risk under-coverage', () => {
+  const withHeadroom = computeCoverageSchedule({
+    steps: 30,
+    step: 20,
+    coverageGuided: true,
+    inputsFuzzed: 1,
+    shortcutsDispatched: 5,
+    modalsEncountered: 2,
+    uniqueControlsClicked: 10,
+  });
+  assert.equal(withHeadroom.minimumControls, 15);
+  assert.equal(withHeadroom.controlDeficit, 5);
+  assert.equal(withHeadroom.forceControl, false);
+
+  const tightBudget = computeCoverageSchedule({
+    steps: 30,
+    step: 26,
+    coverageGuided: true,
+    inputsFuzzed: 1,
+    shortcutsDispatched: 5,
+    modalsEncountered: 2,
+    uniqueControlsClicked: 10,
+  });
+  assert.equal(tightBudget.remainingSteps, 5);
+  assert.equal(tightBudget.controlDeficit, 5);
+  assert.equal(tightBudget.forceControl, true);
+
+  const alreadyMet = computeCoverageSchedule({
+    steps: 30,
+    step: 26,
+    coverageGuided: true,
+    inputsFuzzed: 1,
+    shortcutsDispatched: 5,
+    modalsEncountered: 2,
+    uniqueControlsClicked: 15,
+  });
+  assert.equal(alreadyMet.controlDeficit, 0);
+  assert.equal(alreadyMet.forceControl, false);
+
+  const unguided = computeCoverageSchedule({
+    steps: 30,
+    step: 26,
+    coverageGuided: false,
+    inputsFuzzed: 1,
+    shortcutsDispatched: 5,
+    modalsEncountered: 2,
+    uniqueControlsClicked: 10,
+  });
+  assert.equal(unguided.controlDeficit, 0);
+  assert.equal(unguided.forceControl, false);
+});

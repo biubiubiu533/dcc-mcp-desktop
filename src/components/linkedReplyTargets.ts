@@ -20,6 +20,17 @@ export function pathKey(path: string): string {
   return path.replace(/\\/g, '/').toLowerCase();
 }
 
+/** Bind video reads to the authenticated workbench and the selected project.
+ * CueMesh rechecks the canonical file against its own permitted roots. */
+export function projectVideoUrl(origin: string, project: string | undefined, path: string) {
+  if (!project || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(origin) ||
+      Number(origin.split(':').at(-1)) > 65535 ||
+      !validFile(path) || !/\.(?:mp4|webm|mov)$/i.test(path)) return;
+  const folder = project.replace(/[\\/]$/, '');
+  if (!validFile(folder) || !pathKey(path).startsWith(pathKey(folder) + '/')) return;
+  return origin + '/api/v1/files/stream?path=' + encodeURIComponent(path);
+}
+
 export function mayaScene(path: string): boolean {
   return validFile(path) && /[^\\/]\.m[ab]$/i.test(path);
 }
