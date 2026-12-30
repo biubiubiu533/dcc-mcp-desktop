@@ -91,6 +91,7 @@ import {
 import { boundedWorkBuddyMode, confirmWorkBuddyMode, isLocalWorkBuddy, policyProviderForRuntime, type Agent, type AgentRuntime } from '../windows/main/cuemesh/client';
 import { permissionModeSyncBlocksDispatch, syncPermissionMode } from '../windows/main/cuemesh/permissionModeSync';
 import { notifyWorkbenchPermissionMode } from './workbenchPermissionMode';
+import { loadContinuousExecution } from '../lib/continuousExecutionPrefs';
 
 /**
  * The legacy Workspace choice can select bounded native edits, never ACP Auto.
@@ -3136,17 +3137,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   pendingModelWrite: null,
   runtimeChangePending: false,
   permissionMode: initialPrefs.permissionMode === 'auto' ? 'auto' : 'approval',
-  persistentMode: (() => {
-    try {
-      return (
-        typeof window !== 'undefined' &&
-        (window.localStorage.getItem('dcc.execution.continuous') === '1' ||
-          window.localStorage.getItem('dcc.codex.continuous') === '1')
-      );
-    } catch {
-      return false;
-    }
-  })(),
+  persistentMode: loadContinuousExecution(),
   composerStatusOpen: false,
   runCapabilities: { persistent: false },
 

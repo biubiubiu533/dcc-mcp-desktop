@@ -1,4 +1,5 @@
 import { isGatewayApprovalTitle, linkedGatewayOperation } from './gatewayApproval.ts';
+import { parseCommandReceipt } from './commandReceipts.ts';
 
 export interface ApprovalOptionSummary {
   id?: string;
@@ -8,6 +9,7 @@ export interface ApprovalOptionSummary {
 
 export interface ApprovalToolUpdate {
   event_type?: string;
+  session_id?: string;
   seq?: number;
   data?: {
     run_id?: string | null;
@@ -16,6 +18,9 @@ export interface ApprovalToolUpdate {
     tool_call_id?: string | null;
     call_id?: string | null;
     tool_name?: string | null;
+    kind?: string | null;
+    tool_transport?: string | null;
+    command_receipt?: unknown;
     title?: string | null;
     status?: string | null;
     arguments?: unknown;
@@ -56,6 +61,7 @@ export interface ApprovalToolContext {
 
 const GENERIC_TITLES = new Set([
   'approve runtime action',
+  'approve command execution',
   'permission required',
   'unidentified runtime action',
   'operation and arguments unavailable',
@@ -91,6 +97,10 @@ function cleanText(value: unknown): string {
 
 export function isGenericApprovalTitle(value: string): boolean {
   return GENERIC_TITLES.has(value.trim().toLowerCase().replace(/\s+/gu, ' '));
+}
+
+export function isNativeCommandApprovalTitle(value: string): boolean {
+  return /^(?:Approve command execution|Run command:.*)$/iu.test(value.trim());
 }
 
 function unescapeToken(value: string): string {
@@ -675,6 +685,34 @@ export function resolveApprovalDescription(
     !value || isGenericApprovalTitle(value)
     || (Boolean(localizedUnidentifiedTitle) && value === localizedUnidentifiedTitle);
   const rawTitle = cleanText(input.title);
+  if (isNativeCommandApprovalTitle(rawTitle)) {
+    // Legacy command labels and cwd/reason text are presentation, not action identity.
+    // Match the existing typed native command receipt on the exact session/run/item.
+    const callId = exactIdentifier(input.callId);
+    const runId = exactIdentifier(input.runId);
+    const sessionId = exactIdentifier(input.sessionId);
+    const latest = callId && runId && sessionId ? (input.events ?? [])
+      .filter(event => TOOL_UPDATE_EVENTS.has(event.event_type ?? '')
+        && (event.session_id ?? event.data?.session_id) === sessionId
+        && (!event.session_id || !event.data?.session_id || event.session_id === event.data.session_id)
+        && event.data?.run_id === runId && event.data?.tool_id === callId)
+      .sort((a, b) => (b.seq ?? 0) - (a.seq ?? 0))[0] : undefined;
+    const receipt = parseCommandReceipt(latest?.data?.command_receipt);
+    const command = cleanText(latest?.data?.tool_name);
+    const identified = input.identified !== false && !!receipt && receipt.command_id === callId
+      && receipt.run_id === runId && receipt.runtime === 'codex-app-server' && receipt.state === 'running'
+      && latest?.data?.kind === 'commandExecution' && latest.data.tool_transport === 'native'
+      && !!command && command !== 'commandExecution';
+    // No persistent grant can be derived from a display command or its receipt.
+    return {
+      title: identified ? 'Run command: ' + clip(redactValue(command), MAX_TITLE_CHARS - 13) : t('approval.unidentifiedTitle', 'Unidentified runtime action'),
+      detail: identified ? clip(redactValue(command), MAX_DETAIL_CHARS)
+        : t('approval.unidentifiedCommandDetail', 'Command identity is unavailable. Reject this request or stop the run, then inspect the runtime trace.'),
+      identified,
+      hasResolvedDetail: identified,
+      persistentGrantRecommended: false,
+    };
+  }
   if (isGatewayApprovalTitle(rawTitle)) {
     const matched = linkedGatewayOperation({ ...input, title: rawTitle });
     const description = renderDescription(

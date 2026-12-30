@@ -147,13 +147,9 @@ export default function StructuredApproval({
     : validation.ok && validation.kind === 'text'
       ? description.identified ? description.title : unidentifiedTitle
       : description.title;
-  const detail = structured
-    ? description.identified && description.detail !== t('approval.unidentifiedDetail', 'The runtime did not identify the requested operation, target, or arguments.')
-      ? description.detail
-      : structured.detail
-    : validation.ok && validation.kind === 'text'
-      ? validation.text
-      : description.detail;
+  const detail = validation.ok && validation.kind === 'text'
+    ? validation.text
+    : description.detail;
 
   return (
     <section

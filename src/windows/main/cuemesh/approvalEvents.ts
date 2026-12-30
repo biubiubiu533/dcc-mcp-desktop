@@ -1,4 +1,4 @@
-import { createApprovalToolContext, isGenericApprovalTitle, resolveApprovalDescription, type ApprovalToolContext, type ApprovalDescriptionTranslate } from '../../../lib/approvalDescription.ts';
+import { createApprovalToolContext, isGenericApprovalTitle, isNativeCommandApprovalTitle, resolveApprovalDescription, type ApprovalToolContext, type ApprovalDescriptionTranslate } from '../../../lib/approvalDescription.ts';
 import type { PromptEvent, RunApproval } from './client';
 import { validateStructuredApprovalUi } from './structuredApproval.ts';
 import { isGatewayApprovalTitle } from '../../../lib/gatewayApproval.ts';
@@ -57,7 +57,7 @@ export function applyApprovalEvents(
       runId,
       t,
     }, choices);
-    const description = isGatewayApprovalTitle(data.title.trim()) || (genericTitle && matchToolCall.identified && matchToolCall.hasResolvedDetail)
+    const description = isGatewayApprovalTitle(data.title.trim()) || isNativeCommandApprovalTitle(data.title) || (genericTitle && matchToolCall.identified && matchToolCall.hasResolvedDetail)
       ? matchToolCall
       : validatedProjection
         ? resolveApprovalDescription({
