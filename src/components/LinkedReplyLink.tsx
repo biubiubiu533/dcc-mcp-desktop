@@ -45,13 +45,17 @@ function activeScene(state: WorkbenchState, panel: LinkedDcc, turn: ChatTurn, se
   return row.scene;
 }
 
+function projectRoot(thread: { worktreePath?: string; projectDir?: string } | undefined): string | undefined {
+  return thread?.worktreePath?.trim() || thread?.projectDir?.trim() || undefined;
+}
+
 /** Opt-in is restricted to the main assistant turn. Other Markdown readers are unscoped. */
 export function useLinkedReply(turn: ChatTurn, sessionId: string): LinkedReply | undefined {
   const input = useLinkedInput();
   const panel = useMemo(() => input?.capabilities.links?.length ? linkedDcc() : undefined, [input]);
   const liveScene = useWorkbenchStore(state => panel ? activeScene(state, panel, turn, sessionId) : undefined);
   const project = useWorkbenchStore(state => panel && turn.dccRun
-    ? state.threads.find(thread => thread.id === state.activeThreadId && thread.cuemeshSessionId === sessionId)?.projectDir
+    ? projectRoot(state.threads.find(thread => thread.id === state.activeThreadId && thread.cuemeshSessionId === sessionId))
     : undefined);
   return useMemo(() => {
     if (!panel || !input || liveScene === undefined || !currentLinkedDcc(panel, cuemeshClient.getBaseUrl())) return;
@@ -62,7 +66,7 @@ export function useLinkedReply(turn: ChatTurn, sessionId: string): LinkedReply |
         return input === currentLinkedInput() && currentLinkedDcc(panel, cuemeshClient.getBaseUrl()) &&
           activeScene(state, panel, turn, sessionId) === liveScene &&
           state.threads.some(thread => thread.id === state.activeThreadId && thread.turns.includes(turn) &&
-            (!turn.dccRun || thread.projectDir === project));
+            (!turn.dccRun || projectRoot(thread) === project));
       },
     };
   }, [input, panel, turn, sessionId, liveScene, project]);

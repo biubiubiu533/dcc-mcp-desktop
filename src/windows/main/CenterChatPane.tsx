@@ -340,8 +340,8 @@ const TurnItem = memo(function TurnItem({
   const currentSurface = useMemo(() => resolveCurrentSurfaceSource(), []);
   const sourceBadge = formatSourceBadge(turn.source, currentSurface);
   const cleanUserText = useMemo(
-    () => stripLeadingMetadataBlocks(turn.userText || ''),
-    [turn.userText],
+    () => (turn.rawUserText ? turn.userText : stripLeadingMetadataBlocks(turn.userText || '')),
+    [turn.rawUserText, turn.userText],
   );
 
   const inlinePictures = useMemo(() => turn.imageRefs.length
@@ -1436,8 +1436,10 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     const md = turns
       .map((item) => {
         const parts: string[] = [];
-        const userText = stripLeadingMetadataBlocks(item.userText || '');
-        if (userText) parts.push(`## User\n\n${userText}`);
+        const userText = item.rawUserText
+          ? item.userText
+          : stripLeadingMetadataBlocks(item.userText || '');
+        if (userText.trim()) parts.push(`## User\n\n${userText}`);
         if (item.replyMarkdown?.trim()) parts.push(`## ${agentDisplayName}\n\n${item.replyMarkdown}`);
         return parts.join('\n\n');
       })

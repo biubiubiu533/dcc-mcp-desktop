@@ -155,6 +155,20 @@ describe('conversation copy feedback', () => {
     expect(showToast).toHaveBeenCalledExactlyOnceWith('当前会话暂无可复制内容');
   });
 
+  it('preserves user-authored text resembling a metadata prefix in raw turns while stripping legacy metadata', async () => {
+    const literal = '> Quoted context: literal user quotation\n\nExplain this quotation.';
+    const copy = transcriptAction([
+      makeTurn({ userText: literal, rawUserText: true, replyMarkdown: 'Explained.' }),
+      makeTurn({ id: 'legacy-1', userText: '[Enabled Plugins: dcc-mcp]\n\n    中文问题 🐢', replyMarkdown: 'Answer.' }),
+    ]);
+    await act(async () => { await copy(); });
+    expect(navigator.clipboard.writeText).toHaveBeenCalledTimes(1);
+    const exported = vi.mocked(navigator.clipboard.writeText).mock.calls[0][0];
+    expect(exported).toContain(literal);
+    expect(exported).not.toContain('[Enabled Plugins: dcc-mcp]');
+    expect(exported).toContain('    中文问题 🐢');
+  });
+
   it('keeps draft focus on mouse down and copies only the selected message on click', async () => {
     const draft = '未发送的草稿';
     useWorkbenchStore.setState({ composerText: draft });

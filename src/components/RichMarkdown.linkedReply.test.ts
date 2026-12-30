@@ -270,6 +270,30 @@ it('offers a viewer only within the current project and closes it on a project c
   expect(tree.root.findAllByType(VideoReviewDialog)).toHaveLength(0);
 });
 
+it('prefers worktreePath over projectDir when offering and validating a video viewer', () => {
+  const { click, port } = connect(['revealFile']);
+  const worktreePath = 'D:/trees/review';
+  const videoPath = worktreePath + '/take.mp4';
+  render(code(videoPath));
+  const setRoots = (projectDir: string, nextWorktreePath?: string) => act(() => {
+    store.setState({
+      threads: store.getState().threads.map(thread => ({
+        ...thread, projectDir, worktreePath: nextWorktreePath,
+      })),
+    });
+  });
+  setRoots('D:/repo', undefined);
+  expect(buttons()).toHaveLength(1);
+  setRoots('D:/repo', worktreePath);
+  expect(buttons()).toHaveLength(2);
+  click(1);
+  expect(tree.root.findByType(VideoReviewDialog).props.url).toBe(
+    'http://127.0.0.1:7474/api/v1/files/stream?path=' + encodeURIComponent(videoPath));
+  expect(port.postMessage).not.toHaveBeenCalled();
+  setRoots('D:/repo', 'D:/trees/other');
+  expect(tree.root.findAllByType(VideoReviewDialog)).toHaveLength(0);
+});
+
 it('never loads a URL, another project or a path suffix as a video', () => {
   const origin = 'http://127.0.0.1:7474';
   const folder = 'C:/studio/project';

@@ -431,6 +431,8 @@ export interface ChatTurn {
   source?: string;
   inputModality?: InputModality;
   userText: string;
+  /** True when userText is already free of generated metadata prefixes (live or parsed). */
+  rawUserText?: boolean;
   inputOwner?: ChatInputOwner;
   quotedText?: string;
   threadRefs?: AttachedThreadRef[];

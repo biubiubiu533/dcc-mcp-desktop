@@ -733,6 +733,7 @@ export function parsePersistedMessagesToTurns(
         source: msg.context?.origin_source || msg.context?.app,
         inputModality: hydratedModality,
         userText: displayUserText,
+        rawUserText: true,
         inputOwner: msg.session_id ? {
           sessionId: msg.session_id, agentId, connection: cuemeshClient.getConnectionRevision(),
         } : undefined,
@@ -6115,6 +6116,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         feedRefs.map((f) => f.title).join(', ') ||
         files.map((f) => attachmentName(f.name)).join(', ') ||
         images.map((image) => attachmentName(image.name)).join(', '),
+      rawUserText: true,
       quotedText: quoted ?? undefined,
       inputOwner: inputOwner(thread),
       threadRefs,
