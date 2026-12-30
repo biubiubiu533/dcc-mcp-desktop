@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { SettingsNavigation } from './cuaNavigation';
+import { SettingsNavigation, workbenchTarget } from './cuaNavigation';
 
 function state(nav: SettingsNavigation) {
   const reply = vi.fn();
@@ -61,6 +61,44 @@ describe('DCC Buddy semantic navigation', () => {
       expect(select).not.toHaveBeenCalled();
     },
   );
+
+  it('restores the hidden/settings workbench and waits for workbench-ready', () => {
+    const nav = new SettingsNavigation();
+    nav.commitRail('settings');
+    nav.commitTab('computer', vi.fn());
+    const before = state(nav);
+    const open = vi.fn();
+    const reply = vi.fn();
+
+    nav.handle({ tab: workbenchTarget, revision: before.revision }, open, reply);
+    expect(open).toHaveBeenCalledOnce();
+    expect(reply).not.toHaveBeenCalled();
+
+    nav.commitRail('home');
+    expect(reply).not.toHaveBeenCalled();
+    nav.commitWorkbenchReady();
+    expect(reply).toHaveBeenCalledExactlyOnceWith({
+      accepted: true,
+      snapshot: expect.objectContaining({ active: workbenchTarget }),
+    });
+    expect(reply.mock.calls[0][0].snapshot.revision).not.toBe(before.revision);
+  });
+
+  it('waits for a fresh ready receipt when already on the workbench', async () => {
+    const nav = new SettingsNavigation();
+    nav.commitRail('home');
+    nav.commitWorkbenchReady();
+    const before = state(nav);
+    const reply = vi.fn();
+
+    nav.handle({ tab: workbenchTarget, revision: before.revision }, vi.fn(), reply);
+    expect(reply).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(reply).toHaveBeenCalledExactlyOnceWith({
+      accepted: true,
+      snapshot: expect.objectContaining({ active: workbenchTarget }),
+    });
+  });
 
   it('uses mounted selection and rejects stale revisions after manual round trips', () => {
     const nav = new SettingsNavigation();
