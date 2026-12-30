@@ -58,6 +58,16 @@ function github(resource) {
     { maxBuffer: 12 * 1024 * 1024, timeout: 60_000, windowsHide: true }));
 }
 
+export function previousPublicInstaller(version, read = github) {
+  const candidates = [];
+  for (let page = 1; ; page++) {
+    const releases = read('?per_page=100&page=' + page);
+    assert.ok(Array.isArray(releases), 'Expected a release history page');
+    candidates.push(...releases);
+    if (releases.length < 100) return previousRelease(candidates, version);
+  }
+}
+
 function publishedInstaller(release, directory, publicKey, current) {
   assert.ok(release.draft === false && release.prerelease === false && release.tag_name.startsWith('v'));
   const version = release.tag_name.slice(1);
@@ -103,7 +113,7 @@ function prepare(mode) {
   const latest = github('/latest');
   const stable = publishedInstaller(latest, mode === 'published' ? 'to' : 'from', pubkey, true);
   const from = mode === 'published'
-    ? publishedInstaller(previousRelease(github('?per_page=30'), stable.version), 'from', pubkey, false)
+    ? publishedInstaller(previousPublicInstaller(stable.version), 'from', pubkey, false)
     : stable;
   const to = mode === 'published' ? stable : verifyInstaller('to', config.version, pubkey, false);
   assertUpgrade(from, to);

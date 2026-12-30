@@ -83,22 +83,46 @@ function Test-InstalledStartup([string]$Stage, $Package) {
     $app = Start-Process -FilePath $exe -WorkingDirectory $install -WindowStyle Hidden -PassThru
     try {
         $deadline = [DateTime]::UtcNow.AddSeconds(90)
+        $endpointFile = Join-Path $env:CUEMESH_HOME 'run/cuemesh.endpoint.json'
+        $lastReport = ''
         do {
+            $app.Refresh()
             if ($app.HasExited) { throw "Installed application exited early at $Stage" }
-            $startup = Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue
-            if ($startup -match 'main window revealed by frontend' -and (Test-Path -LiteralPath $ledger)) {
-                $state = Get-Content -LiteralPath $ledger -Raw | ConvertFrom-Json
-                if ($state.lastAppVersion -ceq $Package.version -and !$state.pendingAppVersion -and !$state.pendingSidecars) {
-                    if ($app.Path -ne $exe -or $state.firstInstalledVersion -cne $spec.from.version) {
-                        throw 'Unexpected executable path or profile lineage'
-                    }
-                    return [ordered]@{
-                        version = $state.lastAppVersion
-                        firstVersion = $state.firstInstalledVersion
-                        schema = $state.schemaVersion
-                        installerSha256 = $Package.sha256
-                        executableSha256 = Get-PayloadHash $exe
-                    }
+            $startup = [string](Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue)
+            # A slow startup can reveal the progress surface first. The successful
+            # React commit still reports timings in both paths. Error views never do.
+            $committed = $startup -match 'main navigation entry_ms=\d+ origin_ms=\d+ render_ms=\d+ commit_ms=\d+'
+            $shown = $startup -match 'main window revealed by frontend|main startup progress visible'
+            $windowReady = $shown -and $app.MainWindowHandle -ne 0
+            if ($startup -match 'main window revealed after frontend error|main window show failed|main window revealed by watchdog') {
+                throw "Frontend failed or used recovery at $Stage"
+            }
+            $state = Get-Content -LiteralPath $ledger -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+            $settled = $state.lastAppVersion -ceq $Package.version -and !$state.pendingAppVersion -and !$state.pendingSidecars
+            $endpoint = Get-Content -LiteralPath $endpointFile -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+            $bound = $endpoint.pid -eq $app.Id -and $endpoint.product -ceq 'CueMesh' -and
+                $endpoint.bind -ceq "127.0.0.1:$env:DCC_BUDDY_CUEMESH_PORT"
+            $report = "commit=$committed window=$windowReady ledger=$settled service=$bound"
+            if ($report -ne $lastReport) {
+                Write-Host "Installed startup $Stage $report"
+                $lastReport = $report
+            }
+            if ($committed -and $windowReady -and $settled -and $bound) {
+                if ($app.Path -ne $exe -or $state.firstInstalledVersion -cne $spec.from.version) {
+                    throw 'Unexpected executable path or profile lineage'
+                }
+                $runtime = Invoke-RestMethod -Uri "http://$($endpoint.bind)/api/v1/runtime" -MaximumRedirection 0 -TimeoutSec 8
+                if ($runtime.product -cne 'CueMesh' -or $runtime.api_version -cne 'v1') {
+                    throw 'Unexpected service on the installed client endpoint'
+                }
+                return [ordered]@{
+                    version = $state.lastAppVersion
+                    firstVersion = $state.firstInstalledVersion
+                    schema = $state.schemaVersion
+                    installerSha256 = $Package.sha256
+                    executableSha256 = Get-PayloadHash $exe
+                    frontendCommitted = $true
+                    serviceReady = $true
                 }
             }
             Start-Sleep -Milliseconds 400

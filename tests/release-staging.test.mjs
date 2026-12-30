@@ -12,7 +12,7 @@ import {
 } from '../scripts/ci/release-draft.mjs';
 import { verifyAssets } from '../scripts/ci/verify-release-assets.mjs';
 import { verifyPublishedUpdates } from '../scripts/ci/verify-published-updates.mjs';
-import { assertUpgrade, checkPublishBinding, previousRelease, verifyInstaller } from '../scripts/ci/windows-upgrade.mjs';
+import { assertUpgrade, checkPublishBinding, previousPublicInstaller, previousRelease, verifyInstaller } from '../scripts/ci/windows-upgrade.mjs';
 
 const version = '0.1.18';
 const tag = `v${version}`;
@@ -238,6 +238,12 @@ test('upgrades skip empty tags but never skip a partial release or allow a repla
     release('v0.1.12', { prerelease: true }), release('v0.1.10', { draft: true }),
   ], '0.1.11'), previous);
   assert.throws(() => previousRelease([release('nightly')], '0.1.11'), /No earlier/);
+  const pages = [];
+  assert.equal(previousPublicInstaller('0.1.11', resource => {
+    pages.push(resource);
+    return pages.length === 1 ? Array(100).fill(release('nightly')) : [previous];
+  }), previous);
+  assert.deepEqual(pages, ['?per_page=100&page=1', '?per_page=100&page=2']);
   const before = { version: '0.1.9', sha256: 'a' };
   const after = { version: '0.1.10', sha256: 'b' };
   assertUpgrade(before, after);

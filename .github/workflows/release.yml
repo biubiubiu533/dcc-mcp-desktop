@@ -562,8 +562,8 @@ jobs:
 
   mark-released:
     name: Mark the merged version PR as tagged
-    needs: [plan, publish]
-    if: ${{ always() && needs.publish.result == 'success' && needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.channel != 'beta' && needs.plan.outputs.release_pr != '' }}
+    needs: [plan, publish, public-feed]
+    if: ${{ always() && needs.publish.result == 'success' && needs.public-feed.result == 'success' && needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.channel != 'beta' && needs.plan.outputs.release_pr != '' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
