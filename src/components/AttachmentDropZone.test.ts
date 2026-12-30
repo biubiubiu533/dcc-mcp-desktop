@@ -1,10 +1,10 @@
 import { act, createElement, useRef } from 'react';
 import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { attachmentBatch, hasAttachmentFiles, type AttachmentBatch } from './attachment-files.js';
-import { useAttachmentDropZone } from './AttachmentDropZone.js';
+import { attachmentBatch, hasAttachmentFiles, type AttachmentBatch } from '../vendor/conversation/attachment-files.js';
+import { useAttachmentDropZone } from '../vendor/conversation/AttachmentDropZone.js';
 
-vi.mock('./attachment-files.js', () => ({
+vi.mock('../vendor/conversation/attachment-files.js', () => ({
   attachmentBatch: vi.fn(),
   attachmentFiles: vi.fn(() => []),
   hasAttachmentFiles: vi.fn(() => true),
