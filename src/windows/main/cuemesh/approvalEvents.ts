@@ -64,6 +64,7 @@ export function applyApprovalEvents(
           title: validatedProjection.title,
           detail: validatedProjection.detail,
           callId: data.call_id ?? data.tool_call_id,
+          sessionId: effectiveSessionId,
           events: context.snapshot(),
           runId,
           t,
@@ -71,7 +72,10 @@ export function applyApprovalEvents(
         : matchToolCall;
     result = { run_id: runId, approval_id: data.approval_id, title: description.title,
       detail: description.detail, expires_at: data.expires_at, options: choices,
-      ui: data.ui, call_id: data.call_id ?? data.tool_call_id };
+      ui: data.ui, call_id: data.call_id ?? data.tool_call_id,
+      ...(isNativeCommandApprovalTitle(description.title) && description.identified
+        ? { native_command_identified: true }
+        : {}) };
   }
   return result;
 }

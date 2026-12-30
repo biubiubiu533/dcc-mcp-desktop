@@ -2,7 +2,7 @@ import { memo, useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Loader2, X } from 'lucide-react';
 import type { CueMeshApprovalOption, CueMeshPendingApproval } from '../../api/cuemeshClient';
-import { isPersistentGrantOption, resolveApprovalDescription } from '../../lib/approvalDescription';
+import { isNativeCommandApprovalTitle, isPersistentGrantOption, resolveApprovalDescription } from '../../lib/approvalDescription';
 
 export interface InlineApprovalCardProps {
   approval: CueMeshPendingApproval;
@@ -51,9 +51,11 @@ export const InlineApprovalCard = memo(function InlineApprovalCard({
     detail: approval.detail,
     callId: approval.call_id,
     runId: approval.run_id,
+    sessionId: approval.session_id,
+    nativeCommandIdentified: approval.native_command_identified,
     t,
   }, approval.options);
-  const options = description.identified
+  const options = description.identified && !isNativeCommandApprovalTitle(description.title)
     ? approval.options
     : approval.options.filter((opt) => !isPersistentGrantOption(opt));
 

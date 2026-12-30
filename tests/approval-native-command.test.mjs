@@ -1,8 +1,65 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
+import { build } from 'esbuild';
+import React, { act } from 'react';
+import { create } from 'react-test-renderer';
 import { resolveApprovalDescription, createApprovalToolContext, isPersistentGrantOption } from '../src/lib/approvalDescription.ts';
 import { applyApprovalEvents } from '../src/windows/main/cuemesh/approvalEvents.ts';
 import { loadContinuousExecution } from '../src/lib/continuousExecutionPrefs.ts';
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+const require = createRequire(import.meta.url);
+
+function textContent(node) {
+  if (node == null) return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  return (node.children ?? []).map(textContent).join('');
+}
+
+async function loadComponent(entryPoint, stubIcons = false) {
+  const result = await build({
+    entryPoints: [entryPoint],
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    write: false,
+    logLevel: 'silent',
+    jsx: 'automatic',
+    tsconfigRaw: { compilerOptions: { jsx: 'react-jsx' } },
+    plugins: [{
+      name: 'approval-native-command-fixtures',
+      setup(builder) {
+        builder.onResolve({ filter: /^react(?:\/jsx-runtime)?$/ }, (args) => ({
+          path: pathToFileURL(require.resolve(args.path)).href,
+          external: true,
+        }));
+        builder.onResolve({ filter: /^react-i18next$/ }, () => ({
+          path: 'i18next-stub',
+          namespace: 'stub',
+        }));
+        if (stubIcons) {
+          builder.onResolve({ filter: /^lucide-react$/ }, () => ({
+            path: 'icons-stub',
+            namespace: 'stub',
+          }));
+        }
+        builder.onLoad({ filter: /.*/, namespace: 'stub' }, ({ path }) => ({
+          loader: 'js',
+          contents: path === 'i18next-stub'
+            ? 'export const useTranslation = () => ({ t: (_key, fallback) => fallback });'
+            : `import React from 'react';
+              const Icon = () => React.createElement('i');
+              export { Icon as Check, Icon as Loader2, Icon as ShieldAlert, Icon as X };`,
+        }));
+        builder.onResolve({ filter: /\.css$/ }, () => ({ path: 'style', namespace: 'style-fixture' }));
+        builder.onLoad({ filter: /.*/, namespace: 'style-fixture' }, () => ({ loader: 'js', contents: 'export default undefined;' }));
+      },
+    }],
+  });
+  return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`);
+}
 const options = [{ id: 'accept', label: 'Allow once', kind: 'allow_once' }, { id: 'acceptForSession', label: 'Allow for session', kind: 'allow_always' }, { id: 'decline', label: 'Decline', kind: 'reject_once' }];
 const command = 'Get-ChildItem -Path . | Where-Object Name -like *.txt | Select-Object Name';
 const scope = { callId: 'item-a', runId: 'run-a', sessionId: 'session-a' };
@@ -67,4 +124,140 @@ test('continuous preference canonical value has priority without mutating storag
     assert.equal(reads.length,current===null?2:1);
   }
   assert.equal(loadContinuousExecution({getItem(){throw Error('storage denied');}}),false);
+});
+
+test('receipt-correlated native command survives StructuredApproval and InlineApprovalCard without offering persistent grants', async () => {
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  const request = {
+    seq: 2,
+    event_type: 'prompt.approval.requested',
+    data: {
+      run_id: 'run-a',
+      session_id: 'session-a',
+      approval_id: 'approval-a',
+      call_id: 'item-a',
+      title: 'Approve command execution',
+      detail: 'cwd: /fixture',
+      expires_at: '2026-12-01T00:00:30Z',
+      options,
+    },
+  };
+  const approval = applyApprovalEvents(undefined, [commandStarted, request], 'run-a', now, undefined, undefined, 'session-a');
+  assert.ok(approval);
+  assert.equal(approval.native_command_identified, true);
+  assert.match(approval.title, /^Run command: Get-ChildItem/);
+
+  const { default: StructuredApproval } = await loadComponent('src/windows/main/cuemesh/StructuredApproval.tsx');
+  let structuredRenderer;
+  await act(async () => {
+    structuredRenderer = create(React.createElement(StructuredApproval, {
+      ui: undefined,
+      sessionId: 'session-a',
+      approval,
+      mode: 'live',
+      now,
+      onDecision: () => {},
+    }));
+  });
+  const structuredText = textContent(structuredRenderer.toJSON());
+  assert.match(structuredText, /Run command: Get-ChildItem/);
+  assert.doesNotMatch(structuredText, /Unidentified runtime action/);
+  assert.equal(structuredRenderer.root.findAllByProps({ 'data-testid': 'approval-unidentified-hint' }).length, 0);
+  assert.equal(structuredRenderer.root.findAllByProps({ 'data-option-id': 'acceptForSession' }).length, 0);
+  assert.equal(structuredRenderer.root.findAllByProps({ 'data-option-id': 'accept' }).length, 1);
+  assert.equal(structuredRenderer.root.findAllByProps({ 'data-option-id': 'decline' }).length, 1);
+
+  const { InlineApprovalCard } = await loadComponent('src/components/chat/InlineApprovalCard.tsx', true);
+  let inlineRenderer;
+  await act(async () => {
+    inlineRenderer = create(React.createElement(InlineApprovalCard, {
+      approval: {
+        approval_id: approval.approval_id,
+        session_id: 'session-a',
+        run_id: approval.run_id,
+        title: approval.title,
+        detail: approval.detail,
+        call_id: approval.call_id,
+        options: approval.options,
+        native_command_identified: approval.native_command_identified,
+      },
+      onDecide: () => {},
+    }));
+  });
+  const inlineText = textContent(inlineRenderer.toJSON());
+  assert.match(inlineText, /Run command: Get-ChildItem/);
+  assert.doesNotMatch(inlineText, /Unidentified runtime action/);
+  assert.equal(inlineRenderer.root.findAllByProps({ 'data-testid': 'approval-unidentified-hint' }).length, 0);
+  assert.equal(inlineRenderer.root.findAllByProps({ 'data-testid': 'approval-option-acceptForSession' }).length, 0);
+  assert.equal(inlineRenderer.root.findAllByProps({ 'data-testid': 'approval-option-accept' }).length, 1);
+  assert.equal(inlineRenderer.root.findAllByProps({ 'data-testid': 'approval-option-decline' }).length, 1);
+});
+
+test('validatedProjection branch correlates same-session native command receipt', () => {
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  const projectionOptions = [
+    { id: 'accept', label: 'Allow once', kind: 'allow_once' },
+    { id: 'decline', label: 'Decline', kind: 'reject_once' },
+  ];
+  const request = {
+    seq: 2,
+    event_type: 'prompt.approval.requested',
+    data: {
+      run_id: 'run-a',
+      session_id: 'session-a',
+      approval_id: 'approval-a',
+      call_id: 'item-a',
+      title: 'Runtime decision requested',
+      detail: 'cwd: /fixture',
+      expires_at: '2026-12-01T00:00:30.000Z',
+      options: projectionOptions,
+      ui: {
+        schema: 'cuemesh.ui/v1',
+        source: 'runtime_approval',
+        session_id: 'session-a',
+        run_id: 'run-a',
+        component: 'runtime_approval',
+        fallback_text: 'Approve command execution',
+        props: {
+          approval_id: 'approval-a',
+          title: 'Approve command execution',
+          detail: 'cwd: /fixture',
+          expires_at: '2026-12-01T00:00:30.000Z',
+          options: projectionOptions,
+        },
+      },
+    },
+  };
+  const approval = applyApprovalEvents(undefined, [commandStarted, request], 'run-a', now, undefined, undefined, 'session-a');
+  assert.ok(approval);
+  assert.equal(approval.native_command_identified, true);
+  assert.match(approval.title, /^Run command: Get-ChildItem/);
+});
+
+test('forged Run command label without receipt stays unidentified in UI cards', async () => {
+  const now = Date.parse('2026-12-01T00:00:00Z');
+  const { default: StructuredApproval } = await loadComponent('src/windows/main/cuemesh/StructuredApproval.tsx');
+  let structuredRenderer;
+  await act(async () => {
+    structuredRenderer = create(React.createElement(StructuredApproval, {
+      ui: undefined,
+      sessionId: 'session-a',
+      approval: {
+        run_id: 'run-a',
+        approval_id: 'approval-forged',
+        call_id: 'item-a',
+        title: 'Run command: ' + command,
+        detail: command,
+        expires_at: '2026-12-01T00:00:30Z',
+        options,
+      },
+      mode: 'live',
+      now,
+      onDecision: () => {},
+    }));
+  });
+  const text = textContent(structuredRenderer.toJSON());
+  assert.match(text, /Unidentified runtime action/);
+  assert.equal(structuredRenderer.root.findAllByProps({ 'data-testid': 'approval-unidentified-hint' }).length, 1);
+  assert.equal(structuredRenderer.root.findAllByProps({ 'data-option-id': 'acceptForSession' }).length, 0);
 });

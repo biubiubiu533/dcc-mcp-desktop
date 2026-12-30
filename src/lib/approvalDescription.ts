@@ -41,6 +41,7 @@ export interface ApprovalDescriptionInput {
   runId?: string | null;
   sessionId?: string | null;
   identified?: boolean | null;
+  nativeCommandIdentified?: boolean;
   t?: ApprovalDescriptionTranslate;
 }
 
@@ -699,14 +700,22 @@ export function resolveApprovalDescription(
       .sort((a, b) => (b.seq ?? 0) - (a.seq ?? 0))[0] : undefined;
     const receipt = parseCommandReceipt(latest?.data?.command_receipt);
     const command = cleanText(latest?.data?.tool_name);
-    const identified = input.identified !== false && !!receipt && receipt.command_id === callId
+    const receiptIdentified = input.identified !== false && !!receipt && receipt.command_id === callId
       && receipt.run_id === runId && receipt.runtime === 'codex-app-server' && receipt.state === 'running'
       && latest?.data?.kind === 'commandExecution' && latest.data.tool_transport === 'native'
       && !!command && command !== 'commandExecution';
+    const commandPrefix = /^run command:\s*/iu;
+    const preResolvedCommand = commandPrefix.test(rawTitle) ? cleanText(rawTitle.replace(commandPrefix, '')) : '';
+    const identified = receiptIdentified || (
+      input.identified !== false
+      && input.nativeCommandIdentified === true
+      && preResolvedCommand.length > 0
+    );
+    const resolvedCommand = receiptIdentified ? command : preResolvedCommand;
     // No persistent grant can be derived from a display command or its receipt.
     return {
-      title: identified ? 'Run command: ' + clip(redactValue(command), MAX_TITLE_CHARS - 13) : t('approval.unidentifiedTitle', 'Unidentified runtime action'),
-      detail: identified ? clip(redactValue(command), MAX_DETAIL_CHARS)
+      title: identified ? 'Run command: ' + clip(redactValue(resolvedCommand), MAX_TITLE_CHARS - 13) : t('approval.unidentifiedTitle', 'Unidentified runtime action'),
+      detail: identified ? clip(redactValue(receiptIdentified ? command : (cleanText(input.detail) || resolvedCommand)), MAX_DETAIL_CHARS)
         : t('approval.unidentifiedCommandDetail', 'Command identity is unavailable. Reject this request or stop the run, then inspect the runtime trace.'),
       identified,
       hasResolvedDetail: identified,

@@ -511,6 +511,7 @@ export interface RunApproval {
   options: Array<{ id: string; label: string; kind: string }>;
   ui?: unknown;
   call_id?: string;
+  native_command_identified?: boolean;
 }
 
 export interface SessionEventPage {

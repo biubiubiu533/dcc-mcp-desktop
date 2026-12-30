@@ -139,7 +139,7 @@ async function syncWorkbenchPermissionMode(params: {
   return actual === selectNativePermissionMode(bounded, params.desired) && flattenPermissionOptionValues(bounded).includes(actual);
 }
 
-import { createApprovalToolContext, mergeApprovalSnapshotDescriptions, resolveApprovalDescription } from '../lib/approvalDescription';
+import { createApprovalToolContext, isNativeCommandApprovalTitle, mergeApprovalSnapshotDescriptions, resolveApprovalDescription } from '../lib/approvalDescription';
 import { deferToIdle, runStages } from '../lib/stagedRefresh';
 import { endSpan, logTelemetry, startSpan } from '../lib/telemetryLogger';
 import { RunLatencyTracker, resolveRunStageFromEvents } from '../lib/runLatencyTracker';
@@ -2284,6 +2284,9 @@ function applyApprovalEventsToMap(
         expires_at: ev.data.expires_at,
         options,
         ...(ev.data.call_id ?? ev.data.tool_call_id ? { call_id: ev.data.call_id ?? ev.data.tool_call_id } : {}),
+        ...(isNativeCommandApprovalTitle(description.title) && description.identified
+          ? { native_command_identified: true }
+          : {}),
       };
       const list = ensureList().filter((a) => a.approval_id !== approvalId);
       list.push(item);

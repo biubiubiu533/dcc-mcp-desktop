@@ -272,6 +272,7 @@ export interface CueMeshPendingApproval {
   expires_at?: string;
   options: CueMeshApprovalOption[];
   call_id?: string;
+  native_command_identified?: boolean;
 }
 
 export interface CueMeshRunRecord {

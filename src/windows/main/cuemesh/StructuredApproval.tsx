@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { isPersistentGrantOption, resolveApprovalDescription } from '../../../lib/approvalDescription';
+import { isNativeCommandApprovalTitle, isPersistentGrantOption, resolveApprovalDescription } from '../../../lib/approvalDescription';
 import { useTranslation } from 'react-i18next';
 import type { RunApproval } from './client';
 import {
@@ -82,8 +82,10 @@ export default function StructuredApproval({
     detail: approval.detail,
     callId: approval.call_id,
     runId: approval.run_id,
+    sessionId,
+    nativeCommandIdentified: approval.native_command_identified,
     t: (key, fallback) => t(key, fallback),
-  }, approval.options), [approval, t]);
+  }, approval.options), [approval, sessionId, t]);
   const rawOptionsById = useMemo(() => {
     const map = new Map<string, RunApproval['options'][number]>();
     if (Array.isArray(approval.options)) {
@@ -98,9 +100,10 @@ export default function StructuredApproval({
   const advertisedOptions = structured
     ? structured.options
     : textual ? textualFallback.options : [];
-  // Filter persistent grants whenever the operation is unidentified, checking both
-  // the structured projection option and the original advertised approval option.
-  const options = description.identified
+  // Filter persistent grants whenever the operation is unidentified or a native command,
+  // checking both the structured projection option and the original advertised approval option.
+  const allowPersistentGrant = description.identified && !isNativeCommandApprovalTitle(description.title);
+  const options = allowPersistentGrant
     ? advertisedOptions
     : advertisedOptions.filter((option) => {
       if (isPersistentGrantOption(option)) return false;
