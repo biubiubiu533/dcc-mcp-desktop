@@ -3,7 +3,8 @@ $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:DCC_BUDDY_RUNNER_KIND -ne 'github-hosted') {
     throw 'Installed upgrades require a disposable GitHub-hosted Windows runner'
 }
-if ((Get-Process -Name 'dcc-mcp-desktop' -ErrorAction SilentlyContinue) -or
+$productKey = 'HKCU:\Software\DCC-MCP\DCC Buddy'
+if ((Get-Process -Name 'dcc-mcp-desktop' -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $productKey) -or
     (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DCC Buddy')) {
     throw 'Refusing to replace an existing installation'
 }
@@ -42,8 +43,13 @@ function Install-VerifiedPackage([string]$Stage, $Package) {
     if ($LASTEXITCODE -ne 0) { throw 'Could not inspect signed installer payload' }
     # Exactly the passive NSIS upgrade path used by the desktop updater. No /D override on upgrade.
     $arguments = if ($Stage -eq 'from') { "/S /D=$install" } else { '/P /UPDATE' }
+    Write-Host "Running signed NSIS $Stage package $($Package.version)"
     $process = Start-Process -FilePath $setup -ArgumentList $arguments -PassThru -WindowStyle Hidden
-    if (!$process.WaitForExit(180000)) { throw "Installer timed out at $Stage" }
+    if (!$process.WaitForExit(180000)) {
+        $languageDialog = $process.MainWindowTitle -eq 'Installer Language'
+        if (!$process.HasExited) { $process.Kill($true) }
+        throw "Installer timed out at $Stage (language prompt detected: $languageDialog)"
+    }
     if ($process.ExitCode -ne 0) { throw "Installer failed at $Stage with exit code $($process.ExitCode)" }
     foreach ($name in $files) {
         if ((Get-PayloadHash (Join-Path $payload $name)) -cne (Get-PayloadHash (Join-Path $install $name))) {
@@ -54,6 +60,7 @@ function Install-VerifiedPackage([string]$Stage, $Package) {
     if ($info.ProductVersion -cne $Package.version -or $info.ProductName -cne 'DCC Buddy') {
         throw 'Installed version or product does not match the updater package'
     }
+    Write-Host "Verified installed payload for $($Package.version)"
 }
 
 function Test-InstalledStartup([string]$Stage, $Package) {
@@ -105,6 +112,24 @@ function Test-InstalledStartup([string]$Stage, $Package) {
 
 Install-VerifiedPackage 'from' $spec.from
 $before = Test-InstalledStartup 'from' $spec.from
+$key = Get-Item -LiteralPath $productKey
+if ($key.GetValue('') -ne $install) { throw 'Unexpected registered install location' }
+$languagePreference = $key.GetValue('Installer Language')
+# Legacy releases prompt for a language even on /P when the original installation
+# was silent. Exercise their normal, previously selected language. A new candidate
+# must also upgrade the harder case with no saved language and no user interaction.
+if ($spec.mode -eq 'published' -and [version]$spec.to.version -le [version]'0.1.19') {
+    if (!$languagePreference) {
+        New-ItemProperty -LiteralPath $productKey -Name 'Installer Language' -PropertyType String -Value '1033' | Out-Null
+    }
+    $languageState = 'saved'
+} else {
+    if ($null -ne $languagePreference) {
+        Remove-ItemProperty -LiteralPath $productKey -Name 'Installer Language'
+    }
+    $languageState = 'absent'
+}
+Write-Host "Confirmed startup of $($before.version). Testing passive upgrade with installer language $languageState."
 $preference = Join-Path $data 'preferences.json'
 $marker = [Guid]::NewGuid().ToString('N')
 @{ locale = 'en-US'; upgradeProbe = $marker } | ConvertTo-Json | Set-Content -LiteralPath $preference -Encoding utf8NoBOM
@@ -121,6 +146,7 @@ if ($preserved.upgradeProbe -cne $marker -or $preserved.locale -cne 'en-US' -or
     from = $before
     to = $after
     preferencesPreserved = $true
+    installerLanguage = $languageState
     installerMode = 'NSIS /P /UPDATE'
 } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath 'installed-upgrade.json' -Encoding utf8NoBOM
 "installer_sha256=$($after.installerSha256)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT

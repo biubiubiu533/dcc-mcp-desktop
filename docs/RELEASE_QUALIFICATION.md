@@ -40,7 +40,13 @@ manifest target. A rebuilt installer needs a new installed test.
 
 The Windows job uses the updater's passive NSIS installation arguments on a
 fresh hosted runner. The retained `installed-upgrade.json` covers installer
-replacement and startup. The in-app button, restart handoff, full conversation
+replacement and startup. For public installers through 0.1.19 the fixture
+models an interactive installation with a saved installer language. Those
+installers can prompt on passive upgrades from silent installations. Every new
+candidate is tested **without** a saved language. Bundled English and Simplified
+Chinese follow the system locale so an upgrade never needs a language dialog.
+
+The in-app button, restart handoff, full conversation
 history, DCC hosts, MSI installation and native macOS and Linux upgrades still
 need their own qualification. Keep the independent Beta promotion requirements.
 
