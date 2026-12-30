@@ -56,7 +56,7 @@ pub fn register(builder: Builder<Wry>) -> Builder<Wry> {
 /// The embedded preview is an explicit, process-owned bridge. It can connect
 /// from Desktop's WebView child instead of the DCC process, but only when all
 /// four preview identity values are present and match the envelope exactly.
-pub(crate) fn identity_matches(instance: &super::Instance) -> bool {
+pub(super) fn identity_matches(instance: &super::Instance) -> bool {
     identity_matches_values(
         instance,
         std::env::var_os(ZIP_ENV)
